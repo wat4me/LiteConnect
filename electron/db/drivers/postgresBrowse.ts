@@ -71,6 +71,7 @@ export async function listTableInfos(
       const typeRaw = String(r.tableType || '').toUpperCase()
       return {
         name: display,
+        identity: { schema, name },
         type: typeRaw.includes('VIEW') ? ('view' as const) : ('table' as const),
         engine: null,
         rows: null,

@@ -1,5 +1,10 @@
 import { KnownHostsStore } from './trust/knownHosts'
-import { ConnectionService } from './connectionService'
+import { v4 as uuidv4 } from 'uuid'
+import { ConnectionService, sshTransportProfile } from './connectionService'
+import { resolveConnectionX11 } from './connectionX11'
+import { disposeSshChannel } from './clientCleanup'
+import type { ClientChannel } from 'ssh2'
+import { SSH_CONNECTION_CANCELLED } from '../../shared/sshConnectionProgress'
 import { SftpSession, type ExecOutput } from './sftp/sftpSession'
 import { TransferRunner } from './transfer/transferRunner'
 import { closeLocalForwardServers } from './localForwards'
@@ -10,7 +15,6 @@ import { collectExecChannel, type SessionExecResult } from './sessionExec'
 import type {
   Connection,
   FileEntry,
-  McpShellChannel,
   PendingHostKey,
   Session,
   SessionSnapshot,
@@ -39,6 +43,7 @@ export type { SessionExecResult } from './sessionExec'
 export class SSHManager {
   private sessions: Map<string, Session> = new Map()
   private decoders: Map<string, TextDecoder> = new Map()
+  private sharedTerminals = new Map<string, { transportId: string; onClose: () => void }>()
   private knownHosts: KnownHostsStore
   /**
    * Per-session connection generation. Bumped on connect/reconnect/disconnect so
@@ -146,7 +151,7 @@ export class SSHManager {
     sessionId: string,
     generation: number,
     opts: { term?: string; cols: number; rows: number },
-  ): Promise<McpShellChannel> {
+  ): Promise<ClientChannel> {
     const cols = opts.cols
     const rows = opts.rows
     const term = opts.term || 'xterm-256color'
@@ -172,11 +177,87 @@ export class SSHManager {
             reject(err instanceof Error ? err : new Error(err ? String(err) : 'Shell channel open failed'))
             return
           }
-          resolve(channel as McpShellChannel)
+          resolve(channel)
         })
       } catch (err) {
         reject(err instanceof Error ? err : new Error(String(err)))
       }
+    })
+  }
+
+  async openWorkspaceTerminal(
+    transportId: string,
+    connection: Connection,
+    callbacks: SSHCallbacks,
+  ): Promise<string | undefined> {
+    const transport = this.sessions.get(transportId)
+    if (!transport?.transportProfile || transport.transportProfile !== sshTransportProfile(connection)) return
+
+    // Let the regular terminal path negotiate X11 when a display is available.
+    const x11 = await resolveConnectionX11(connection, callbacks.signal)
+    if (x11.useX11 || this.sessions.get(transportId) !== transport) return
+    if (callbacks.signal?.aborted) throw new Error(SSH_CONNECTION_CANCELLED)
+    callbacks.onProgress?.('shell')
+
+    const generation = this.getSessionEpoch(transportId)
+    const stream = await this.openWorkspaceTerminalChannel(transportId, generation, callbacks.signal)
+    if (callbacks.signal?.aborted || this.sessions.get(transportId) !== transport) {
+      disposeSshChannel(stream)
+      if (callbacks.signal?.aborted) throw new Error(SSH_CONNECTION_CANCELLED)
+      return
+    }
+    if (!stream) return
+
+    const sessionId = uuidv4()
+    this.bumpSessionEpoch(sessionId)
+    this.sessions.set(sessionId, {
+      id: sessionId,
+      client: transport.client,
+      stream,
+      connectionId: connection.id,
+      connectionName: connection.name,
+      verifiedEndpoint: transport.verifiedEndpoint,
+    })
+    this.sharedTerminals.set(sessionId, { transportId, onClose: () => callbacks.onClose(sessionId) })
+    const decoder = new TextDecoder('utf-8')
+    const onData = (data: Buffer) => callbacks.onData(sessionId, decoder.decode(data, { stream: true }))
+    const close = (error?: Error) => {
+      if (this.sessions.get(sessionId)?.stream !== stream) return
+      this.disconnect(sessionId)
+      if (error) callbacks.onError(sessionId, error.message)
+      else callbacks.onClose(sessionId)
+    }
+    stream.on('close', () => close())
+    stream.on('end', () => close())
+    stream.on('error', close)
+    stream.on('data', onData)
+    stream.stderr.on('data', onData)
+    if (x11.x11Notice) callbacks.onNotice?.(sessionId, x11.x11Notice)
+    return sessionId
+  }
+
+  private openWorkspaceTerminalChannel(
+    transportId: string,
+    generation: number,
+    signal?: AbortSignal,
+  ): Promise<ClientChannel | undefined> {
+    return new Promise(resolve => {
+      let settled = false
+      const finish = (stream?: ClientChannel) => {
+        if (settled) {
+          disposeSshChannel(stream)
+          return
+        }
+        settled = true
+        clearTimeout(timeout)
+        signal?.removeEventListener('abort', abort)
+        resolve(stream)
+      }
+      const abort = () => finish()
+      const timeout = setTimeout(abort, 15_000)
+      signal?.addEventListener('abort', abort, { once: true })
+      if (signal?.aborted) { abort(); return }
+      void this.openShellChannel(transportId, generation, { cols: 80, rows: 24 }).then(finish, abort)
     })
   }
 
@@ -314,6 +395,7 @@ export class SSHManager {
       connectionName: session.connectionName,
       generation: this.getSessionEpoch(sessionId),
       hasSftp: !!session.sftp,
+      ...(session.verifiedEndpoint ? { verifiedEndpoint: session.verifiedEndpoint } : {}),
     }
   }
 
@@ -355,6 +437,11 @@ export class SSHManager {
   }
 
   private cleanupSession(sessionId: string) {
+    for (const [terminalId, terminal] of this.sharedTerminals) {
+      if (terminal.transportId !== sessionId) continue
+      this.disconnect(terminalId)
+      terminal.onClose()
+    }
     // Main-process session integrations must drop resources before client is gone.
     this.notifySessionTeardown(sessionId)
     this.transfers.cancelTransfersForSession(sessionId)
@@ -383,6 +470,7 @@ export class SSHManager {
     destroyX11Sockets(session?.x11Sockets)
     this.sessions.delete(sessionId)
     this.sftp.clearInitPromise(sessionId)
+    if (this.sharedTerminals.delete(sessionId)) disposeSshChannel(session?.stream)
   }
 
   async connect(connection: Connection, callbacks: SSHCallbacks): Promise<string> {
@@ -394,7 +482,9 @@ export class SSHManager {
     this.bumpSessionEpoch(sessionId)
     const session = this.sessions.get(sessionId)
     if (session) {
+      const shared = this.sharedTerminals.has(sessionId)
       this.cleanupSession(sessionId)
+      if (shared) return
       try {
         session.client.end()
       } catch {}
@@ -410,6 +500,7 @@ export class SSHManager {
     connection: Connection,
     callbacks: SSHCallbacks,
   ): Promise<string> {
+    if (this.sharedTerminals.has(sessionId)) this.disconnect(sessionId)
     return this.connection.reconnect(sessionId, connection, callbacks)
   }
 
@@ -417,12 +508,13 @@ export class SSHManager {
     this.transfers.cancelAll()
 
     for (const [sessionId, session] of [...this.sessions.entries()]) {
+      if (!this.sessions.has(sessionId)) continue
       // Bump first so late close/error never notifies renderer
       this.bumpSessionEpoch(sessionId)
       // Unified path: local forwards (with sockets), jump, sftp, x11, decoder
       this.cleanupSession(sessionId)
       try {
-        session.stream.close()
+        session.stream?.close()
       } catch {}
       try {
         session.client.destroy()
@@ -432,7 +524,7 @@ export class SSHManager {
 
   write(sessionId: string, data: string): boolean {
     const session = this.sessions.get(sessionId)
-    if (session?.stream.writable) {
+    if (session?.stream?.writable) {
       session.stream.write(data)
       return true
     }
@@ -459,8 +551,10 @@ export class SSHManager {
    */
   discardDeadSession(sessionId: string): boolean {
     const session = this.sessions.get(sessionId)
-    if (!session) return false
+    if (!session?.stream) return false
+    const shared = this.sharedTerminals.has(sessionId)
     this.cleanupSession(sessionId)
+    if (shared) return true
     try {
       session.stream.close()
     } catch {}
@@ -472,7 +566,7 @@ export class SSHManager {
 
   resize(sessionId: string, cols: number, rows: number): boolean {
     const session = this.sessions.get(sessionId)
-    if (session?.stream.writable) {
+    if (session?.stream?.writable) {
       session.stream.setWindow(rows, cols, 0, 0)
       return true
     }

@@ -266,7 +266,7 @@ function finishSchedule(status: 'completed' | 'cancelled' | 'failed') {
   onAiChatStream: () => () => {},
   aiAnswerQuestion: async (_requestId: string, _runId: string, answer: AiUserAnswer) => submitQuestion(answer),
   aiResolveToolApproval: async () => true,
-  aiAbortChatStream: async () => { questionStops++ },
+  aiAbortChatStream: async () => { questionStops++; return true },
   aiChatStream: async (_id: string, messages: any[], options: any) => {
     if (options?.compactOnly) { manualCompactions.push(options.threadId); return { content: '', contextCompacted: false } }
     calls.aiRequests.push(messages)
@@ -398,18 +398,22 @@ onMounted(() => {
       ] }) }
     },
     setQuestionSubmissionRejected(reject: boolean) { rejectQuestionAnswer = reject },
-    async showIntegratedQuestion(workspace: boolean) {
+    async showIntegratedQuestion(workspace: boolean, receivingReasoning = false) {
       imageComposerWorkspace.value = workspace
       const state = useAiChat().getSessionState(imageComposerSession.value)
       backgroundReplyListeners.forEach(listener => listener({ sessionId: imageComposerSession.value, threadId: state.activeThreadId, requestId: 'fixture-question-request', record: {
-        id: 'fixture-question-message', role: 'assistant', status: 'running', createdAt: Date.now(), content: '请确认本次检查范围。', toolRuns: [JSON.parse(JSON.stringify(questionRun.value))],
+        id: 'fixture-question-message', role: 'assistant', status: 'running', createdAt: Date.now(),
+        content: receivingReasoning ? '' : '请确认本次检查范围。',
+        ...(receivingReasoning ? { reasoningContent: '正在考虑该如何确认检查范围。' }
+          : { toolRuns: [JSON.parse(JSON.stringify(questionRun.value))] }),
       } }))
       await nextTick()
     },
-    async finishIntegratedQuestion() {
+    async finishIntegratedQuestion(aborted = false) {
       const state = useAiChat().getSessionState(imageComposerSession.value)
       backgroundReplyListeners.forEach(listener => listener({ sessionId: imageComposerSession.value, threadId: state.activeThreadId, requestId: 'fixture-question-request', record: {
-        id: 'fixture-question-message', role: 'assistant', status: 'completed', createdAt: Date.now(), content: '已读取回答，继续检查。',
+        id: 'fixture-question-message', role: 'assistant', status: aborted ? 'aborted' : 'completed', createdAt: Date.now(),
+        content: aborted ? '已停止生成。' : '已读取回答，继续检查。',
       } }))
       await nextTick()
     },

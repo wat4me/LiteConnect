@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { AiToolRun } from '@shared/types/ai'
+import type { AiApprovalRemember, AiToolRun } from '@shared/types/ai'
+import { appConfirm } from '@/composables/app/useAppDialog'
 import { useAiChat } from '@/composables/ai/useAiChat'
 import { splitToolReason } from '@/utils/ai/toolReason'
 import { formatToolRunDisplay } from '@shared/aiToolRunDisplay'
@@ -11,7 +12,7 @@ import AppIcon from '../icons/AppIcon.vue'
 
 const props = defineProps<{ sessionId: string; runs: AiToolRun[] }>()
 const { t } = useI18n()
-const { resolveToolApproval } = useAiChat()
+const { getSessionState, resolveToolApproval } = useAiChat()
 const visibleApprovals = computed(() => props.runs.slice(0, 1))
 const resolvingApprovalIds = ref<Set<string>>(new Set())
 
@@ -19,16 +20,37 @@ function isApprovalResolving(runId: string): boolean {
   return resolvingApprovalIds.value.has(runId)
 }
 
-async function handleToolApproval(runId: string, approved: boolean): Promise<void> {
+async function handleToolApproval(runId: string, approved: boolean, remember: AiApprovalRemember = false): Promise<void> {
   if (isApprovalResolving(runId)) return
   resolvingApprovalIds.value = new Set(resolvingApprovalIds.value).add(runId)
   try {
-    await resolveToolApproval(props.sessionId, runId, approved)
+    await resolveToolApproval(props.sessionId, runId, approved, remember)
   } finally {
     const next = new Set(resolvingApprovalIds.value)
     next.delete(runId)
     resolvingApprovalIds.value = next
   }
+}
+
+async function confirmDirectoryRule(run: AiToolRun) {
+  const scope = run.directoryApproval
+  if (!scope || isApprovalResolving(run.id)) return
+  const sessionId = props.sessionId
+  const requestId = getSessionState(sessionId).activeRequestId
+  if (!requestId) return
+  try {
+    await appConfirm({
+      title: t('ai.toolDirectoryRuleTitle'),
+      message: t('ai.toolDirectoryRuleMessage'),
+      detail: `${scope.connectionName}\n${scope.username}@${scope.host}:${scope.port}\nmkdir -p ${scope.parent}/…`,
+      tone: 'warning',
+      confirmText: t('ai.toolDirectoryRuleConfirm'),
+    })
+  } catch {
+    return
+  }
+  if (props.sessionId !== sessionId || getSessionState(sessionId).activeRequestId !== requestId || !props.runs.includes(run)) return
+  await handleToolApproval(run.id, true, 'directory')
 }
 
 function approvalHint(run: AiToolRun): string {
@@ -88,15 +110,24 @@ const toolNameLabel = useAiToolNameLabel()
             </div>
           </div>
         </details>
+        <p v-if="run.canRememberApproval" class="tool-approval-reason">{{ t('ai.toolAllowRememberHint') }}</p>
         <div class="tool-approval-actions">
           <button type="button" class="ui-btn ui-btn-sm tool-approval-btn" :disabled="isApprovalResolving(run.id)" @click="handleToolApproval(run.id, false)">{{ t('ai.toolDeny') }}</button>
+          <button
+            v-if="run.directoryApproval" type="button" class="ui-btn ui-btn-sm tool-approval-btn"
+            :disabled="isApprovalResolving(run.id)" @click="confirmDirectoryRule(run)"
+          >{{ t('ai.toolDirectoryRule') }}</button>
+          <button
+            v-if="run.canRememberApproval" type="button" class="ui-btn ui-btn-sm tool-approval-btn"
+            :disabled="isApprovalResolving(run.id)" @click="handleToolApproval(run.id, true, true)"
+          >{{ t('ai.toolAllowRemember') }}</button>
           <button
             type="button"
             class="ui-btn ui-btn-primary ui-btn-sm tool-approval-btn primary"
             :disabled="isApprovalResolving(run.id)"
             @click="handleToolApproval(run.id, true)"
           >
-            {{ t('ai.toolAllow') }}
+            {{ t(run.canRememberApproval ? 'ai.toolAllowOnce' : 'ai.toolAllow') }}
           </button>
         </div>
       </div>

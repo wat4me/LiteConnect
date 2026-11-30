@@ -19,11 +19,10 @@ import {
   type QueryTabExecOptions,
 } from '@/utils/database/queryTabOptions'
 import DbQueryContextBar from './DbQueryContextBar.vue'
-import DbQueryActionRail from './DbQueryActionRail.vue'
+import DbQueryActions from './DbQueryActions.vue'
 import DbSqlEditor from './DbSqlEditor.vue'
 import DbQueryOutput from './DbQueryOutput.vue'
 import DbQuerySettingsPopover from './DbQuerySettingsPopover.vue'
-import AppIcon from '../icons/AppIcon.vue'
 import { createTxDurationTimer, formatTxDuration } from '@/utils/database/txDurationTimer'
 
 const { t } = useI18n()
@@ -75,7 +74,9 @@ const emit = defineEmits<{
   applyHistory: [item: QueryHistoryItem]
 }>()
 
-const querySplitRatio = ref(0.38)
+const minEditorRatio = 0.22
+const maxEditorRatio = 0.75
+const querySplitRatio = ref(0.42)
 const activeOutputPanel = ref<QueryOutputPanel>('result')
 const sqlEditorRef = ref<InstanceType<typeof DbSqlEditor> | null>(null)
 const contextBarRef = ref<InstanceType<typeof DbQueryContextBar> | null>(null)
@@ -125,21 +126,6 @@ const dialectLabel = computed(() =>
       ? 'Oracle'
       : 'MySQL',
 )
-
-const scopeIndicator = computed(() => {
-  if (defaultScope.value === 'selection') return t('database.query.scopeIndicatorSelection')
-  if (defaultScope.value === 'statement') return t('database.query.scopeIndicatorStatement')
-  return t('database.query.scopeIndicatorAll')
-})
-
-const lastExecSummary = computed(() => {
-  const result = props.tab.result
-  if (!result) return ''
-  const { durationMs: ms, hasResultSet, rowCount, affectedRows } = result
-  return hasResultSet
-    ? t('database.query.lastExecResult', { ms, rows: rowCount })
-    : t('database.query.lastExecAffected', { ms, rows: affectedRows ?? 0 })
-})
 
 const elapsed = ref('0:00')
 const executionTimer = createTxDurationTimer({
@@ -262,18 +248,31 @@ function stopSplitDrag() {
   splitDragCleanup = null
 }
 
+function resizeEditor(ratio: number) {
+  querySplitRatio.value = Math.min(maxEditorRatio, Math.max(minEditorRatio, ratio))
+}
+
+function resizeEditorWithKeyboard(e: KeyboardEvent) {
+  if (e.key === 'ArrowUp') resizeEditor(querySplitRatio.value - 0.05)
+  else if (e.key === 'ArrowDown') resizeEditor(querySplitRatio.value + 0.05)
+  else if (e.key === 'Home') resizeEditor(minEditorRatio)
+  else if (e.key === 'End') resizeEditor(maxEditorRatio)
+  else return
+  e.preventDefault()
+}
+
 function startSplitDrag(e: MouseEvent) {
   e.preventDefault()
   stopSplitDrag()
   const startY = e.clientY
   const startRatio = querySplitRatio.value
-  const barEl = e.target as HTMLElement
+  const barEl = e.currentTarget as HTMLElement
   const onMove = (ev: MouseEvent) => {
     const parent = barEl.parentElement
     if (!parent) return
     const h = parent.clientHeight || 1
     const delta = (ev.clientY - startY) / h
-    querySplitRatio.value = Math.min(0.75, Math.max(0.18, startRatio + delta))
+    resizeEditor(startRatio + delta)
   }
   const onUp = () => {
     stopSplitDrag()
@@ -351,87 +350,81 @@ defineExpose({ closePopovers, getSqlToRun })
         @rollback-tx="emit('rollbackTx')"
         @update:read-only="emit('update:readOnly', $event)"
         @delete-saved-query="emit('deleteSavedQuery', $event)"
-        @rename-saved-query="emit('renameSavedQuery', $event[0], $event[1])"
+        @rename-saved-query="(id, title) => emit('renameSavedQuery', id, title)"
         @apply-saved-query="emit('applySavedQuery', $event)"
-      />
-      <div class="query-editor-row">
-        <DbQueryActionRail
-          :loading="tab.loading"
-          :can-cancel="!!tab.queryId"
-          :cancelling="!!tab.cancelling"
-          :session-alive="sessionAlive"
-          :default-scope="defaultScope"
-          :has-selection="hasSelection"
-          :can-run-statement="canRunStatement"
-          :has-sql="!!tab.sql.trim()"
-          :read-only="!!tab.readOnly"
-          :is-saved="!!tab.savedQueryId"
-          @run="onRun"
-          @cancel="onCancel"
-          @explain="onExplain"
-          @save-query="onSaveQuery"
-        />
-        <div class="editor-main">
-          <DbSqlEditor
-            ref="sqlEditorRef"
-            :tab="tab"
+      >
+        <template #run>
+          <DbQueryActions
+            :loading="tab.loading"
+            :can-cancel="!!tab.queryId"
+            :cancelling="!!tab.cancelling"
             :session-alive="sessionAlive"
-            :dialect="dialect"
-            :get-tables="getTables"
-            :ensure-tables="ensureTables"
-            :ensure-columns="ensureColumns"
-            @run-default="onRunDefault"
+            :default-scope="defaultScope"
+            :has-selection="hasSelection"
+            :can-run-statement="canRunStatement"
+            :has-sql="!!tab.sql.trim()"
+            :is-saved="!!tab.savedQueryId"
+            @run="onRun"
             @cancel="onCancel"
-            @selection-change="bumpSelection"
+            @explain="onExplain"
             @save-query="onSaveQuery"
           />
-          <div class="query-status-bar" role="status">
-            <span class="st-item mono">
-              {{
-                t('database.query.statusCursor', {
-                  line: editorStatus.line,
-                  column: editorStatus.column,
-                })
-              }}
-            </span>
-            <span v-if="editorStatus.selectionChars > 0" class="st-item">
-              {{ t('database.query.statusSelection', { n: editorStatus.selectionChars }) }}
-            </span>
-            <span class="st-item st-scope" :title="t('database.query.scopeIndicatorHint')">
-              <AppIcon name="play" size="xs" /> {{ scopeIndicator }}
-            </span>
-            <span class="st-item">{{ dialectLabel }}</span>
-            <span v-if="tab.loading" class="st-item st-running">
-              {{ runningLabel }}
-              <span v-if="tab.running" aria-hidden="true"> · {{ elapsed }}</span>
-            </span>
-            <span v-else-if="lastExecSummary" class="st-item st-last-exec" :title="t('database.query.lastExecTitle')">
-              {{ lastExecSummary }}
-            </span>
-            <div class="st-actions">
-              <button
-                type="button"
-                class="ui-btn ui-btn-ghost ui-btn-xs st-btn"
-                :title="t('database.query.logTitle')"
-                @click="activeOutputPanel = 'history'"
-              >
-                {{ t('database.query.log') }}
-              </button>
-              <DbQuerySettingsPopover
-                ref="settingsRef"
-                :max-rows="execOpts.maxRows"
-                :timeout-ms="execOpts.timeoutMs"
-                :default-run-scope="execOpts.defaultRunScope"
-                @apply="onExecOptions"
-              />
-            </div>
-          </div>
+        </template>
+        <template #settings>
+          <DbQuerySettingsPopover
+            ref="settingsRef"
+            :max-rows="execOpts.maxRows"
+            :timeout-ms="execOpts.timeoutMs"
+            :default-run-scope="execOpts.defaultRunScope"
+            @apply="onExecOptions"
+          />
+        </template>
+      </DbQueryContextBar>
+      <div class="editor-main">
+        <DbSqlEditor
+          ref="sqlEditorRef"
+          :tab="tab"
+          :session-alive="sessionAlive"
+          :dialect="dialect"
+          :get-tables="getTables"
+          :ensure-tables="ensureTables"
+          :ensure-columns="ensureColumns"
+          @run-default="onRunDefault"
+          @cancel="onCancel"
+          @selection-change="bumpSelection"
+          @save-query="onSaveQuery"
+        />
+        <div class="query-status-bar" role="status">
+          <span class="st-item mono">
+            {{
+              t('database.query.statusCursor', {
+                line: editorStatus.line,
+                column: editorStatus.column,
+              })
+            }}
+          </span>
+          <span v-if="editorStatus.selectionChars > 0" class="st-item">
+            {{ t('database.query.statusSelection', { n: editorStatus.selectionChars }) }}
+          </span>
+          <span class="st-item">{{ dialectLabel }}</span>
+          <span v-if="tab.loading" class="st-item st-running">
+            {{ runningLabel }}
+            <span v-if="tab.running" aria-hidden="true"> · {{ elapsed }}</span>
+          </span>
         </div>
       </div>
     </div>
     <div
       class="query-split-bar"
+      role="separator"
+      tabindex="0"
+      aria-orientation="horizontal"
+      :aria-label="t('database.query.resizeEditor')"
+      :aria-valuemin="minEditorRatio * 100"
+      :aria-valuemax="maxEditorRatio * 100"
+      :aria-valuenow="Math.round(querySplitRatio * 100)"
       @mousedown="startSplitDrag"
+      @keydown="resizeEditorWithKeyboard"
     />
     <div
       class="query-bottom"
@@ -472,21 +465,12 @@ defineExpose({ closePopovers, getSqlToRun })
 }
 
 .query-top {
-  min-height: 120px;
+  min-height: min(174px, 45%);
   display: flex;
   flex-direction: column;
   border-bottom: 1px solid var(--border-color);
   overflow: visible;
   min-width: 0;
-}
-
-.query-editor-row {
-  flex: 1;
-  min-height: 0;
-  min-width: 0;
-  display: flex;
-  flex-direction: row;
-  overflow: hidden;
 }
 
 .editor-main {
@@ -503,11 +487,11 @@ defineExpose({ closePopovers, getSqlToRun })
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-  min-height: 26px;
-  padding: 2px 8px;
+  min-height: 25px;
+  padding: 2px 12px;
   border-top: 1px solid var(--border-color);
   background: var(--bg-secondary);
-  font-size: 11px;
+  font-size: var(--font-caption);
   color: var(--text-secondary);
   flex-shrink: 0;
 }
@@ -520,45 +504,19 @@ defineExpose({ closePopovers, getSqlToRun })
   font-family: var(--font-mono, 'Cascadia Code', 'Fira Code', Consolas, monospace);
 }
 
-.st-scope {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  color: var(--accent);
-  font-weight: 600;
-  font-size: 10px;
-  padding: 1px 6px;
-  border-radius: 4px;
-  background: var(--accent-bg);
-}
-
-.st-last-exec {
-  font-family: var(--font-mono);
-  font-size: 10px;
-  padding: 1px 6px;
-  border-radius: 4px;
-  border: 1px solid var(--border-color);
-  background: var(--bg-primary);
-}
-
 .st-running {
+  margin-inline-start: auto;
   color: var(--accent);
   font-size: 11px;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
 
-.st-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  margin-left: auto;
-}
-
 .query-split-bar {
   height: 6px;
   cursor: row-resize;
-  background: var(--border-color);
+  background: var(--bg-secondary);
+  border-bottom: 1px solid var(--border-color);
   flex-shrink: 0;
   position: relative;
   display: flex;
@@ -576,13 +534,13 @@ defineExpose({ closePopovers, getSqlToRun })
   transition: opacity 0.15s, background-color 0.15s;
 }
 
-.query-split-bar:hover {
-  background: var(--accent);
+.query-split-bar:is(:hover, :focus-visible) {
+  background: var(--accent-bg);
 }
 
-.query-split-bar:hover::after {
-  background: var(--bg-primary);
-  opacity: 0.8;
+.query-split-bar:is(:hover, :focus-visible)::after {
+  background: var(--accent);
+  opacity: 1;
 }
 
 .query-bottom {

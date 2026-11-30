@@ -69,7 +69,7 @@ app.whenReady().then(async () => {
   await wait(`!document.querySelector('${root} .ai-rail').checkVisibility() && !!document.querySelector('${root} .ai-question-card textarea')`)
   await run(`document.querySelector('${root}').style.width='1050px'`)
   await wait(`document.querySelector('${root} .ai-rail').checkVisibility()`)
-  await run(`(()=>{const input=document.querySelector('${root} .ai-question-card textarea');input.value='保留这份回答草稿';input.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('${root} .ai-conversation-menu-trigger').click()})()`)
+  await run(`(()=>{const input=document.querySelector('${root} .ai-question-card textarea');input.value='保留这份回答草稿';input.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('${root} .lite-ai-chat .ai-conversation-menu-trigger').click()})()`)
   await wait(`!!document.querySelector('.ai-conversation-menu [data-action="history"]')`)
   await run(`document.querySelector('.ai-conversation-menu [data-action="history"]').click()`)
   await wait(`!!document.querySelector('${root} .ai-history-page')`)

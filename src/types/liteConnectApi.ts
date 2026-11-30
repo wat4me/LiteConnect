@@ -30,6 +30,8 @@ import type {
   DbCancelResult,
   DbColumnInfo,
   DbConnection,
+  DbDropReply,
+  DbDropTarget,
   DbEngine,
   DbExportProgress,
   DbExportResult,
@@ -62,6 +64,8 @@ import type {
 } from '@shared/types/docker'
 import type { MonitorData } from '@shared/types/monitor'
 import type { McpHttpStatus, SshMcpToolCallResult, SshMcpToolDefinition, SshMcpJobSummary } from '@shared/mcp/types'
+import type { DirectoryApprovalRule } from '@shared/mcp/directoryApprovals'
+import type { AiApprovalRemember } from '@shared/aiToolPolicy'
 import type { AppBootstrapData, AppRuntimeSettings, AppSettingsAll, AppSettingsAllPatch, AppSettingsChange, WorkspaceTabsState } from '@shared/types/settings'
 import type { CommandSnippet, ShellCommandHistoryItem } from '@shared/types/snippets'
 
@@ -218,7 +222,7 @@ export interface LiteConnectApi extends SftpApi {
     opts: AiChatStreamOptions,
   ) => Promise<AiChatResult>
   aiAbortChatStream: (requestId: string) => Promise<boolean>
-  aiResolveToolApproval: (requestId: string, callId: string, approved: boolean) => Promise<boolean>
+  aiResolveToolApproval: (requestId: string, callId: string, approved: boolean, remember?: AiApprovalRemember) => Promise<boolean>
   aiAnswerQuestion: (requestId: string, callId: string, answer: AiUserAnswer) => Promise<boolean>
   getAiSessionHistory: (sessionId: string) => Promise<AiHistoryRecord[]>
   getAiSessionStore: (sessionId: string) => Promise<AiSessionStore>
@@ -226,7 +230,8 @@ export interface LiteConnectApi extends SftpApi {
   aiSuppressBackgroundReplies: (sessionId: string, threadId: string) => Promise<void>
   onAiBackgroundReply: (callback: (event: import('@shared/types/ai').AiBackgroundReplyEvent) => void) => () => void
   aiImportKnowledgeFile: () => Promise<KnowledgeImportFile | null>
-  aiUpdateConversation: (sessionId: string, threadId: string, patch: { customTitle?: string | null; pinned?: boolean }) => Promise<AiSessionStore>
+  aiUpdateConversation: (sessionId: string, threadId: string, patch: import('@shared/types/ai').AiConversationMetadataPatch) => Promise<AiSessionStore>
+  aiChangeConversationHistory: (target: import('@shared/types/ai').AiConversationHistoryTarget, threadId: string, action: import('@shared/types/ai').AiConversationHistoryAction) => Promise<import('@shared/types/ai').AiSaveConversationResult>
   setAiSessionStore: (sessionId: string, store: AiSessionStore) => Promise<void>
   aiSaveConversation: (sessionId: string, threadId: string, payload: AiSaveConversationPayload) => Promise<AiSaveConversationResult>
   aiCreateConversation: (
@@ -237,7 +242,7 @@ export interface LiteConnectApi extends SftpApi {
       title?: string
     },
   ) => Promise<AiSessionStore>
-  appendAiSessionHistory: (sessionId: string, record: AiHistoryRecord, threadId?: string) => Promise<void>
+  appendAiSessionHistory: (sessionId: string, record: AiHistoryRecord, threadId?: string, draftOpenAiProtocol?: import('@shared/types/ai').AiOpenAiProtocol) => Promise<void>
   clearAiSessionHistory: (sessionId: string) => Promise<void>
   onAiChatStream: (requestId: string, callback: (payload: AiChatStreamPayload) => void) => () => void
   onAiApprovalNotificationClick: (callback: (sessionId: string) => void) => () => void
@@ -284,12 +289,13 @@ export interface LiteConnectApi extends SftpApi {
     knownHostsHashedSkipped: number
   } | null>
 
-  sshConnect: (connectionId: string) => Promise<string>
+  sshConnect: (connectionId: string, reuseWorkspaceConnection?: boolean) => Promise<string>
   aiOpenWorkspaceScope: (input: { connectionIds?: string[]; id?: string }) => Promise<import('@shared/aiWorkspace').AiWorkspaceScope>
   aiOpenWorkspaceConnection: (connectionId: string) => Promise<string>
   aiListWorkspaceConversations: (
     hosts: { id: string; name: string; host: string; port?: number }[],
     limit?: number,
+    archived?: boolean,
   ) => Promise<import('@shared/aiWorkspaceConversations').AiWorkspaceConversationItem[]>
   aiListSchedules: () => Promise<import('@shared/aiSchedules').AiScheduleSnapshot>
   aiGetNotificationSettings: () => Promise<import('@shared/aiNotifications').AiNotificationSettings>
@@ -426,6 +432,8 @@ export interface LiteConnectApi extends SftpApi {
     mode: 'auto' | 'ask-destructive' | 'deny-destructive',
   ) => Promise<McpHttpStatus>
   mcpRotateHttpToken: () => Promise<McpHttpStatus>
+  mcpListDirectoryApprovals: () => Promise<DirectoryApprovalRule[]>
+  mcpRevokeDirectoryApproval: (id: string) => Promise<void>
   mcpReportConnectResult: (
     requestId: string,
     result: { sessionId?: string; error?: string },
@@ -601,6 +609,7 @@ export interface LiteConnectApi extends SftpApi {
     name: string,
     options?: { charset?: string; collate?: string; encoding?: string; template?: string },
   ) => Promise<void>
+  dbDropObject: (sessionId: string, target: DbDropTarget) => Promise<DbDropReply>
   dbQuery: (
     sessionId: string,
     sql: string,

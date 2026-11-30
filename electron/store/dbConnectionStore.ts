@@ -129,6 +129,20 @@ export class DbConnectionStore {
     return conn ? this.toPublic(conn) : undefined
   }
 
+  async clearDroppedDefault(snapshot: DbConnection, database: string): Promise<void> {
+    const index = this.connections.findIndex((conn) => conn.id === snapshot.id)
+    const current = this.connections[index]
+    if (!current || current.updatedAt !== snapshot.updatedAt || current.database !== database) return
+    const cleared = { ...current, database: undefined, updatedAt: Date.now() }
+    this.connections[index] = cleared
+    try {
+      await this.persist()
+    } catch (error) {
+      if (this.connections[index] === cleared) this.connections[index] = current
+      throw error
+    }
+  }
+
   getConnectionPassword(id: string): string {
     const conn = this.connections.find((c) => c.id === id)
     if (!conn) return ''

@@ -5,11 +5,13 @@ import { useI18n } from 'vue-i18n'
 import type { Connection, Group } from '@shared/types/connection'
 import { AI_WORKSPACE_MAX_HOSTS, type AiWorkspaceScope, type AiWorkspaceTarget, type AiWorkspaceConnectionEvent } from '@shared/aiWorkspace'
 import type { AiWorkspaceConversationItem } from '@shared/aiWorkspaceConversations'
+import type { AiConversationHistoryAction } from '@shared/types/ai'
 import { AI_WORKSPACE_HISTORY_LIMIT } from '@shared/aiWorkspaceConversations'
 import { isSshHostKeyConfirmationRequired } from '@shared/sshHostKeyConfirmation'
 import { isSshConnectionCancelled } from '@shared/sshConnectionProgress'
 import { disposeAiSessionState, useAiChat } from '@/composables/ai/useAiChat'
 import { useAiApprovalHint } from '@/composables/ai/useAiApprovalHint'
+import { confirmAiHistoryDeletion } from '@/composables/ai/useAiSidebarHistory'
 import { appConfirm } from '@/composables/app/useAppDialog'
 import { ElMessage } from 'element-plus/es/components/message/index'
 import { sshConnectFailureKey } from '@/utils/session/sshDisconnectReason'
@@ -24,11 +26,12 @@ export function useAiWorkspace(options: { active: () => boolean }) {
     const host = connections.value.find(item => item.id === connectionId)
     return host ? t('terminal.connectFailedWithTarget', { name: host.name, host: host.host, reason }) : reason
   }
-  const { getSessionState, switchConversation, loadHistory, startNewConversation, onReplyComplete, stopGeneration } = useAiChat()
+  const { getSessionState, switchConversation, loadHistory, startNewConversation, onReplyComplete, stopGeneration, changeConversationHistory } = useAiChat()
   const { getPendingAction } = useAiApprovalHint()
   const connections = ref<Connection[]>([])
   const groups = ref<Group[]>([])
   const recent = ref<AiWorkspaceConversationItem[]>([])
+  const archivedHistory = ref<AiWorkspaceConversationItem[]>([])
   const selectedId = ref('')
   const connectingId = ref('')
   const sessions = ref<Record<string, string>>({})
@@ -51,6 +54,7 @@ export function useAiWorkspace(options: { active: () => boolean }) {
   const showSchedules = ref(false)
   const HISTORY_PREVIEW_COUNT = 5
   const historyExpanded = ref(false)
+  const historyArchived = ref(false)
   const historyList = ref<HTMLElement | null>(null)
   const browsing = ref(true)
   const scheduleCreateToken = ref(0)
@@ -115,11 +119,12 @@ export function useAiWorkspace(options: { active: () => boolean }) {
   const historyConversations = computed(() => {
     const open = new Set(currentConversations.value.map(item => `${item.connectionId}:${item.threadId}`))
     return recent.value
-      .filter(item => !open.has(`${item.connectionId}:${item.threadId}`))
+      .filter(item => !item.archived && !open.has(`${item.connectionId}:${item.threadId}`))
   })
+  const listedHistory = computed(() => historyArchived.value ? archivedHistory.value : historyConversations.value)
   const displayedHistory = computed(() => historyExpanded.value
-    ? historyConversations.value
-    : historyConversations.value.slice(0, HISTORY_PREVIEW_COUNT))
+    ? listedHistory.value
+    : listedHistory.value.slice(0, HISTORY_PREVIEW_COUNT))
   const historySections = computed(() => {
     const sections = new Map<string, AiWorkspaceConversationItem[]>()
     const today = new Date().toDateString()
@@ -146,12 +151,42 @@ export function useAiWorkspace(options: { active: () => boolean }) {
     if (disposed) return
     const version = ++recentVersion
     try {
-      const items = await window.LiteConnect.aiListWorkspaceConversations(
-        connections.value.map(connection => ({ id: connection.id, name: connection.name, host: connection.host, port: connection.port || 22 })),
-        AI_WORKSPACE_HISTORY_LIMIT * 3,
-      )
-      if (!disposed && version === recentVersion) recent.value = items
+      const hosts = connections.value.map(connection => ({ id: connection.id, name: connection.name, host: connection.host, port: connection.port || 22 }))
+      const limit = AI_WORKSPACE_HISTORY_LIMIT * 3
+      const [items, archives] = await Promise.all([
+        window.LiteConnect.aiListWorkspaceConversations(hosts, limit),
+        historyArchived.value ? window.LiteConnect.aiListWorkspaceConversations(hosts, limit, true) : undefined,
+      ])
+      if (!disposed && version === recentVersion) {
+        recent.value = items
+        if (archives) archivedHistory.value = archives.filter(item => item.archived)
+      }
     } catch { /* Browse still works without the conversation index. */ }
+  }
+
+  function toggleArchivedHistory() {
+    historyArchived.value = !historyArchived.value
+    historyExpanded.value = false
+    void refreshRecent()
+  }
+
+  async function changeHistoryItem(item: AiWorkspaceConversationItem, action: AiConversationHistoryAction) {
+    if (disposed || selectionLocked.value) return
+    if (action === 'delete') {
+      try { await confirmAiHistoryDeletion((key, params) => t(key, params ?? {}), item.title || item.hostLabel) }
+      catch { return }
+    }
+    if (disposed || selectionLocked.value) return
+    const target = item.workspaceId ? { workspaceId: item.workspaceId } : { connectionId: item.connectionId }
+    const openSessionId = item.workspaceId ? scopes.value[item.workspaceId]?.id : sessions.value[item.connectionId]
+    closing.value = true
+    try {
+      if (await changeConversationHistory(target, item.threadId, action, openSessionId) && !disposed) {
+        await refreshRecent()
+        const message = action === 'archive' ? 'ai.historyArchived' : action === 'restore' ? 'ai.historyRestored' : 'ai.historyDeleted'
+        if (!disposed) ElMessage.success(t(message))
+      }
+    } finally { closing.value = false }
   }
 
   async function refresh() {
@@ -449,7 +484,7 @@ export function useAiWorkspace(options: { active: () => boolean }) {
   })
 
   async function openHistory(item: AiWorkspaceConversationItem) {
-    if (selectionLocked.value) return
+    if (selectionLocked.value || item.archived) return
     if (item.workspaceId) { await openScope({ id: item.workspaceId }, item.threadId); return }
     const connection = connections.value.find(entry => entry.id === item.connectionId)
     if (!connection) { ElMessage.warning(t('ai.workspace.deletedHost')); return }
@@ -601,6 +636,10 @@ export function useAiWorkspace(options: { active: () => boolean }) {
     currentConversations,
     pendingConversationCount,
     historyConversations,
+    listedHistory,
+    historyArchived,
+    toggleArchivedHistory,
+    changeHistoryItem,
     historySections,
     toggleHistory,
     resetFilters,

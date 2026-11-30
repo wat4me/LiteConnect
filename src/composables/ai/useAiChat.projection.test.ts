@@ -1,7 +1,8 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { useAiChat } from './useAiChat'
-import type { AiChatResult, AiHistoryRecord } from '../../env.d'
+import type { AiChatResult, AiChatStreamPayload, AiHistoryRecord } from '../../env.d'
 import { fromHistoryRecord } from '@/utils/ai/chatHistoryProjection'
+import { getAiPendingAction } from '@/utils/ai/pendingAction'
 
 vi.mock('../../i18n', () => ({ t: (key: string) => key }))
 vi.mock('element-plus/es/components/message/index', () => ({ ElMessage: { warning: vi.fn() } }))
@@ -145,14 +146,15 @@ it('routes approvals and aborts by session after recreating the sidebar', async 
   expect(original.getSessionState('approval-a').messages.at(-1)?.activity?.phase).toBe('waiting')
   listeners.get(ids.get('approval-a')!)!({ type: 'reasoning', value: 'actual reasoning' })
   await vi.waitFor(() => expect(original.getSessionState('approval-a').messages.at(-1)?.activity?.phase).toBe('reasoning'))
-  for (const id of ids.values()) listeners.get(id)!({ type: 'tool', value: { id: 'same-call', name: 'exec', phase: 'ask' } })
+  for (const id of ids.values()) listeners.get(id)!({ type: 'tool', value: { id: 'same-call', name: 'exec', phase: 'ask', canRememberApproval: true } })
   for (const session of sessions) {
     expect(original.getSessionState(session).messages.at(-1)?.activity?.phase).toBe('approval')
   }
   const recreated = useAiChat()
-  await recreated.resolveToolApproval('approval-a', 'same-call', true)
+  expect(recreated.getSessionState('approval-a').messages.at(-1)?.toolRuns?.[0].canRememberApproval).toBe(true)
+  await recreated.resolveToolApproval('approval-a', 'same-call', true, true)
   await recreated.resolveToolApproval('approval-b', 'same-call', false)
-  expect(approve.mock.calls).toEqual([[ids.get('approval-a'), 'same-call', true], [ids.get('approval-b'), 'same-call', false]])
+  expect(approve.mock.calls).toEqual([[ids.get('approval-a'), 'same-call', true, true], [ids.get('approval-b'), 'same-call', false]])
   await recreated.stopGeneration('approval-a')
   expect(abort).toHaveBeenCalledWith(ids.get('approval-a'))
   for (const resolve of finish.values()) resolve({ content: '', aborted: true })
@@ -162,6 +164,46 @@ it('routes approvals and aborts by session after recreating the sidebar', async 
   await recreated.resolveToolApproval('approval-a', 'same-call', true)
   expect(approve).toHaveBeenCalledTimes(2)
   expect(await recreated.stopGeneration('approval-a')).toBe(false)
+})
+
+it.each([true, false])('blocks a late question while stopping and handles abort acceptance %s', async accepted => {
+  const sessionId = `question-after-stop-${accepted}`
+  let receive!: (event: AiChatStreamPayload) => void
+  let finish!: (reply: AiChatResult) => void
+  let acknowledge!: (accepted: boolean) => void
+  const abort = vi.fn(() => new Promise<boolean>(resolve => { acknowledge = resolve }))
+  const answer = vi.fn(async () => true)
+  vi.stubGlobal('window', { LiteConnect: {
+    appendAiSessionHistory: async () => {},
+    onAiChatStream: (_id: string, listener: typeof receive) => { receive = listener; return () => {} },
+    aiChatStream: () => new Promise<AiChatResult>(resolve => { finish = resolve }),
+    aiAbortChatStream: abort,
+    aiAnswerQuestion: answer,
+  } })
+  const chat = useAiChat()
+  const state = chat.getSessionState(sessionId)
+  state.activeThreadId = 'thread'
+  const reply = chat.sendText(sessionId, 'inspect', () => {})
+  await vi.waitFor(() => expect(finish).toBeTypeOf('function'))
+  receive({ type: 'reasoning', value: 'Checking the request' })
+  await vi.waitFor(() => expect(state.messages.at(-1)?.activity?.phase).toBe('reasoning'))
+
+  const stop = chat.stopGeneration(sessionId)
+  expect(state.stoppingRequestId).toBe(state.activeRequestId)
+  expect(abort).toHaveBeenCalledWith(state.activeRequestId)
+  receive({ type: 'tool', value: { id: 'late-question', name: 'ask_user', phase: 'question', args: '{}' } })
+  expect(getAiPendingAction(state)).toBeNull()
+  expect(await chat.answerQuestion(sessionId, 'late-question', { cancelled: true })).toBe(false)
+  expect(answer).not.toHaveBeenCalled()
+
+  acknowledge(accepted)
+  expect(await stop).toBe(accepted)
+  expect(getAiPendingAction(state)).toBe(accepted ? null : 'question')
+  finish({ content: '', aborted: true })
+  await reply
+  expect(state.stoppingRequestId).toBeUndefined()
+  expect(state.loading).toBe(false)
+  expect(state.messages.at(-1)?.toolRuns?.[0].status).toBe('aborted')
 })
 
 it('atomically saves an edited user message before resending it', async () => {

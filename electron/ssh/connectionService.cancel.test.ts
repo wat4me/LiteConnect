@@ -23,6 +23,35 @@ describe('ConnectionService cancellation', () => {
   beforeEach(() => { clients.length = 0; x11.resolve.mockReset().mockResolvedValue({ useX11: false }); vi.useFakeTimers() })
   afterEach(() => { vi.useRealTimers() })
 
+  it('registers a transport-only session at authentication without preparing X11 or opening a shell', async () => {
+    const sessions = new Map<string, Session>()
+    const service = new ConnectionService({
+      sessions, decoders: new Map(), pendingHostKeys: new Map(), knownHosts: {} as any,
+      cleanupSession: id => { sessions.delete(id) },
+      bumpSessionEpoch: () => 1, getSessionEpoch: () => 1,
+    })
+    const callbacks: SSHCallbacks = {
+      transportOnly: true, onData: vi.fn(), onError: vi.fn(), onClose: vi.fn(), onProgress: vi.fn(),
+    }
+    const opening = service.connect({
+      id: 'ai', name: 'Server', host: 'host', port: 22, username: 'root', password: '', x11Mode: 'auto',
+    }, callbacks)
+    await vi.advanceTimersByTimeAsync(0)
+    const client = clients[0]
+    client.emit('ready')
+    const sessionId = await opening
+
+    expect(sessions.get(sessionId)).toMatchObject({ client, connectionId: 'ai', transportProfile: expect.any(String) })
+    expect(sessions.get(sessionId)?.stream).toBeUndefined()
+    expect(x11.resolve).not.toHaveBeenCalled()
+    expect(client.shell).not.toHaveBeenCalled()
+    expect(callbacks.onProgress).not.toHaveBeenCalledWith('shell')
+
+    client.emit('close')
+    expect(sessions.has(sessionId)).toBe(false)
+    expect(callbacks.onClose).toHaveBeenCalledWith(sessionId)
+  })
+
   it('rejects an offline host after the handshake deadline and reports the error', async () => {
     const sessions = new Map<string, Session>()
     const service = new ConnectionService({

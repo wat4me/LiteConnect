@@ -1,5 +1,6 @@
 import type {
   DbColumnInfo,
+  DbColumnFilter,
   DbConnection,
   DbEngine,
   DbIndexInfo,
@@ -87,6 +88,11 @@ export type QueryTab = {
   savedQueryId?: string | null
 }
 
+export type DbTableCriteria = {
+  where: string
+  filters: DbColumnFilter[]
+}
+
 export type DataTab = {
   id: string
   kind: 'data'
@@ -108,6 +114,8 @@ export type DataTab = {
    * Example: `id = 1 AND name LIKE '%foo%'`
    */
   whereFilter: string
+  columnFilters?: DbTableCriteria['filters']
+  columnWidths?: Record<string, number>
   columnsMeta: DbColumnInfo[]
   pkColumns: string[]
   /** 行索引 -> 修改后的整行 */
@@ -181,6 +189,22 @@ export type NavMenu =
   | { kind: 'conn'; x: number; y: number; conn: DbConnection }
   | { kind: 'db'; x: number; y: number; connectionId: string; database: string }
   | { kind: 'table'; x: number; y: number; connectionId: string; database: string; table: DbTableInfo }
+
+export type DbDropStatus = {
+  state: 'running' | 'refreshing' | 'completed' | 'failed'
+  kind: 'database' | 'table'
+  connectionName: string
+  object: string
+  detail?: string
+}
+
+export type DbNavAction =
+  | 'connect' | 'disconnect' | 'refreshDatabases' | 'copyHost' | 'editConnection'
+  | 'duplicateConnection' | 'deleteConnection' | 'createDatabase'
+  | 'newQuery' | 'createTableSql' | 'runSqlFile' | 'refreshTables' | 'copyDbName'
+  | 'viewData' | 'viewStructure' | 'exportCsv' | 'selectRows' | 'countRows' | 'describeColumns'
+  | 'copyTableName' | 'copyQualified' | 'copySelect' | 'copyCreateTable'
+  | 'dropDatabase' | 'dropTable'
 
 export type SqlAcItem = { name: string; kind: 'table' | 'view' | 'column'; detail?: string }
 

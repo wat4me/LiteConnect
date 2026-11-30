@@ -3,8 +3,8 @@ import type { AiSessionState } from '@/domain/ai/chat'
 export type AiPendingAction = 'approval' | 'question' | 'mixed'
 
 /** Only a live request can require action; historical tool statuses are not pending work. */
-export function getAiPendingAction(state: Pick<AiSessionState, 'loading' | 'messages'>): AiPendingAction | null {
-  if (!state.loading) return null
+export function getAiPendingAction(state: Pick<AiSessionState, 'loading' | 'messages' | 'stoppingRequestId'>): AiPendingAction | null {
+  if (!state.loading || state.stoppingRequestId) return null
   let approval = false
   let question = false
   for (const message of state.messages) {

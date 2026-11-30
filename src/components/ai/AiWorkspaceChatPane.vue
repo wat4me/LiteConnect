@@ -2,6 +2,7 @@
 import { useI18n } from 'vue-i18n'
 import type { AiWorkspaceScope, AiWorkspaceTarget } from '@shared/aiWorkspace'
 import type { Connection } from '@shared/types/connection'
+import type { AiComposerSelectionRequest } from '@/domain/ai/chat'
 import AppIcon from '@/components/icons/AppIcon.vue'
 import AiSidebar from './AiSidebar.vue'
 
@@ -24,13 +25,14 @@ defineProps<{
   terminalSessionId?: string
   hideSwitchHost?: boolean
   /** Text to submit once this conversation is ready (for example a pre-connection draft). */
-  selectionRequest?: { id: number; sessionId: string; text: string; mode: 'send' | 'insert' } | null
+  selectionRequest?: AiComposerSelectionRequest | null
 }>()
 
 const emit = defineEmits<{
   (e: 'request-other-host-chat'): void
   (e: 'disconnect'): void
   (e: 'conversation-cleared'): void
+  (e: 'history-changed'): void
   (e: 'switch-host'): void
   (e: 'retry-scope', scopeId: string): void
   (e: 'retry-connect'): void
@@ -65,6 +67,7 @@ const { t } = useI18n()
         @request-other-host-chat="emit('request-other-host-chat')"
         @disconnect-ssh="emit('disconnect')"
         @conversation-cleared="emit('conversation-cleared')"
+        @history-changed="emit('history-changed')"
       >
         <template v-if="$slots['header-leading']" #header-leading>
           <slot name="header-leading" />

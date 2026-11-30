@@ -149,6 +149,52 @@ app.whenReady().then(async () => {
     await domClick(productionAi)
     await wait(`document.querySelector('${draftInput}')?.checkVisibility()`)
     await assertProductionLabel('.ai-draft-header .workspace-target-host')
+    if (process.env.LITECONNECT_DOCK_AI_API_ONLY === '1') {
+      stage = 'carrying the selected API from an offline draft to its first reply'
+      const draftModel = '.ai-draft .ai-model-switcher'
+      const responses = '.model-switcher-dropdown [aria-label="本会话接口"] [role="menuitemradio"]:last-of-type'
+      await domClick(draftModel)
+      await wait(`document.querySelector('${responses}')?.checkVisibility()`)
+      await domClick(responses)
+      await wait(`document.querySelector('${draftModel}')?.title.endsWith('Responses')`)
+      await fill(draftInput, 'Check server status')
+      await domClick('.ai-draft-send')
+      await wait('window.__dock.hasAiReply() && document.querySelector(".lite-ai-chat .ai-model-switcher")?.title.endsWith("Responses")')
+      await run('window.__dock.finishAiReply()')
+      await wait('document.querySelector(".lite-ai-chat .send-btn")?.checkVisibility()')
+      assert.equal(await run('window.__dockError || null'), null)
+      console.log(JSON.stringify({ passed: true, flow: stage, artifacts }))
+      clearTimeout(timeout); window.destroy(); runtime.closeAppDatabase(); app.quit(); return
+    }
+    stage = 'archiving, restoring, and deleting saved history without an SSH connection'
+    const historyRow = '.ai-rail-row:has([title^="History action fixture"])'
+    const archivedToggle = '.ai-rail-history-switch'
+    const historyMenu = async action => {
+      await domClick(`${historyRow} .ai-conversation-menu-trigger`)
+      const selector = `.ai-conversation-menu [data-action="${action}"]`
+      await wait(`document.querySelector(${JSON.stringify(selector)})?.checkVisibility()`)
+      await domClick(selector)
+    }
+    await wait(`document.querySelector(${JSON.stringify(historyRow)})?.checkVisibility()`)
+    await historyMenu('archive')
+    await wait(`!document.querySelector(${JSON.stringify(historyRow)})`)
+    await domClick(archivedToggle)
+    await wait(`document.querySelector(${JSON.stringify(historyRow)})?.checkVisibility()`)
+    await historyMenu('restore')
+    await wait(`!document.querySelector(${JSON.stringify(historyRow)})`)
+    await domClick(archivedToggle)
+    await wait(`document.querySelector(${JSON.stringify(historyRow)})?.checkVisibility()`)
+    await historyMenu('delete')
+    await wait('document.querySelector(".app-dialog-message")?.textContent.includes("History action fixture")')
+    await domClick('.app-dialog-actions button:first-child')
+    await wait('!document.querySelector(".app-dialog")')
+    assert.ok(await run(`document.querySelector(${JSON.stringify(historyRow)})?.checkVisibility()`), 'Cancelling keeps the history item')
+    await historyMenu('delete')
+    await wait('document.querySelector(".app-dialog-actions .ui-btn-danger-solid")?.checkVisibility()')
+    await domClick('.app-dialog-actions .ui-btn-danger-solid')
+    await wait(`!document.querySelector(${JSON.stringify(historyRow)})`)
+    assert.deepEqual(await run('window.__dock.calls.aiWorkspaceConnects'), [])
+    assert.deepEqual(await run('window.__dock.calls.terminalConnects'), [])
     await fill(draftInput, '帮我看一下最近的终端输出')
     await run(`window.__savedDraftInput=document.querySelector('${draftInput}')`)
     stage = 'switching between the connection list and a standalone AI tab'
@@ -333,7 +379,7 @@ app.whenReady().then(async () => {
     const secondHistory = '.ai-history-item-main[title^="Second staging conversation"]'
     await domClick(terminalButton)
     await wait('window.__dock.calls.terminalConnects.at(-1) === "staging"')
-    await domClick('.ai-conversation-menu-trigger')
+    await domClick('.lite-ai-chat .ai-conversation-menu-trigger')
     await domClick(historyAction)
     await wait(`document.querySelector('${secondHistory}')?.matches(':enabled')`)
     await domClick(secondHistory)
@@ -478,6 +524,44 @@ app.whenReady().then(async () => {
   await wait('window.__dock?.snapshot().ready && !!document.querySelector(".xterm-screen")')
   await wait('window.__dock.calls.resizes.length>0')
   assert.equal(await run('window.__dockError || null'), null)
+  if (!process.env.LITECONNECT_DOCK_TASK_FLOAT_ONLY && !process.env.LITECONNECT_DOCK_MATRIX_ONLY) {
+    stage = 'preserving terminal selection during drag autoscroll'
+    const output = Array.from({ length: 150 }, (_, index) => `history-${index} selection probe\r\n`).join('')
+    await run(`window.__dock.terminalOutput(${JSON.stringify(output)})`)
+    await wait('document.querySelector(".xterm-rows")?.textContent.includes("history-149")')
+    const firstRow = 'document.querySelector(".xterm-rows > div").textContent'
+    const atBottom = await run(firstRow)
+    const points = await run(`(() => {
+      const screen = document.querySelector('.xterm-screen').getBoundingClientRect()
+      const row = document.querySelector('.xterm-rows').children[3].getBoundingClientRect()
+      return {
+        start: { x: row.left + 2, y: row.top + row.height / 2 },
+        inside: { x: row.left + 108, y: row.top + row.height / 2 },
+        above: { x: row.left + 108, y: screen.top - 10 },
+      }
+    })()`)
+    const mouse = (type, position, buttons) => window.webContents.debugger.sendCommand('Input.dispatchMouseEvent', {
+      type, ...position, button: type === 'mouseMoved' ? 'none' : 'left', buttons, clickCount: 1,
+    })
+    const paintedSelection = '!!document.querySelector(".xterm-selection > div")'
+    await mouse('mousePressed', points.start, 1)
+    try {
+      await mouse('mouseMoved', points.inside, 1)
+      await wait(paintedSelection)
+      await mouse('mouseMoved', points.above, 1)
+      await wait(`${firstRow} !== ${JSON.stringify(atBottom)}`)
+      await tick()
+      assert.ok(await run(paintedSelection), 'Dragging into scrollback retains the selection highlight')
+    } finally {
+      await mouse('mouseReleased', points.above, 0)
+    }
+    await tick()
+    assert.ok(await run(paintedSelection), 'Releasing the drag retains the selected text')
+    await click('.xterm-screen')
+    const resetOutput = '\x1b[3J\x1b[2J\x1b[HWorkspace layout preview\r\nops@production:~$ '
+    await run(`window.__dock.terminalOutput(${JSON.stringify(resetOutput)})`)
+    await wait('document.querySelector(".xterm-rows")?.textContent.includes("Workspace layout preview")')
+  }
   if (process.env.LITECONNECT_DOCK_TASK_FLOAT_ONLY === '1') {
     stage = 'dragging background tasks across the SSH workspace'
     await window.webContents.debugger.sendCommand('Emulation.setDeviceMetricsOverride', { width: 0, height: 0, deviceScaleFactor: 1, mobile: false })
@@ -590,7 +674,7 @@ app.whenReady().then(async () => {
     clearTimeout(timeout); window.destroy(); runtime.closeAppDatabase(); app.quit(); return
   }
   if (process.env.LITECONNECT_DOCK_AI_PERMISSION_ONLY === '1') {
-    stage = 'changing the idle SSH chat mode while another chat is running'
+    stage = 'changing the API and permissions of an idle SSH chat'
     const visiblePanel = '.ai-sidebar:not([style*="display: none"])'
     const permission = `${visiblePanel} .composer-selector`
     await click(tool('ai'))
@@ -601,6 +685,16 @@ app.whenReady().then(async () => {
     await wait(`!!document.querySelector('${visiblePanel} .stop-btn')`)
     await run('window.__dock.session("three")')
     await wait(`!!document.querySelector('${visiblePanel} .send-btn')`)
+    const model = `${visiblePanel} .ai-model-switcher`
+    const apiOptions = '.model-switcher-dropdown [aria-label="本会话接口"] [role="menuitemradio"]'
+    await click(model)
+    await wait(`document.querySelector('${apiOptions}:first-of-type')?.getAttribute('aria-checked') === 'true'`)
+    await click(`${apiOptions}:last-of-type`)
+    await wait(`document.querySelector('${model}')?.title.endsWith('Responses')`)
+    await click(model)
+    await wait(`document.querySelector('${apiOptions}:last-of-type')?.getAttribute('aria-checked') === 'true'`)
+    await click(`${apiOptions}:first-of-type`)
+    await wait(`document.querySelector('${model}')?.title.endsWith('Chat Completions')`)
     assert.equal(await run(`document.querySelector('${permission}').disabled`), false)
     await click(permission)
     await wait('!!document.querySelector(".composer-selector-menu")')

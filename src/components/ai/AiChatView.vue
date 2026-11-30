@@ -35,6 +35,7 @@ const props = defineProps<{
   workspaceTargets?: AiWorkspaceTarget[]
   hasApiConfigured: boolean
   loading?: boolean
+  stopping?: boolean
   contextDroppedCount?: number
   undoneKnowledgeRuns?: ReadonlySet<string>
   undoingKnowledgeRuns?: ReadonlySet<string>
@@ -166,6 +167,7 @@ function toggleProcess(message: ChatItem, group: ChatProcessGroup) {
 }
 
 function processStepVisible(message: ChatItem, { process, run }: DisplayItem): boolean {
+  if (props.stopping && message.streaming && (run?.status === 'question' || run?.status === 'ask')) return false
   return !process || isProcessOpen(message, process) || (!!run && process.pinnedRunIds.has(run.id))
 }
 
@@ -189,7 +191,7 @@ function failureTitle(message: ChatItem): string {
 }
 
 function isReasoningLive(message: ChatItem, segIndex: number): boolean {
-  return isLiveReasoningSegment(message, segIndex) && activityDisplay(message).phase === 'reasoning'
+  return !props.stopping && isLiveReasoningSegment(message, segIndex) && activityDisplay(message).phase === 'reasoning'
 }
 
 function reasoningKey(message: ChatItem, segIndex: number): string {
@@ -498,7 +500,7 @@ async function copyText(text: string, key: string) {
           <div v-if="message.failure.code" class="chat-failure-detail"><code>{{ message.failure.code }}</code></div>
         </details>
       </div>
-      <AiActivityStatus v-if="message.streaming" :activity="message.activity" :created-at="message.createdAt" />
+      <AiActivityStatus v-if="message.streaming" :activity="message.activity" :created-at="message.createdAt" :stopping="stopping" />
       </template>
       <AiMessageFooter
         v-if="editingMessageId !== message.id && (message.role === 'user' || !message.streaming)"

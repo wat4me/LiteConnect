@@ -3,6 +3,7 @@ import { AI_QUESTION_ARGS_MAX, AI_QUESTION_TOOL } from '../../../shared/aiQuesti
 import { normalizeAiImages } from '../../../shared/aiImages'
 import { t } from '../../i18n'
 import { normalizeAiCompactionCount } from '../../../shared/aiCompaction'
+import { readAiOpenAiProtocol } from '../../../shared/aiProviderProtocol'
 import { aiToolGroupsFromHistory, normalizeAiToolGroups } from '../../../shared/aiToolCatalog'
 import { isAiMarkdownFilePath } from '../../../shared/aiFixedContext'
 import { limitAiMessagesPreservingToolProtocol } from '../../../shared/aiMessages'
@@ -22,6 +23,7 @@ export function createThreadId(): string {
 export type AiThreadLike<M> = {
   id: string
   pinned?: boolean
+  archived?: boolean
   updatedAt: number
   contextCheckpoint?: AiContextCheckpoint
   messages: M[]
@@ -371,11 +373,14 @@ function normalizeThread(raw: any, limits: AiHistoryLimits): AiConversationThrea
   const contextCheckpoint = normalizeContextCheckpoint(raw.contextCheckpoint, messages)
   const compactionCount = Math.max(normalizeAiCompactionCount(raw.compactionCount), normalizeAiCompactionCount((raw.contextCheckpoint as AiContextCheckpoint | undefined)?.compactionCount), contextCheckpoint ? 1 : 0)
   const contextFiles = normalizeAiContextFiles(raw.contextFiles)
+  const openAiProtocol = readAiOpenAiProtocol(raw.openAiProtocol)
   return {
     id: typeof raw.id === 'string' && raw.id ? raw.id : createThreadId(),
     title,
     ...(customTitle ? { customTitle } : {}),
     ...(raw.pinned === true ? { pinned: true } : {}),
+    ...(raw.archived === true ? { archived: true } : {}),
+    ...(openAiProtocol ? { openAiProtocol } : {}),
     createdAt,
     updatedAt,
     messages,
@@ -402,11 +407,12 @@ export function applyAiHistoryLimits<M extends { id: string; role: 'user' | 'ass
 
   const active = store.threads.find((thread) => thread.id === store.activeThreadId)
   const activeCountsTowardLimit = Boolean(active?.messages.length)
-  const protectedThreads = store.threads.filter(thread => thread.pinned && thread.id !== active?.id)
+  const protectedThreads = store.threads.filter(thread => (thread.pinned || thread.archived) && thread.id !== active?.id)
+  const pinnedCount = protectedThreads.filter(thread => !thread.archived).length
   const kept = [...store.threads]
     .sort((a, b) => b.updatedAt - a.updatedAt)
-    .filter((thread) => thread.id !== active?.id && !thread.pinned)
-    .slice(0, Math.max(0, limits.maxThreads - protectedThreads.length - (activeCountsTowardLimit ? 1 : 0)))
+    .filter((thread) => thread.id !== active?.id && !thread.pinned && !thread.archived)
+    .slice(0, Math.max(0, limits.maxThreads - pinnedCount - (activeCountsTowardLimit ? 1 : 0)))
   const keptIds = new Set([...(active ? [active.id] : []), ...protectedThreads.map(thread => thread.id), ...kept.map((thread) => thread.id)])
   store.threads = store.threads.filter((thread) => keptIds.has(thread.id))
 }

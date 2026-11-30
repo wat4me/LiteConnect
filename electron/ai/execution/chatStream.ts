@@ -291,12 +291,12 @@ export async function runAiChatStream(opts: {
         const contentDelta = delta.content
         const reasoningDelta = delta.reasoning
         const chunkUsage = delta.usage
-        if (contentDelta || reasoningDelta || delta.toolCalls?.length) {
+        if (contentDelta || reasoningDelta || delta.toolInput || delta.toolCalls?.length) {
           firstOutputAt ??= receivedAt
           lastOutputAt = receivedAt
         }
         accumulateToolCallDeltas(toolAcc, delta.toolCalls)
-        if (delta.toolCalls?.length) {
+        if (delta.toolInput || delta.toolCalls?.length) {
           receivedToolCall = true
           send({ type: 'model-status', value: 'tool-input' })
         }

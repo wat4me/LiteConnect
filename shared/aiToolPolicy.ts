@@ -5,6 +5,7 @@ export const AI_TOOL_REASON_SEPARATOR = '\n[LiteConnect policy] '
 
 export const AI_TOOL_PERMISSION_MODES = ['ask', 'readonly', 'auto'] as const
 export type AiToolPermissionMode = (typeof AI_TOOL_PERMISSION_MODES)[number]
+export type AiApprovalRemember = boolean | 'directory'
 export const DEFAULT_AI_TOOL_PERMISSION: AiToolPermissionMode = 'ask'
 export const AI_TOOL_APPROVAL_TIMEOUT_MS = 5 * 60 * 1000
 

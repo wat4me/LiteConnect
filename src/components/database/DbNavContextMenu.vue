@@ -1,122 +1,208 @@
 <script setup lang="ts">
-import { nextTick, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { NavMenu } from '@/domain/database/types'
+import AppIcon, { type AppIconName } from '../icons/AppIcon.vue'
+import type { DbNavAction, NavMenu } from '@/domain/database/types'
 import { fitFixedElement } from '@/utils/shared/popupPosition'
 import { useOutsideDismiss } from '@/composables/shared/useOutsideDismiss'
+import { isProtectedDropTarget, tableDropTarget } from '@shared/dbDropTarget'
+import type { DbEngine } from '@shared/types/database'
 
 const { t } = useI18n()
 
 const props = defineProps<{
   menu: NavMenu
   isConnActive: (id: string) => boolean
+  scriptBusy: boolean
+  dropBusy: boolean
+  engineOf: (id: string) => DbEngine
 }>()
 
 const emit = defineEmits<{
-  dismiss: []
-  connConnect: []
-  connDisconnect: []
-  connRefresh: []
-  connCopyHost: []
-  connEdit: []
-  connDelete: []
-  connCreateDatabase: []
-  dbNewQuery: []
-  dbRefresh: []
-  dbCopyName: []
-  tableViewData: []
-  tableStructure: []
-  tableSelect: []
-  tableCount: []
-  tableDescribe: []
-  tableCopyName: []
-  tableCopyQualified: []
-  tableCopySelect: []
+  dismiss: [restoreFocus: boolean]
+  action: [action: DbNavAction]
 }>()
 
+type MenuItem = {
+  action: DbNavAction
+  label: string
+  icon: AppIconName
+  tone?: 'primary' | 'danger'
+  disabled?: boolean
+}
+
 const menuRef = ref<HTMLElement | null>(null)
-const left = ref(props.menu.x)
-const top = ref(props.menu.y)
+const position = ref({ left: props.menu.x, top: props.menu.y })
+const menuTitle = computed(() => {
+  const menu = props.menu
+  if (menu.kind === 'conn') return menu.conn.name
+  if (menu.kind === 'table') return `${menu.database} · ${menu.table.name}`
+  return menu.database
+})
+const groups = computed<MenuItem[][]>(() => {
+  const menu = props.menu
+  if (menu.kind === 'conn') {
+    const online = props.isConnActive(menu.conn.id)
+    return [
+      online
+        ? [
+            { action: 'newQuery', icon: 'sql', label: t('database.menu.newQuery'), tone: 'primary' },
+            { action: 'createDatabase', icon: 'plus', label: t(menu.conn.engine === 'oracle' ? 'database.menu.createSchemaOracle' : 'database.menu.createDatabase') },
+          ]
+        : [{ action: 'connect', icon: 'plug', label: t('database.menu.connectExpand'), tone: 'primary' }],
+      ...(online ? [[
+        { action: 'connect', icon: 'plug', label: t('database.menu.activateConnection') },
+        { action: 'refreshDatabases', icon: 'refresh', label: t('database.menu.refreshDatabases') },
+        { action: 'disconnect', icon: 'unplug', label: t('database.menu.disconnect') },
+      ] satisfies MenuItem[]] : []),
+      [
+        { action: 'editConnection', icon: 'edit', label: t('database.menu.editConnection') },
+        { action: 'duplicateConnection', icon: 'copy', label: t('database.menu.duplicateConnection') },
+        { action: 'copyHost', icon: 'server', label: t('database.menu.copyHost') },
+      ],
+      [{ action: 'deleteConnection', icon: 'delete', label: t('database.menu.deleteConnection'), tone: 'danger' }],
+    ]
+  }
+  const engine = props.engineOf(menu.connectionId)
+  if (menu.kind === 'db') {
+    const canDrop = !isProtectedDropTarget(engine, { kind: 'database', database: menu.database })
+    return [
+      [
+        { action: 'newQuery', icon: 'sql', label: t('database.menu.newQuery'), tone: 'primary' },
+        { action: 'createTableSql', icon: 'file-code', label: t('database.menu.createTableSql') },
+        { action: 'runSqlFile', icon: 'file-terminal', label: t('database.importSql'), disabled: props.scriptBusy },
+      ],
+      [
+        { action: 'refreshTables', icon: 'refresh', label: t('database.menu.refreshTables') },
+        { action: 'copyDbName', icon: 'copy', label: t('database.menu.copyDbName') },
+      ],
+      ...(canDrop ? [[{ action: 'dropDatabase', icon: 'delete', label: t('database.menu.dropDatabase'), tone: 'danger', disabled: props.dropBusy } satisfies MenuItem]] : []),
+    ]
+  }
+  const target = tableDropTarget(engine, menu.database, menu.table)
+  return [
+    [
+      { action: 'viewData', icon: 'table', label: t('database.menu.viewData'), tone: 'primary' },
+      { action: 'viewStructure', icon: 'schema', label: t('database.menu.viewStructure') },
+      { action: 'exportCsv', icon: 'download', label: t('database.menu.exportCsv') },
+    ],
+    [
+      { action: 'selectRows', icon: 'sql', label: t('database.menu.selectRows') },
+      { action: 'countRows', icon: 'list', label: t('database.menu.countRows') },
+      { action: 'describeColumns', icon: 'columns', label: t('database.menu.describeColumns') },
+    ],
+    [
+      { action: 'copyTableName', icon: 'copy', label: t('database.menu.copyTableName') },
+      { action: 'copyQualified', icon: 'copy', label: t('database.menu.copyQualified') },
+      { action: 'copySelect', icon: 'copy', label: t('database.menu.copySelect') },
+      ...(menu.table.type === 'table'
+        ? [{ action: 'copyCreateTable', icon: 'copy', label: t('database.menu.copyCreateTable') } satisfies MenuItem]
+        : []),
+    ],
+    ...(target && !isProtectedDropTarget(engine, target)
+      ? [[{ action: 'dropTable', icon: 'delete', label: t('database.menu.dropTable'), tone: 'danger', disabled: props.dropBusy } satisfies MenuItem]]
+      : []),
+  ]
+})
+
+function enabledItems() {
+  return Array.from(menuRef.value?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? [])
+}
+
+function onMenuKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    emit('dismiss', true)
+    return
+  }
+  if (event.key === 'Tab') {
+    emit('dismiss', false)
+    return
+  }
+  const items = enabledItems()
+  if (!items.length) return
+  const index = items.findIndex((item) => item === document.activeElement)
+  let next: number
+  if (event.key === 'ArrowDown') next = (index + 1) % items.length
+  else if (event.key === 'ArrowUp') next = (index <= 0 ? items.length : index) - 1
+  else if (event.key === 'Home') next = 0
+  else if (event.key === 'End') next = items.length - 1
+  else return
+  event.preventDefault()
+  items[next]?.focus()
+}
 
 useOutsideDismiss(
   () => true,
-  () => emit('dismiss'),
+  (event) => emit('dismiss', !!event),
   () => [menuRef.value],
 )
 
-async function reposition() {
-  left.value = props.menu.x
-  top.value = props.menu.y
+watch(() => props.menu, async (menu) => {
   await nextTick()
-  await new Promise<void>((resolve) => {
-    requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
-  })
-  const el = menuRef.value
-  if (!el) return
-  const pos = fitFixedElement(el, { x: props.menu.x, y: props.menu.y })
-  left.value = pos.left
-  top.value = pos.top
-}
-
-watch(
-  () => [props.menu.kind, props.menu.x, props.menu.y] as const,
-  () => {
-    void reposition()
-  },
-  { immediate: true },
-)
+  const element = menuRef.value
+  if (!element || props.menu !== menu) return
+  position.value = fitFixedElement(element, { x: menu.x, y: menu.y })
+  enabledItems()[0]?.focus({ preventScroll: true })
+}, { immediate: true })
 </script>
 
 <template>
   <Teleport to="body">
     <div
       ref="menuRef"
-      class="ui-menu"
-      :style="{ left: left + 'px', top: top + 'px' }"
+      class="ui-menu db-context-menu"
+      role="menu"
+      :aria-label="menuTitle"
+      :style="{ left: position.left + 'px', top: position.top + 'px' }"
       @click.stop
+      @contextmenu.prevent
+      @keydown.stop="onMenuKeydown"
     >
-      <template v-if="menu.kind === 'conn'">
-        <div class="ui-menu-title">{{ menu.conn.name }}</div>
-        <button type="button" class="ui-menu-item" @click="emit('connCreateDatabase')">
-          {{
-            menu.conn.engine === 'oracle'
-              ? t('database.menu.createSchemaOracle')
-              : t('database.menu.createDatabase')
-          }}
+      <div class="ui-menu-title menu-target" :title="menuTitle">{{ menuTitle }}</div>
+      <template v-for="(group, index) in groups" :key="group[0]?.action">
+        <div v-if="index" class="ui-menu-sep" role="separator" />
+        <button
+          v-for="item in group"
+          :key="item.action"
+          type="button"
+          class="ui-menu-item"
+          :class="item.tone"
+          role="menuitem"
+          tabindex="-1"
+          :disabled="item.disabled"
+          :title="item.label"
+          @click="emit('action', item.action)"
+        >
+          <AppIcon :name="item.icon" size="sm" aria-hidden="true" />
+          <span>{{ item.label }}</span>
         </button>
-        <button type="button" class="ui-menu-item" @click="emit('connEdit')">{{ t('database.menu.editConnection') }}</button>
-        <button type="button" class="ui-menu-item" @click="emit('connConnect')">
-          {{ isConnActive(menu.conn.id) ? t('database.menu.reconnect') : t('database.menu.connectExpand') }}
-        </button>
-        <button v-if="isConnActive(menu.conn.id)" type="button" class="ui-menu-item" @click="emit('connDisconnect')">{{ t('database.menu.disconnect') }}</button>
-        <button type="button" class="ui-menu-item" @click="emit('connRefresh')">{{ t('database.menu.refreshDatabases') }}</button>
-        <div class="ui-menu-sep" role="separator"></div>
-        <button type="button" class="ui-menu-item" @click="emit('connCopyHost')">{{ t('database.menu.copyHost') }}</button>
-        <button type="button" class="ui-menu-item danger" @click="emit('connDelete')">{{ t('database.menu.deleteConnection') }}</button>
-      </template>
-
-      <template v-else-if="menu.kind === 'db'">
-        <button type="button" class="ui-menu-item primary" @click="emit('dbNewQuery')">{{ t('database.menu.newQuery') }}</button>
-        <div class="ui-menu-hint">{{ t('database.menu.useDatabaseHint', { database: menu.database }) }}</div>
-        <div class="ui-menu-sep" role="separator"></div>
-        <button type="button" class="ui-menu-item" @click="emit('dbRefresh')">{{ t('database.menu.refreshTables') }}</button>
-        <div class="ui-menu-sep" role="separator"></div>
-        <button type="button" class="ui-menu-item" @click="emit('dbCopyName')">{{ t('database.menu.copyDbName') }}</button>
-      </template>
-
-      <template v-else-if="menu.kind === 'table'">
-        <div class="ui-menu-title">{{ menu.database }}.{{ menu.table.name }}</div>
-        <button type="button" class="ui-menu-item" @click="emit('tableViewData')">{{ t('database.menu.viewData') }}</button>
-        <button type="button" class="ui-menu-item" @click="emit('tableStructure')">{{ t('database.menu.viewStructure') }}</button>
-        <div class="ui-menu-sep" role="separator"></div>
-        <button type="button" class="ui-menu-item" @click="emit('tableSelect')">SELECT * … LIMIT 100</button>
-        <button type="button" class="ui-menu-item" @click="emit('tableCount')">SELECT COUNT(*)</button>
-        <button type="button" class="ui-menu-item" @click="emit('tableDescribe')">SHOW FULL COLUMNS</button>
-        <div class="ui-menu-sep" role="separator"></div>
-        <button type="button" class="ui-menu-item" @click="emit('tableCopyName')">{{ t('database.menu.copyTableName') }}</button>
-        <button type="button" class="ui-menu-item" @click="emit('tableCopyQualified')">{{ t('database.menu.copyQualified') }}</button>
-        <button type="button" class="ui-menu-item" @click="emit('tableCopySelect')">{{ t('database.menu.copySelect') }}</button>
       </template>
     </div>
   </Teleport>
 </template>
+
+<style scoped>
+.db-context-menu {
+  min-width: min(208px, calc(100vw - 16px));
+  max-width: min(300px, calc(100vw - 16px));
+}
+
+.menu-target,
+.ui-menu-item > span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.ui-menu-item:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+  background: var(--accent-bg);
+}
+
+.ui-menu-item.danger:focus-visible {
+  outline-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+}
+</style>

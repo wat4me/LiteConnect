@@ -8,6 +8,7 @@ import { t } from '../i18n'
 import { listAiProviderModels, testAiProviderConfig } from '../ai/providers/providerService'
 import { validateAiSettings } from '../ai/settingsValidation'
 import {
+  changeAiConversationHistory,
   createNewConversationAtomic,
   getActiveThread,
   normalizeAiContextFile,
@@ -21,7 +22,7 @@ import {
   writeAiHistoryRecords,
   writeAiSessionStore,
 } from '../ai/history/historyStore'
-import type { AiChatStreamOptions, AiSaveConversationPayload } from '../../shared/types/ai'
+import type { AiApprovalRemember, AiChatStreamOptions, AiConversationHistoryAction, AiConversationHistoryTarget, AiSaveConversationPayload } from '../../shared/types/ai'
 import { runAiChatCompletion } from '../ai/execution/chatCompletion'
 import { isAiMarkdownFilePath } from '../../shared/aiFixedContext'
 import { showAiApprovalNotification } from './aiApprovalNotification'
@@ -36,6 +37,7 @@ export function registerAiHandlers(
   execution: AiExecutionService,
   resolveHistoryId?: (sessionId: string) => string | undefined,
   scope = new ServiceIpcScope(),
+  resolveSavedHistoryId?: (connectionId: string) => string | undefined,
 ): void {
   const ensureSettingsReady = async () => {
     scope.assertOpen()
@@ -247,16 +249,39 @@ export function registerAiHandlers(
       throw new Error('Invalid AI conversation update')
     }
     await ensureSettingsReady()
-    return updateAiConversationMetadata(historyIdForSession(sessionId, event.sender?.id), threadId, patch, getHistoryLimits())
+    const historyId = historyIdForSession(sessionId, event.sender?.id)
+    if (Object.prototype.hasOwnProperty.call(patch, 'openAiProtocol') && execution.isHistoryRunning(historyId)) {
+      throw new Error(t('notice.aiChangeHistoryBusy'))
+    }
+    return updateAiConversationMetadata(historyId, threadId, patch, getHistoryLimits())
   })
 
-  scope.handle('ai:appendSessionHistory', async (event, sessionId: string, record: any, threadId?: string) => {
+  scope.handle('ai:changeConversationHistory', async (event, target: AiConversationHistoryTarget, threadId: string, action: AiConversationHistoryAction) => {
+    if (!target || typeof target !== 'object' || typeof threadId !== 'string' || !threadId ||
+      !['archive', 'restore', 'delete'].includes(action)) throw new Error('Invalid AI history operation')
+    await ensureSettingsReady()
+    let historyId: string | undefined
+    if ('sessionId' in target) {
+      historyId = historyIdForSession(target.sessionId, event.sender.id)
+    } else if ('connectionId' in target && typeof target.connectionId === 'string') {
+      historyId = resolveSavedHistoryId?.(target.connectionId)
+    } else if ('workspaceId' in target && workspaceScopes.list().some(item => item.id === target.workspaceId)) {
+      historyId = workspaceHistoryId(target.workspaceId)
+    }
+    if (!historyId) throw new Error('AI conversation history is unavailable')
+    return changeAiConversationHistory(historyId, threadId, action, () => {
+      if (execution.isHistoryRunning(historyId)) throw new Error(t('notice.aiChangeHistoryBusy'))
+    }, getHistoryLimits())
+  })
+
+  scope.handle('ai:appendSessionHistory', async (event, sessionId: string, record: any, threadId?: string, draftOpenAiProtocol?: unknown) => {
     await ensureSettingsReady()
     await upsertAiHistoryRecord(
       historyIdForSession(sessionId, event.sender?.id),
       record,
       typeof threadId === 'string' ? threadId : undefined,
       getHistoryLimits(),
+      draftOpenAiProtocol,
     )
   })
 
@@ -301,19 +326,19 @@ export function registerAiHandlers(
 
   scope.handle('ai:abortChatStream', async (event, requestId: string) => execution.abort(event.sender.id, requestId))
 
-  scope.handle('ai:resolveToolApproval', async (event, requestId: string, callId: string, approved: boolean) =>
-    execution.resolveApproval(event.sender.id, requestId, callId, approved))
+  scope.handle('ai:resolveToolApproval', async (event, requestId: string, callId: string, approved: boolean, remember?: AiApprovalRemember) =>
+    execution.resolveApproval(event.sender.id, requestId, callId, approved, remember))
   scope.handle('ai:answerQuestion', async (event, requestId: string, callId: string, answer: unknown) =>
     execution.answerQuestion(event.sender.id, requestId, callId, answer))
 
-  scope.handle('ai:listWorkspaceConversations', (_event, hosts: unknown, limit?: unknown) => {
+  scope.handle('ai:listWorkspaceConversations', (_event, hosts: unknown, limit?: unknown, archived?: unknown) => {
     if (!Array.isArray(hosts)) return []
     const refs = hosts.flatMap((item: any) => {
       if (!item || typeof item.id !== 'string' || !item.id || typeof item.host !== 'string' || !item.host) return []
       return [{ id: item.id, name: typeof item.name === 'string' ? item.name : item.host, host: item.host, port: Number(item.port) || 22 }]
     })
     const capped = typeof limit === 'number' && Number.isInteger(limit) && limit > 0 ? Math.min(50, limit) : AI_WORKSPACE_HISTORY_LIMIT
-    return listAiWorkspaceConversations(refs, capped)
+    return listAiWorkspaceConversations(refs, capped, archived === true)
   })
 
 }

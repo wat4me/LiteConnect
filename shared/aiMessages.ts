@@ -2,6 +2,7 @@ import type { AiChatMessage, AiFunctionToolCall, AiImageAttachment, AiToolRun } 
 import { normalizeAiImages } from './aiImages'
 import { sharedT, type SharedTranslate } from './i18n'
 import { normalizeAnthropicContent } from './anthropicContent'
+import { normalizeResponsesReasoning } from './aiResponsesReasoning'
 import { MAX_AI_TOOL_CALLS_PER_ROUND, MAX_AI_TURN_API_MESSAGES } from './aiToolLimits'
 import { interruptedAiExecutionEvidence } from './aiExecutionEvidence'
 
@@ -68,9 +69,11 @@ export function normalizeAiChatMessage(raw: unknown, translate: SharedTranslate 
         : ''
   const reasoning = reasoningRaw.slice(0, AI_MESSAGE_CONTENT_MAX)
   const anthropicContent = normalizeAnthropicContent(m.anthropicContent)
-  if (!content.trim() && !reasoning.trim() && !toolCalls.length && !anthropicContent) return null
+  const responsesReasoning = normalizeResponsesReasoning(m.responsesReasoning)
+  if (!content.trim() && !reasoning.trim() && !toolCalls.length && !anthropicContent && !responsesReasoning) return null
   const out: AiChatMessage = { role: 'assistant', content }
   if (anthropicContent) out.anthropicContent = anthropicContent
+  if (responsesReasoning) out.responsesReasoning = responsesReasoning
   if (reasoning.trim()) out.reasoningContent = reasoning
   if (toolCalls.length) out.toolCalls = toolCalls
   return out

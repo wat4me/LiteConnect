@@ -1,13 +1,18 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { DataTab } from '@/domain/database/types'
+import type { DataTab, DbTableCriteria } from '@/domain/database/types'
+import type { DbColumnFilter } from '@shared/types/database'
+import { DB_MAX_COLUMN_FILTERS } from '@shared/dbBrowseFilters'
 import {
   formatCell,
   isBlobPlaceholder,
   sortIndicator,
 } from '@/domain/database/dbFormat'
-import { quoteIdent, sqlLiteral, type SqlDialect } from '@/utils/database/dbSql'
+import { fitFixedElement } from '@/utils/shared/popupPosition'
+import { useOutsideDismiss } from '@/composables/shared/useOutsideDismiss'
+import { DB_PAGE_SIZE_OPTIONS } from '@/utils/database/dbSettingsDefaults'
+import DbTableFilters from './DbTableFilters.vue'
 import AppIcon from '../icons/AppIcon.vue'
 
 const { t } = useI18n()
@@ -19,10 +24,8 @@ const props = withDefaults(
     connectionMeta: string
     /** When embedded in table workspace, parent shows path + panel tabs */
     hideBreadcrumb?: boolean
-    /** SQL dialect for building WHERE from cell values */
-    dialect?: SqlDialect
   }>(),
-  { hideBreadcrumb: false, dialect: 'mysql' },
+  { hideBreadcrumb: false },
 )
 
 const emit = defineEmits<{
@@ -39,7 +42,7 @@ const emit = defineEmits<{
   exportCsv: []
   exportJson: []
   exportAll: []
-  whereFilter: [value: string]
+  applyCriteria: [criteria: DbTableCriteria]
   toggleSelect: [rowIndex: number]
   startEdit: [rowIndex: number, col: string]
   editKeydown: [e: KeyboardEvent]
@@ -62,13 +65,7 @@ type CellMenuState = {
 }
 const cellMenu = ref<CellMenuState | null>(null)
 
-/**
- * Column widths:
- * - Auto-fit from header + current page cell text length (monospace estimate)
- * - User drag overrides auto until the result set identity changes
- */
-const userColWidths = ref<Record<string, number>>({})
-const autoColWidths = ref<Record<string, number>>({})
+const autoColWidths = ref(new Map<string, number>())
 const MIN_COL_W = 48
 const MAX_COL_W = 420
 /** ~11px mono: latin ~6.6px, CJK ~11px — use mixed estimate */
@@ -77,9 +74,7 @@ const CELL_PAD = 20 // horizontal padding + sort/pk chrome
 /** Sample at most this many rows for width (perf on large pages) */
 const WIDTH_SAMPLE_ROWS = 80
 
-let resizeState: { col: string; startX: number; startW: number } | null = null
-/** Result fingerprint last used for auto widths — drop user overrides on new load */
-let lastWidthKey = ''
+let resizeState: { tabId: string; col: string; startX: number; startW: number } | null = null
 
 function measureTextWidth(text: string): number {
   if (!text) return 0
@@ -108,81 +103,50 @@ function estimateColWidth(col: string, result: NonNullable<DataTab['result']>): 
   return Math.min(MAX_COL_W, Math.max(MIN_COL_W, px))
 }
 
-function resultWidthKey(result: NonNullable<DataTab['result']> | null | undefined): string {
-  if (!result) return ''
-  // page + columns + first/last row hints so page turn recalculates content
-  const cols = result.columns.join('\0')
-  const r0 = result.rows[0]
-  const rN = result.rows[result.rows.length - 1]
-  const tip = r0
-    ? result.columns.map((c) => formatCell(r0[c]).slice(0, 24)).join('|')
-    : ''
-  const tipN = rN
-    ? result.columns.map((c) => formatCell(rN[c]).slice(0, 12)).join('|')
-    : ''
-  return `${props.tab.id}\0${props.tab.page}\0${result.rows.length}\0${cols}\0${tip}\0${tipN}`
-}
-
-function recomputeAutoWidths() {
-  const result = props.tab.result
-  if (!result) {
-    autoColWidths.value = {}
-    return
-  }
-  const key = resultWidthKey(result)
-  if (key !== lastWidthKey) {
-    // New page / query result: drop manual sizes so auto-fit applies again
-    userColWidths.value = {}
-    lastWidthKey = key
-  }
-  const next: Record<string, number> = {}
-  for (const col of result.columns) {
-    next[col] = estimateColWidth(col, result)
-  }
-  autoColWidths.value = next
-}
+const filterColumns = computed(() => props.tab.result?.columns ?? props.tab.columnsMeta.map((column) => column.name))
+const hasFilters = computed(() => !!props.tab.columnFilters?.length || !!props.tab.whereFilter.trim())
 
 watch(
-  () => resultWidthKey(props.tab.result),
-  () => {
-    recomputeAutoWidths()
+  () => [props.tab.id, props.tab.result, props.tab.pkColumns] as const,
+  ([, result]) => {
+    autoColWidths.value = new Map(result?.columns.map((col) => [col, estimateColWidth(col, result)]))
   },
   { immediate: true },
 )
 
-function onWhereFilterKey(e: KeyboardEvent) {
-  if (e.key === 'Enter') {
-    emit('whereFilter', props.tab.whereFilter)
-    return
-  }
-  if (e.key === 'Escape') {
-    e.preventDefault()
-    if (!props.tab.whereFilter.trim()) return
-    props.tab.whereFilter = ''
-    emit('whereFilter', '')
-  }
+function colWidth(col: string): number {
+  const manual = props.tab.columnWidths
+  if (manual && Object.prototype.hasOwnProperty.call(manual, col)) return manual[col]
+  return autoColWidths.value.get(col) ?? MIN_COL_W + 40
 }
 
-function colWidth(col: string): number {
-  if (userColWidths.value[col] != null) return userColWidths.value[col]
-  return autoColWidths.value[col] ?? MIN_COL_W + 40
+function onPageJump(event: Event) {
+  const field = event.currentTarget as HTMLInputElement
+  emit('jumpPage', field.value)
+  field.value = String(props.tab.page)
+}
+
+function onPageSizeChange(event: Event) {
+  const field = event.currentTarget as HTMLSelectElement
+  emit('pageSize', Number(field.value))
+  field.value = String(props.tab.pageSize)
 }
 
 function onResizeStart(e: MouseEvent, col: string) {
   e.preventDefault()
   e.stopPropagation()
-  resizeState = { col, startX: e.clientX, startW: colWidth(col) }
+  resizeState = { tabId: props.tab.id, col, startX: e.clientX, startW: colWidth(col) }
   window.addEventListener('mousemove', onResizeMove)
   window.addEventListener('mouseup', onResizeEnd)
 }
 
 function onResizeMove(e: MouseEvent) {
-  if (!resizeState) return
+  if (!resizeState || resizeState.tabId !== props.tab.id) return
   const next = Math.min(
     MAX_COL_W,
     Math.max(MIN_COL_W, resizeState.startW + (e.clientX - resizeState.startX)),
   )
-  userColWidths.value = { ...userColWidths.value, [resizeState.col]: next }
+  props.tab.columnWidths = { ...props.tab.columnWidths, [resizeState.col]: next }
 }
 
 function onResizeEnd() {
@@ -194,31 +158,42 @@ function onResizeEnd() {
 function openCellMenu(e: MouseEvent, col: string, value: unknown) {
   e.preventDefault()
   moreOpen.value = false
-  cellMenu.value = { x: e.clientX, y: e.clientY, col, value }
+  const point = { x: e.clientX, y: e.clientY }
+  cellMenu.value = { ...point, col, value }
+  const opened = cellMenu.value
+  void nextTick(() => {
+    if (!cellMenuRef.value || cellMenu.value !== opened) return
+    const pos = fitFixedElement(cellMenuRef.value, point)
+    opened.x = pos.left
+    opened.y = pos.top
+  })
 }
 
 function closeCellMenu() {
   cellMenu.value = null
 }
 
-function applyCellWhere(op: 'eq' | 'ne' | 'is_null' | 'is_not_null') {
-  const m = cellMenu.value
-  if (!m) return
-  const dialect = props.dialect || 'mysql'
-  const col = quoteIdent(m.col, dialect)
-  let expr = ''
-  if (op === 'is_null' || (op === 'eq' && m.value == null)) {
-    expr = `${col} IS NULL`
-  } else if (op === 'is_not_null' || (op === 'ne' && m.value == null)) {
-    expr = `${col} IS NOT NULL`
-  } else if (op === 'eq') {
-    expr = `${col} = ${sqlLiteral(m.value, dialect)}`
-  } else {
-    expr = `${col} <> ${sqlLiteral(m.value, dialect)}`
+const canFilterCellValue = computed(() => {
+  const value = cellMenu.value?.value
+  return value == null || (typeof value !== 'object' && String(value).length <= 2000 && !String(value).includes('\0'))
+})
+const cellFilterDisabled = computed(() =>
+  props.tab.loading || props.tab.saving || (props.tab.columnFilters?.length ?? 0) >= DB_MAX_COLUMN_FILTERS,
+)
+
+function applyCellFilter(op: 'eq' | 'ne' | 'is_null' | 'is_not_null') {
+  const cell = cellMenu.value
+  if (!cell || cellFilterDisabled.value) return
+  const filter: DbColumnFilter = { column: cell.col, op }
+  if (op === 'eq' || op === 'ne') {
+    if (!canFilterCellValue.value) return
+    if (cell.value == null) filter.op = op === 'eq' ? 'is_null' : 'is_not_null'
+    else filter.value = String(cell.value)
   }
-  props.tab.whereFilter = expr
-  emit('whereFilter', expr)
+  const applied = props.tab.columnFilters ?? []
   closeCellMenu()
+  if (applied.some((item) => item.column === filter.column && item.op === filter.op && item.value === filter.value)) return
+  emit('applyCriteria', { where: props.tab.whereFilter, filters: [...applied, filter] })
 }
 
 function toggleMore() {
@@ -234,31 +209,18 @@ function runExport(kind: 'copy' | 'csv' | 'json' | 'all') {
   else emit('exportAll')
 }
 
-function onDocPointerDown(e: MouseEvent) {
-  const t = e.target as Node
-  if (moreOpen.value) {
-    if (!moreMenuRef.value?.contains(t) && !moreBtnRef.value?.contains(t)) {
-      moreOpen.value = false
-    }
-  }
-  if (cellMenu.value) {
-    const menu = cellMenuRef.value
-    if (menu && !menu.contains(t)) closeCellMenu()
-  }
-}
-
-onMounted(() => {
-  document.addEventListener('mousedown', onDocPointerDown)
-})
-onBeforeUnmount(() => {
-  document.removeEventListener('mousedown', onDocPointerDown)
+useOutsideDismiss(moreOpen, () => { moreOpen.value = false }, () => [moreBtnRef.value, moreMenuRef.value])
+useOutsideDismiss(() => !!cellMenu.value, closeCellMenu, () => [cellMenuRef.value])
+watch(() => props.tab.id, () => {
+  moreOpen.value = false
+  closeCellMenu()
   onResizeEnd()
 })
+onBeforeUnmount(onResizeEnd)
 
 const dataDisplayRows = computed(() => {
   const tab = props.tab
   if (!tab.result) return [] as Array<{ row: Record<string, unknown>; index: number }>
-  // No in-page filter: use Ctrl+F for text search in the grid.
   return tab.result.rows.map((row, index) => ({
     row: (tab.dirty[index] || row) as Record<string, unknown>,
     index,
@@ -305,7 +267,7 @@ const totalRowsLabel = computed(() => {
 
 const nextDisabled = computed(() => {
   const tab = props.tab
-  if (tab.loading || !tab.result) return true
+  if (tab.loading || tab.saving || !tab.result) return true
   if (tab.result.hasNext === true) return false
   if (tab.result.hasNext === false) return true
   return tab.page * tab.pageSize >= tab.result.total
@@ -313,13 +275,13 @@ const nextDisabled = computed(() => {
 
 const dirtyCount = computed(() => Object.keys(props.tab.dirty).length)
 
-const prevPageDisabled = computed(() => props.tab.loading || props.tab.page < 2)
+const prevPageDisabled = computed(() => props.tab.loading || props.tab.saving || !props.tab.result || props.tab.page < 2)
 
 const cellMenuPreview = computed(() => {
   const m = cellMenu.value
   if (!m) return ''
   if (m.value == null) return 'NULL'
-  const s = String(m.value)
+  const s = formatCell(m.value)
   return s.length > 40 ? `${s.slice(0, 40)}…` : s
 })
 </script>
@@ -327,173 +289,101 @@ const cellMenuPreview = computed(() => {
 <template>
   <div class="table-view">
     <div class="table-toolbar">
-      <div class="toolbar-row single">
-        <!-- meta: pk + row count -->
-        <div class="meta-strip">
-          <template v-if="!hideBreadcrumb">
-            <span class="bc-conn" :title="connectionMeta">{{ connectionName }}</span>
-            <span class="sep">/</span>
-            <span>{{ tab.database }}</span>
-            <span class="sep">/</span>
-            <strong>{{ tab.table }}</strong>
-          </template>
-          <span
-            v-if="tab.pkColumns.length"
-            class="tag pk-tag"
-            :title="t('database.data.pkColumnsTitle', { cols: tab.pkColumns.join(', ') })"
-          >
-            <AppIcon name="key" size="xs" class="pk-icon" />
-            {{ t('database.data.pkLabel') }} {{ tab.pkColumns.join(', ') }}
-          </span>
-          <span v-else class="tag warn-tag" :title="t('database.data.noPkTitle')">{{ t('database.data.noPk') }}</span>
-          <span v-if="tab.result" class="row-total">{{ totalRowsLabel }}</span>
-        </div>
-
-        <!-- pager -->
-        <div class="tool-group pager">
-          <button
-            type="button"
-            class="ui-btn ui-btn-ghost ui-btn-xs"
-            :disabled="prevPageDisabled"
-            :title="t('database.data.prevPage')"
-            @click="emit('pageDelta', -1)"
-          >
-            ‹
-          </button>
-          <span class="page-info page-jump">
-            <span class="page-of-label">{{ t('database.data.pageOf') }}</span>
-            <input
-              class="ui-input ui-input-sm page-input"
-              type="number"
-              min="1"
-              :value="tab.page"
-              :disabled="tab.loading"
-              @change="emit('jumpPage', ($event.target as HTMLInputElement).value)"
-              @keydown.enter="emit('jumpPage', ($event.target as HTMLInputElement).value)"
-            />
-            / {{ maxPage }}
-          </span>
-          <button
-            type="button"
-            class="ui-btn ui-btn-ghost ui-btn-xs"
-            :disabled="nextDisabled"
-            :title="t('database.data.nextPage')"
-            @click="emit('pageDelta', 1)"
-          >
-            ›
-          </button>
-          <select
-            class="ui-select ui-input-sm page-size-select"
-            :value="tab.pageSize"
-            :disabled="tab.loading"
-            @change="emit('pageSize', Number(($event.target as HTMLSelectElement).value))"
-          >
-            <option :value="50">{{ t('database.data.perPage', { n: 50 }) }}</option>
-            <option :value="100">{{ t('database.data.perPage', { n: 100 }) }}</option>
-            <option :value="200">{{ t('database.data.perPage', { n: 200 }) }}</option>
-            <option :value="500">{{ t('database.data.perPage', { n: 500 }) }}</option>
-          </select>
-          <button
-            type="button"
-            class="ui-icon-btn ui-icon-btn-ghost ui-icon-btn-sm"
-            :disabled="tab.loading || tab.saving"
-            :title="t('database.data.refreshTitle')"
-            :aria-label="t('database.data.refresh')"
-            @click="emit('refresh')"
-          >
-            <AppIcon name="refresh" size="sm" />
-          </button>
-        </div>
-
-        <!-- WHERE only; in-page text search → Ctrl+F -->
-        <div class="search-group">
-          <input
-            v-model="tab.whereFilter"
-            class="ui-input ui-input-sm search-input where-input"
-            type="text"
-            spellcheck="false"
-            autocomplete="off"
-            :title="t('database.data.whereFilterTitle')"
-            :placeholder="t('database.data.whereFilterPlaceholder')"
-            :disabled="tab.loading"
-            :aria-label="t('database.data.whereFilter')"
-            @keydown="onWhereFilterKey"
-          />
-        </div>
-
-        <!-- edit actions -->
-        <div class="tool-group edit" :class="{ 'has-dirty': dirtyCount !== 0 }">
-          <button
-            type="button"
-            class="ui-icon-btn ui-icon-btn-ghost ui-icon-btn-sm"
-            :disabled="!tab.result || tab.saving || tab.pkColumns.length === 0"
-            :title="t('database.data.addRowTitle')"
-            :aria-label="t('database.data.addRowTitle')"
-            @click="emit('startInsert')"
-          >
-            <AppIcon name="plus" size="sm" />
-          </button>
-          <button
-            type="button"
-            class="ui-btn ui-btn-ghost ui-btn-xs"
-            :class="{ 'is-dirty-action': dirtyCount !== 0 }"
-            :disabled="dirtyCount === 0 || tab.saving"
-            :title="t('database.data.saveTitle')"
-            @click="emit('saveDirty')"
-          >
-            {{ t('database.data.save') }}{{ dirtyCount ? ` (${dirtyCount})` : '' }}
-          </button>
-          <button
-            type="button"
-            class="ui-btn ui-btn-ghost ui-btn-xs"
-            :disabled="dirtyCount === 0 || tab.saving"
-            @click="emit('discardDirty')"
-          >
-            {{ t('database.data.discard') }}
-          </button>
-          <button
-            type="button"
-            class="ui-btn ui-btn-xs ui-btn-danger"
-            :disabled="tab.selected.length === 0 || tab.saving || tab.pkColumns.length === 0"
-            @click="emit('deleteSelected')"
-          >
-            {{ t('database.data.delete') }}
-          </button>
-        </div>
-
-        <!-- export overflow -->
-        <div class="tool-group more-wrap">
-          <button
-            ref="moreBtnRef"
-            type="button"
-            class="ui-btn ui-btn-ghost ui-btn-xs"
-            :title="t('database.data.moreActions')"
-            :aria-label="t('database.data.moreActions')"
-            :disabled="!tab.result && !tab.loading"
-            @click="toggleMore"
-          >
-            <AppIcon name="more" size="sm" />
-          </button>
-          <div v-if="moreOpen" ref="moreMenuRef" class="ui-menu ui-menu-anchored" role="menu">
-            <button type="button" class="ui-menu-item" role="menuitem" :disabled="!tab.result" @click="runExport('copy')">
-              {{ t('database.data.copy') }}
+      <DbTableFilters
+        :tab-id="tab.id"
+        :columns="filterColumns"
+        :filters="tab.columnFilters"
+        :where="tab.whereFilter"
+        :busy="tab.loading || tab.saving"
+        @apply="emit('applyCriteria', $event)"
+      >
+        <template #actions>
+          <div class="toolbar-row table-actions">
+            <button
+              type="button"
+              class="ui-icon-btn ui-icon-btn-ghost ui-icon-btn-sm"
+              :disabled="tab.loading || tab.saving"
+              :title="t('database.data.refreshTitle')"
+              :aria-label="t('database.data.refresh')"
+              @click="emit('refresh')"
+            >
+              <AppIcon name="refresh" size="sm" />
             </button>
-            <button type="button" class="ui-menu-item" role="menuitem" :disabled="!tab.result" @click="runExport('csv')">
-              CSV
-            </button>
-            <button type="button" class="ui-menu-item" role="menuitem" :disabled="!tab.result" @click="runExport('json')">
-              JSON
-            </button>
-            <button type="button" class="ui-menu-item" role="menuitem" :disabled="tab.loading" @click="runExport('all')">
-              {{ t('database.data.exportAll') }}
-            </button>
+            <!-- edit actions -->
+            <div class="tool-group edit" :class="{ 'has-dirty': dirtyCount !== 0 }">
+              <button
+                type="button"
+                class="ui-icon-btn ui-icon-btn-ghost ui-icon-btn-sm"
+                :disabled="!tab.result || tab.saving || tab.pkColumns.length === 0"
+                :title="t('database.data.addRowTitle')"
+                :aria-label="t('database.data.addRowTitle')"
+                @click="emit('startInsert')"
+              >
+                <AppIcon name="plus" size="sm" />
+              </button>
+              <button
+                type="button"
+                class="ui-btn ui-btn-ghost ui-btn-xs"
+                :class="{ 'is-dirty-action': dirtyCount !== 0 }"
+                :disabled="dirtyCount === 0 || tab.saving"
+                :title="t('database.data.saveTitle')"
+                @click="emit('saveDirty')"
+              >
+                {{ t('database.data.save') }}{{ dirtyCount ? ` (${dirtyCount})` : '' }}
+              </button>
+              <button
+                type="button"
+                class="ui-btn ui-btn-ghost ui-btn-xs"
+                :disabled="dirtyCount === 0 || tab.saving"
+                @click="emit('discardDirty')"
+              >
+                {{ t('database.data.discard') }}
+              </button>
+              <button
+                type="button"
+                class="ui-btn ui-btn-xs ui-btn-danger"
+                :disabled="tab.selected.length === 0 || tab.saving || tab.pkColumns.length === 0"
+                @click="emit('deleteSelected')"
+              >
+                {{ t('database.data.delete') }}
+              </button>
+            </div>
+
+            <!-- export overflow -->
+            <div class="tool-group more-wrap">
+              <button
+                ref="moreBtnRef"
+                type="button"
+                class="ui-btn ui-btn-ghost ui-btn-xs"
+                :title="t('database.data.moreActions')"
+                :aria-label="t('database.data.moreActions')"
+                :disabled="!tab.result && !tab.loading"
+                @click="toggleMore"
+              >
+                <AppIcon name="more" size="sm" />
+              </button>
+              <div v-if="moreOpen" ref="moreMenuRef" class="ui-menu ui-menu-anchored" role="menu">
+                <button type="button" class="ui-menu-item" role="menuitem" :disabled="!tab.result" @click="runExport('copy')">
+                  {{ t('database.data.copy') }}
+                </button>
+                <button type="button" class="ui-menu-item" role="menuitem" :disabled="!tab.result" @click="runExport('csv')">
+                  {{ t('database.data.exportCsvTitle') }}
+                </button>
+                <button type="button" class="ui-menu-item" role="menuitem" :disabled="!tab.result" @click="runExport('json')">
+                  {{ t('database.data.exportJsonTitle') }}
+                </button>
+                <button type="button" class="ui-menu-item" role="menuitem" :disabled="tab.loading" @click="runExport('all')">
+                  {{ t(hasFilters ? 'database.data.exportFiltered' : 'database.data.exportAll') }}
+                </button>
+              </div>
+            </div>
           </div>
-        </div>
-      </div>
+        </template>
+      </DbTableFilters>
     </div>
 
-    <div v-if="tab.loading" class="grid-empty">{{ t('database.data.loading') }}</div>
-    <div v-else-if="tab.error" class="err-panel">{{ tab.error }}</div>
+    <div v-if="tab.loading" class="grid-empty table-state">{{ t('database.data.loading') }}</div>
+    <div v-else-if="tab.error" class="err-panel table-state">{{ tab.error }}</div>
     <div v-else-if="tab.result" class="grid-scroll">
       <table class="sheet editable-sheet">
         <thead>
@@ -597,13 +487,79 @@ const cellMenuPreview = computed(() => {
         </tbody>
       </table>
       <div v-if="dataDisplayRows.length === 0 && !tab.inserting" class="grid-empty">
-        {{ t('database.data.emptyTable') }}
+        {{ t(hasFilters ? 'database.data.noMatch' : 'database.data.emptyTable') }}
       </div>
     </div>
 
-    <!-- only show when no PK (action-blocking); hide everyday edit tip -->
-    <div v-if="tab.result && tab.pkColumns.length === 0" class="edit-hint warn">
-      {{ t('database.data.noPkHint') }}
+    <div class="table-footer toolbar-row">
+      <!-- meta: pk + row count -->
+      <div class="meta-strip">
+        <template v-if="!hideBreadcrumb">
+          <span class="bc-conn" :title="connectionMeta">{{ connectionName }}</span>
+          <span class="sep">/</span>
+          <span>{{ tab.database }}</span>
+          <span class="sep">/</span>
+          <strong>{{ tab.table }}</strong>
+        </template>
+        <span
+          v-if="tab.pkColumns.length"
+          class="tag pk-tag"
+          :title="t('database.data.pkColumnsTitle', { cols: tab.pkColumns.join(', ') })"
+        >
+          <AppIcon name="key" size="xs" class="pk-icon" />
+          {{ t('database.data.pkLabel') }} {{ tab.pkColumns.join(', ') }}
+        </span>
+        <span v-else class="tag warn-tag" :title="t('database.data.noPkTitle')">{{ t('database.data.noPk') }}</span>
+        <span v-if="tab.result" class="row-total" role="status">{{ totalRowsLabel }}</span>
+      </div>
+
+      <!-- pager -->
+      <div class="tool-group pager">
+        <button
+          type="button"
+          class="ui-btn ui-btn-ghost ui-btn-xs"
+          :disabled="prevPageDisabled"
+          :title="t('database.data.prevPage')"
+          :aria-label="t('database.data.prevPage')"
+          @click="emit('pageDelta', -1)"
+        >
+          ‹
+        </button>
+        <span class="page-info page-jump">
+          <span class="page-of-label">{{ t('database.data.pageOf') }}</span>
+          <input
+            class="ui-input ui-input-sm page-input"
+            type="number"
+            min="1"
+            :value="tab.page"
+            :disabled="tab.loading || tab.saving || !tab.result"
+            @change="onPageJump"
+            :aria-label="t('database.data.pageOf')"
+            :max="maxPage"
+            @keydown.enter.prevent="($event.target as HTMLInputElement).blur()"
+          />
+          / {{ maxPage }}
+        </span>
+        <button
+          type="button"
+          class="ui-btn ui-btn-ghost ui-btn-xs"
+          :disabled="nextDisabled"
+          :title="t('database.data.nextPage')"
+          :aria-label="t('database.data.nextPage')"
+          @click="emit('pageDelta', 1)"
+        >
+          ›
+        </button>
+        <select
+          class="ui-select ui-input-sm page-size-select"
+          :value="tab.pageSize"
+          :disabled="tab.loading || tab.saving"
+          :aria-label="t('database.data.rowsPerPage')"
+          @change="onPageSizeChange"
+        >
+          <option v-for="n in DB_PAGE_SIZE_OPTIONS" :key="n" :value="n">{{ t('database.data.perPage', { n }) }}</option>
+        </select>
+      </div>
     </div>
 
     <!-- cell context menu: filter by value -->
@@ -620,16 +576,16 @@ const cellMenuPreview = computed(() => {
           {{ cellMenu.col }}
           <span class="db-cell-menu-val">{{ cellMenuPreview }}</span>
         </div>
-        <button type="button" role="menuitem" @click="applyCellWhere('eq')">
+        <button type="button" role="menuitem" :disabled="cellFilterDisabled || !canFilterCellValue" @click="applyCellFilter('eq')">
           {{ t('database.data.filterEq') }}
         </button>
-        <button type="button" role="menuitem" @click="applyCellWhere('ne')">
+        <button type="button" role="menuitem" :disabled="cellFilterDisabled || !canFilterCellValue" @click="applyCellFilter('ne')">
           {{ t('database.data.filterNe') }}
         </button>
-        <button type="button" role="menuitem" @click="applyCellWhere('is_null')">
+        <button type="button" role="menuitem" :disabled="cellFilterDisabled" @click="applyCellFilter('is_null')">
           {{ t('database.data.filterIsNull') }}
         </button>
-        <button type="button" role="menuitem" @click="applyCellWhere('is_not_null')">
+        <button type="button" role="menuitem" :disabled="cellFilterDisabled" @click="applyCellFilter('is_not_null')">
           {{ t('database.data.filterIsNotNull') }}
         </button>
       </div>
@@ -639,6 +595,7 @@ const cellMenuPreview = computed(() => {
 
 <style scoped>
 .table-view {
+  --table-pk-color: light-dark(#255d8a, #a0c7e7);
   flex: 1;
   min-height: 0;
   min-width: 0;
@@ -655,7 +612,7 @@ const cellMenuPreview = computed(() => {
   color: var(--text-secondary);
 }
 
-.toolbar-row.single {
+.toolbar-row {
   --tb-h: 26px;
   --tb-fs: 11px;
   display: flex;
@@ -709,20 +666,18 @@ const cellMenuPreview = computed(() => {
   font-variant-numeric: tabular-nums;
 }
 
-.search-group {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex: 1 1 140px;
-  min-width: 72px;
+.table-actions {
+  padding: 0;
+  justify-content: flex-end;
+  gap: 5px;
 }
 
-.where-input {
-  flex: 1 1 140px;
-  width: auto;
-  min-width: 72px;
-  max-width: 480px;
-  font-family: var(--db-font-family, var(--font-mono, 'Cascadia Code', 'Fira Code', Consolas, monospace));
+.table-footer {
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  border-top: 1px solid var(--border-color);
+  background: var(--bg-secondary);
 }
 
 .tool-group {
@@ -820,46 +775,17 @@ const cellMenuPreview = computed(() => {
   min-width: 132px;
 }
 
-@container db-table (max-width: 880px) {
-  .row-total {
-    display: none;
-  }
-  .search-group,
-  .where-input {
-    flex-basis: 80px;
-    min-width: 56px;
-    max-width: 220px;
-  }
-}
-
-@container db-table (max-width: 720px) {
-  .meta-strip {
-    display: none;
-  }
+@container db-table (max-width: 560px) {
   .page-of-label {
     display: none;
   }
-  .page-size-select {
-    display: none;
-  }
-  .tool-group + .tool-group,
-  .more-wrap {
-    padding-left: 4px;
-    border-left: none;
+
+  .toolbar-row {
+    gap: 4px;
   }
 }
 
-@container db-table (max-width: 560px) {
-  .search-group,
-  .where-input {
-    flex-basis: 48px;
-    min-width: 48px;
-  }
-  .toolbar-row :deep(.ui-btn-xs) {
-    padding: 0 5px;
-  }
-}
-
+.table-state,
 .grid-scroll {
   flex: 1;
   min-height: 0;
@@ -937,7 +863,7 @@ const cellMenuPreview = computed(() => {
 }
 
 .sheet th.pk {
-  color: #63b3ed;
+  color: var(--table-pk-color);
 }
 
 .col-pk-icon {
@@ -1039,22 +965,9 @@ const cellMenuPreview = computed(() => {
   background: color-mix(in srgb, #48bb78 8%, transparent);
 }
 
-.edit-hint {
-  flex-shrink: 0;
-  padding: 4px 10px;
-  font-size: 10px;
-  color: var(--text-secondary);
-  border-top: 1px solid var(--border-color);
-}
-
-.edit-hint.warn {
-  color: var(--warning);
-  background: color-mix(in srgb, var(--warning) 10%, transparent);
-}
-
 .pk-tag {
-  background: color-mix(in srgb, #63b3ed 20%, transparent);
-  color: #63b3ed;
+  background: color-mix(in srgb, var(--table-pk-color) 13%, transparent);
+  color: var(--table-pk-color);
 }
 
 .pk-icon {

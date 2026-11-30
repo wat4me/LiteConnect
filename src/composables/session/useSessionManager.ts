@@ -20,6 +20,7 @@ export const HOME_ID = '__home__'
 interface SessionOpenOptions {
   activateWorkspace?: boolean
   preserveActiveSession?: boolean
+  reuseWorkspaceConnection?: boolean
 }
 
 export interface SidebarDeps {
@@ -302,7 +303,9 @@ export function useSessionManager(deps: {
       }
       if (!conn) return null
 
-      const sessionId = await window.LiteConnect.sshConnect(connectionId)
+      const sessionId = options.reuseWorkspaceConnection
+        ? await window.LiteConnect.sshConnect(connectionId, true)
+        : await window.LiteConnect.sshConnect(connectionId)
       // 真正连上后清零自动重试计数
       clearAutoReconnectAttempts(connectionId, sessionId)
       void initSessionPwd(sessionId)

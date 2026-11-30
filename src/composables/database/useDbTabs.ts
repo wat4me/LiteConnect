@@ -32,7 +32,6 @@ export type DbTabsDeps = {
   session: ComputedRef<DbSessionInfo | null>
   connections: Ref<DbConnection[]>
   liveSessionCount: ComputedRef<number>
-  selectedTableKey: Ref<string>
   getLiveSession: (connectionId: string | null | undefined) => DbSessionInfo | null
   focusConnection: (connectionId: string) => void
   patchLiveSession: (connectionId: string, patch: Partial<DbSessionInfo>) => void
@@ -83,17 +82,6 @@ export function useDbTabs(deps: DbTabsDeps) {
     }
     const s = deps.session.value
     const tab = activeTab.value
-    let extra = ''
-    if (tab?.kind === 'data' && tab.result) {
-      const mode = tab.result.totalMode || 'exact'
-      const totalLabel =
-        mode === 'estimated'
-          ? `~${tab.result.total}`
-          : mode === 'unknown'
-            ? (tab.result.hasNext ? `${tab.result.total}+` : String(tab.result.total))
-            : String(tab.result.total)
-      extra = t('database.footerPage', { page: tab.page, total: totalLabel })
-    }
     const multi =
       deps.liveSessionCount.value > 1
         ? t('database.footerMulti', { count: deps.liveSessionCount.value })
@@ -105,7 +93,7 @@ export function useDbTabs(deps: DbTabsDeps) {
         })
       : ''
     const tabDb = tab?.database || s.database
-    return `${s.connectionName} ${s.username}@${s.host}:${s.port}${tabDb ? '/' + tabDb : ''} ${s.serverVersion || eng}${tunnel}${extra}${multi}`
+    return `${s.connectionName} ${s.username}@${s.host}:${s.port}${tabDb ? '/' + tabDb : ''} ${s.serverVersion || eng}${tunnel}${multi}`
   })
 
   function newTabId() {
@@ -225,7 +213,6 @@ export function useDbTabs(deps: DbTabsDeps) {
     activeTabId,
     activeTab: activeTab as any,
     liveSessions: deps.liveSessions,
-    selectedTableKey: deps.selectedTableKey,
     getLiveSession: deps.getLiveSession,
     focusConnection: deps.focusConnection,
     newTabId,
@@ -301,7 +288,9 @@ export function useDbTabs(deps: DbTabsDeps) {
     }
     tabs.value.splice(idx, 1)
     if (activeTabId.value === id) {
-      activeTabId.value = (tabs.value[Math.max(0, idx - 1)] || tabs.value[0])?.id || null
+      const nextTab = tabs.value[Math.max(0, idx - 1)] || tabs.value[0]
+      if (nextTab) activateTab(nextTab.id)
+      else activeTabId.value = null
     }
   }
 
@@ -467,7 +456,8 @@ export function useDbTabs(deps: DbTabsDeps) {
     rollbackTransaction: queryRun.rollbackTransaction,
     cancelActiveQuery: queryRun.cancelActiveQuery,
     toggleDataSort: tableOps.toggleDataSort,
-    applyWhereFilter: tableOps.applyWhereFilter,
+    applyTableCriteria: tableOps.applyTableCriteria,
+    refreshDataPage: tableOps.refreshDataPage,
     changeDataPage: tableOps.changeDataPage,
     jumpDataPage: tableOps.jumpDataPage,
     changeDataPageSize: tableOps.changeDataPageSize,
@@ -476,6 +466,7 @@ export function useDbTabs(deps: DbTabsDeps) {
     exportActiveResultCsv: resultExport.exportActiveResultCsv,
     exportActiveResultJson: resultExport.exportActiveResultJson,
     exportTableAllCsv: tableOps.exportTableAllCsv,
+    exportTableCsv: tableOps.exportTableCsv,
     cancelTableExport: tableOps.cancelTableExport,
     copyActiveResult: resultExport.copyActiveResult,
     copyResultCell: resultExport.copyResultCell,

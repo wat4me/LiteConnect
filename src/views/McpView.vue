@@ -6,6 +6,7 @@ import AppIcon from '@/components/icons/AppIcon.vue'
 import { appConfirm } from '@/composables/app/useAppDialog'
 import { MCP_TOKEN_ENV_VAR, type ApprovalMode, type McpClientId, type McpHttpStatus } from '@shared/mcp/types'
 import { MCP_HTTP_DEFAULT_PORT } from '@shared/mcp/limits'
+import type { DirectoryApprovalRule } from '@shared/mcp/directoryApprovals'
 import {
   MCP_DESTRUCTIVE_BINARY_NAMES,
   MCP_INTERPRETER_NAMES,
@@ -19,6 +20,10 @@ const mcpLoading = ref(true)
 const mcpBusy = ref(false)
 const mcpPortDraft = ref(MCP_HTTP_DEFAULT_PORT)
 const selectedClient = ref<McpClientId>('claudeCode')
+const directoryRules = ref<DirectoryApprovalRule[]>([])
+const rulesLoading = ref(true)
+const rulesFailed = ref(false)
+const revokingRule = ref<string>()
 const clients = {
   claudeCode: { name: 'Claude Code', path: '.mcp.json' },
   codex: { name: 'Codex', path: '~/.codex/config.toml' },
@@ -78,6 +83,39 @@ async function refreshMcpStatus() {
     mcpStatus.value = null
   } finally {
     mcpLoading.value = false
+  }
+}
+
+async function refreshDirectoryRules() {
+  rulesLoading.value = true
+  rulesFailed.value = false
+  try {
+    directoryRules.value = await window.LiteConnect.mcpListDirectoryApprovals()
+  } catch {
+    rulesFailed.value = true
+  } finally {
+    rulesLoading.value = false
+  }
+}
+
+async function revokeDirectoryRule(rule: DirectoryApprovalRule) {
+  if (revokingRule.value) return
+  revokingRule.value = rule.id
+  try {
+    try {
+      await appConfirm({
+        title: t('settingsMcp.revokeDirectoryRuleTitle'),
+        message: t('settingsMcp.revokeDirectoryRuleHint'),
+        detail: `${rule.connectionName}\n${rule.username}@${rule.host}:${rule.port}\n${rule.parent}`,
+        tone: 'warning', confirmText: t('settingsMcp.revokeDirectoryRule'),
+      })
+    } catch { return }
+    await window.LiteConnect.mcpRevokeDirectoryApproval(rule.id)
+    directoryRules.value = directoryRules.value.filter(item => item.id !== rule.id)
+  } catch {
+    ElMessage.error(t('settingsMcp.revokeDirectoryRuleFailed'))
+  } finally {
+    revokingRule.value = undefined
   }
 }
 
@@ -197,6 +235,7 @@ const agentPrompt = computed(() => {
 
 onMounted(() => {
   void refreshMcpStatus()
+  void refreshDirectoryRules()
 })
 </script>
 
@@ -252,6 +291,29 @@ onMounted(() => {
               {{ t('settingsMcp.rotate') }}
             </button>
           </div>
+        </section>
+
+        <section class="mcp-section" aria-labelledby="mcp-directory-rules">
+          <div class="mcp-service-row">
+            <h2 id="mcp-directory-rules">{{ t('settingsMcp.directoryRules') }}</h2>
+            <button type="button" class="ui-icon-btn ui-icon-btn-sm" :title="t('settingsMcp.refreshDirectoryRules')" :aria-label="t('settingsMcp.refreshDirectoryRules')" :disabled="rulesLoading || !!revokingRule" @click="refreshDirectoryRules">
+              <AppIcon name="refresh" size="sm" />
+            </button>
+          </div>
+          <p class="mcp-hint">{{ t('settingsMcp.directoryRulesHint') }}</p>
+          <p v-if="rulesLoading" class="mcp-hint" role="status">{{ t('common.loading') }}</p>
+          <p v-else-if="rulesFailed" class="mcp-hint" role="alert">{{ t('settingsMcp.directoryRulesFailed') }}</p>
+          <p v-else-if="!directoryRules.length" class="mcp-hint">{{ t('settingsMcp.directoryRulesEmpty') }}</p>
+          <ul v-else class="directory-rule-list">
+            <li v-for="rule in directoryRules" :key="rule.id" class="directory-rule">
+              <div class="directory-rule-scope">
+                <strong>{{ rule.connectionName }}</strong>
+                <span>{{ rule.username }}@{{ rule.host }}:{{ rule.port }}</span>
+                <code>mkdir -p {{ rule.parent }}/…</code>
+              </div>
+              <button type="button" class="ui-btn ui-btn-sm" :disabled="!!revokingRule" @click="revokeDirectoryRule(rule)">{{ t('settingsMcp.revokeDirectoryRule') }}</button>
+            </li>
+          </ul>
         </section>
 
         <section class="mcp-section" aria-labelledby="mcp-approval">
@@ -547,6 +609,12 @@ onMounted(() => {
   gap: 8px;
   margin: 8px 0 4px;
 }
+
+.directory-rule-list { list-style: none; margin: 0; padding: 0; }
+.directory-rule { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 0; border-top: 1px solid var(--border-color); }
+.directory-rule-scope { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; font-size: var(--font-ui-sm); }
+.directory-rule-scope span { color: var(--text-secondary); }
+.directory-rule > button { flex-shrink: 0; }
 
 .mcp-approval-option {
   display: grid;

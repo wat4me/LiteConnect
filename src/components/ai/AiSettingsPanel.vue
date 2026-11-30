@@ -525,10 +525,12 @@ defineExpose({ applyExternal, goBack })
         <label for="ai-provider-name" class="field-label">{{ t('common.name') }}<input id="ai-provider-name" v-model="editingProvider.name" class="ui-input ui-input-sm" placeholder="OpenAI" /></label>
         <label for="ai-provider-protocol" class="field-label">{{ t('ai.providerProtocol') }}<select id="ai-provider-protocol" :value="editingProvider.protocol || 'openai'" class="ui-input ui-input-sm" @change="changeProviderProtocol">
           <option value="openai">{{ t('ai.protocolOpenai') }}</option>
+          <option value="openai-responses">{{ t('ai.protocolResponses') }}</option>
           <option value="anthropic">Anthropic Messages（Claude）</option>
         </select></label>
       </div>
-      <p class="permission-hint">{{ t(editingProvider.protocol === 'anthropic' ? 'ai.protocolAnthropicHint' : 'ai.protocolOpenaiHint') }}</p>
+      <p class="permission-hint">{{ t(editingProvider.protocol === 'anthropic' ? 'ai.protocolAnthropicHint'
+        : editingProvider.protocol === 'openai-responses' ? 'ai.protocolResponsesHint' : 'ai.protocolOpenaiHint') }}</p>
 
       <label for="ai-provider-url" class="field-label">Base URL</label>
       <input id="ai-provider-url" v-model="editingProvider.baseUrl" class="ui-input ui-input-sm" :placeholder="defaultAiProviderBaseUrl(editingProvider.protocol as AiProviderProtocol || 'openai')" />

@@ -29,7 +29,7 @@ import {
   indentOnInput,
   syntaxHighlighting,
   syntaxTree,
-  defaultHighlightStyle,
+  HighlightStyle,
 } from '@codemirror/language'
 import {
   autocompletion,
@@ -41,6 +41,7 @@ import {
   type CompletionResult,
 } from '@codemirror/autocomplete'
 import { sql, MySQL, PostgreSQL } from '@codemirror/lang-sql'
+import { tags } from '@lezer/highlight'
 import type { SqlDialect } from '@/utils/database/dbSql'
 import { quoteIdent } from '@/utils/database/dbSql'
 import type { DbColumnInfo, DbTableInfo } from '../../env.d'
@@ -95,6 +96,18 @@ const langCompartment = new Compartment()
 const themeCompartment = new Compartment()
 const completionGen = createCompletionGeneration()
 let themeObserver: MutationObserver | null = null
+
+const sqlHighlighting = syntaxHighlighting(HighlightStyle.define([
+  { tag: tags.keyword, color: 'light-dark(#6c357d, #d8adff)' },
+  {
+    tag: [tags.typeName, tags.standard(tags.name), tags.special(tags.name), tags.special(tags.string)],
+    color: 'light-dark(#255d8a, #95c9f4)',
+  },
+  { tag: [tags.bool, tags.null, tags.number], color: 'light-dark(#1f6954, #8ad4b5)' },
+  { tag: tags.string, color: 'light-dark(#a13835, #ffad94)' },
+  { tag: tags.comment, color: 'var(--text-secondary)', fontStyle: 'italic' },
+  { tag: tags.invalid, color: 'var(--danger)', textDecoration: 'underline wavy' },
+]))
 
 function sqlDialectExt() {
   // CodeMirror has no Oracle dialect; double-quote + StandardSQL-like ≈ PostgreSQL
@@ -481,7 +494,7 @@ function buildExtensions(): Extension[] {
     bracketMatching(),
     closeBrackets(),
     highlightSelectionMatches(),
-    syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
+    sqlHighlighting,
     placeholder(t('database.query.sqlPlaceholder')),
     langCompartment.of(sqlDialectExt()),
     themeCompartment.of(editorTheme()),

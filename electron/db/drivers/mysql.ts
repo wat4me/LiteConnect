@@ -1,4 +1,4 @@
-import mysql, { type RowDataPacket, type ResultSetHeader, type FieldPacket } from 'mysql2/promise'
+import mysql, { type RowDataPacket, type ResultSetHeader, type FieldPacket, type PoolOptions } from 'mysql2/promise'
 import { v4 as uuidv4 } from 'uuid'
 import { queryStreamCapped as runMysqlQueryStreamCapped } from './mysqlQueryStream'
 import {
@@ -48,6 +48,7 @@ import {
   type MysqlControlConnection,
 } from './mysqlTypes'
 import * as mysqlBrowse from './mysqlBrowse'
+import { t } from '../../i18n'
 
 export type { MysqlControlConnection }
 
@@ -79,7 +80,7 @@ export class MySqlDriver implements DbDriver {
     }
     if (extras.sslEnabled === false) ssl = false
     const password = conn.password || ''
-    const pool = mysql.createPool({
+    const poolOptions: PoolOptions = {
       host: conn.host,
       port: conn.port || 3306,
       user: conn.username,
@@ -98,7 +99,8 @@ export class MySqlDriver implements DbDriver {
       ...(extras.allowPublicKeyRetrieval != null
         ? ({ allowPublicKeyRetrieval: extras.allowPublicKeyRetrieval } as any)
         : {}),
-    })
+    }
+    const pool = mysql.createPool(poolOptions)
 
     let serverVersion = ''
     let currentDb: string | null = conn.database || null
@@ -118,6 +120,7 @@ export class MySqlDriver implements DbDriver {
       id: sessionId,
       connectionId: conn.id,
       connectionName: conn.name,
+      profileUpdatedAt: conn.updatedAt,
       host: conn.host,
       port: conn.port || 3306,
       username: conn.username,
@@ -126,6 +129,7 @@ export class MySqlDriver implements DbDriver {
       password,
       ssl,
       pool,
+      poolOptions,
     })
 
     return this.toInfo(this.sessions.get(sessionId)!)
@@ -482,6 +486,36 @@ export class MySqlDriver implements DbDriver {
       parts.push(`COLLATE ${options.collate}`)
     }
     await session.pool.query(parts.join(' '))
+  }
+
+  async dropDatabase(sessionId: string, name: string): Promise<void> {
+    const session = this.requireSession(sessionId)
+    const control = await this.openControlConnection(session)
+    try {
+      const [rows] = await control.query('SELECT @@lower_case_table_names AS nameCase') as [RowDataPacket[], unknown]
+      const caseInsensitive = Number(rows[0]?.nameCase) > 0
+      const isTarget = (database?: string | null) => database === name
+        || (caseInsensitive && database?.toLowerCase() === name.toLowerCase())
+      const dropsPoolDefault = isTarget(session.poolOptions.database)
+      // Replacing a pool with pinned or running work could interrupt that work.
+      if (dropsPoolDefault && (
+        [...this.pinnedClients.values()].some((pin) => pin.sessionId === sessionId) ||
+        [...this.activeQueries.values()].some((query) => query.sessionId === sessionId)
+      )) throw new Error(t('db.dropBusy'))
+      if (this.sessions.get(sessionId) !== session) throw new Error(t('db.dropSessionChanged'))
+      await control.query(`DROP DATABASE ${quoteIdentMysql(name)}`)
+      if (this.sessions.get(sessionId) !== session) return
+      if (isTarget(session.database)) session.database = null
+      if (dropsPoolDefault) {
+        const previousPool = session.pool
+        session.poolOptions = { ...session.poolOptions, database: undefined }
+        session.pool = mysql.createPool(session.poolOptions)
+        void previousPool.end().catch(() => {})
+      }
+      this.countCache.invalidateSession(sessionId)
+    } finally {
+      await control.end().catch(() => {})
+    }
   }
 
   async cancelQuery(sessionId: string, queryId: string): Promise<DbCancelResult> {
@@ -992,6 +1026,7 @@ export class MySqlDriver implements DbDriver {
     return {
       sessionId: s.id,
       connectionId: s.connectionId,
+      profileUpdatedAt: s.profileUpdatedAt,
       connectionName: s.connectionName,
       engine: 'mysql',
       host: s.host,

@@ -5,6 +5,7 @@ import AppIcon from '../icons/AppIcon.vue'
 import InlineLabel from '../common/InlineLabel.vue'
 import type { DbConnection, DbTableInfo } from '../../env.d'
 import { formatRows } from '@/domain/database/dbFormat'
+import { MYSQL_SYSTEM_DATABASES } from '@shared/dbDropTarget'
 
 const { t, locale } = useI18n()
 
@@ -20,6 +21,7 @@ const props = defineProps<{
   isConnFocused: (id: string) => boolean
   isConnExpanded: (id: string) => boolean
   isDbExpanded: (connectionId: string, database: string) => boolean
+  hasExpandedDatabases: boolean
   databasesOf: (connectionId: string) => string[]
   tablesFor: (connectionId: string, db: string) => DbTableInfo[]
   treeDbKey: (connectionId: string, database: string) => string
@@ -34,12 +36,14 @@ const emit = defineEmits<{
   create: []
   toggleConnection: [conn: DbConnection]
   connect: [conn: DbConnection]
+  disconnect: [connectionId: string]
   edit: [conn: DbConnection]
   remove: [conn: DbConnection]
   export: []
   import: []
   expandDatabase: [connectionId: string, db: string]
   reloadTables: [connectionId: string, db: string]
+  collapseDatabases: []
   tableClick: [connectionId: string, database: string, table: DbTableInfo]
   connContext: [e: MouseEvent, conn: DbConnection]
   dbContext: [e: MouseEvent, connectionId: string, database: string]
@@ -47,16 +51,30 @@ const emit = defineEmits<{
 }>()
 
 const navFilter = ref('')
+type NavScope = 'all' | 'online' | 'current'
+const navScope = ref<NavScope>('all')
+const collapsedGroups = ref(new Set<string>())
+const focusedConnection = computed(() => props.connections.find((conn) =>
+  props.isConnActive(conn.id) && props.isConnFocused(conn.id),
+))
+const onlineCount = computed(() => props.connections.filter((conn) => props.isConnActive(conn.id)).length)
+const scope = computed<NavScope>(() => navScope.value === 'current' && !focusedConnection.value ? 'all' : navScope.value)
+const visibleConnections = computed(() => {
+  if (scope.value === 'current') return focusedConnection.value ? [focusedConnection.value] : []
+  if (scope.value === 'online') {
+    return props.connections.filter((conn) => props.isConnActive(conn.id) || connConnecting(conn.id))
+  }
+  return props.connections
+})
 const showSystemDbs = ref(localStorage.getItem('LiteConnect.db.showSystemDbs') === 'true')
 watch(showSystemDbs, (val) => {
   localStorage.setItem('LiteConnect.db.showSystemDbs', String(val))
 })
-const SYSTEM_DBS = ['information_schema', 'mysql', 'performance_schema', 'sys']
 
 const filteredConnections = computed(() => {
   const q = navFilter.value.trim().toLowerCase()
-  if (!q) return props.connections
-  return props.connections.filter((c) => {
+  if (!q) return visibleConnections.value
+  return visibleConnections.value.filter((c) => {
     if (
       c.name.toLowerCase().includes(q) ||
       c.host.toLowerCase().includes(q) ||
@@ -67,13 +85,19 @@ const filteredConnections = computed(() => {
       return true
     }
     if (props.isConnActive(c.id)) {
-      return props.databasesOf(c.id).some((db) => {
-        if (db.toLowerCase().includes(q)) return true
-        return props.tablesFor(c.id, db).some((t) => t.name.toLowerCase().includes(q))
-      })
+      return filteredDbs(c.id).length > 0
     }
     return false
   })
+})
+
+function toggleGroup(name: string) {
+  if (!collapsedGroups.value.delete(name)) collapsedGroups.value.add(name)
+}
+
+watch(() => focusedConnection.value?.id, () => {
+  const conn = focusedConnection.value
+  if (conn) collapsedGroups.value.delete(conn.group?.trim() || '')
 })
 
 /** Group connections for display; empty group last */
@@ -96,7 +120,7 @@ const groupedConnections = computed(() => {
 function filteredDbs(connectionId: string): string[] {
   let list = props.databasesOf(connectionId)
   if (!showSystemDbs.value) {
-    list = list.filter((db) => !SYSTEM_DBS.includes(db.toLowerCase()))
+    list = list.filter((db) => !MYSQL_SYSTEM_DATABASES.includes(db.toLowerCase()))
   }
   const q = navFilter.value.trim().toLowerCase()
   if (!q) return list
@@ -115,6 +139,13 @@ function visibleTables(connectionId: string, db: string): DbTableInfo[] {
 }
 
 const hasNavFilter = computed(() => !!navFilter.value.trim())
+const showGroupLabels = computed(() =>
+  scope.value !== 'current' && groupedConnections.value.some((group) => !!group.name),
+)
+
+function groupExpanded(name: string): boolean {
+  return !showGroupLabels.value || hasNavFilter.value || !collapsedGroups.value.has(name)
+}
 
 /** While searching, force-open matching branches so table hits are visible. */
 function connExpandedForDisplay(connectionId: string): boolean {
@@ -138,6 +169,16 @@ function dbExpandedForDisplay(connectionId: string, db: string): boolean {
     <div class="bk-sidebar-head">
       <span>{{ t('database.nav.title') }}</span>
       <div class="nav-head-actions">
+        <button
+          type="button"
+          class="ui-icon-btn ui-icon-btn-ghost ui-icon-btn-sm nav-head-btn"
+          :title="t('database.nav.collapseDatabases')"
+          :aria-label="t('database.nav.collapseDatabases')"
+          :disabled="!hasExpandedDatabases || hasNavFilter"
+          @click="emit('collapseDatabases')"
+        >
+          <AppIcon name="list-collapse" size="sm" />
+        </button>
         <button type="button" class="ui-icon-btn ui-icon-btn-ghost ui-icon-btn-sm nav-head-btn" :title="t('database.nav.import')" :aria-label="t('database.nav.import')" @click="emit('import')">
           <AppIcon name="download" size="sm" />
         </button>
@@ -150,7 +191,7 @@ function dbExpandedForDisplay(connectionId: string, db: string): boolean {
       </div>
     </div>
     <div class="bk-sidebar-search">
-      <input v-model="navFilter" class="ui-input ui-input-sm" :placeholder="t('database.nav.filterPlaceholder')" />
+      <input v-model="navFilter" class="ui-input ui-input-sm" :placeholder="t('database.nav.filterPlaceholder')" :aria-label="t('database.nav.filterPlaceholder')" />
       <button
         type="button"
         class="ui-icon-btn ui-icon-btn-ghost system-db-toggle"
@@ -163,58 +204,91 @@ function dbExpandedForDisplay(connectionId: string, db: string): boolean {
         <AppIcon :name="showSystemDbs ? 'eye' : 'eye-off'" size="sm" />
       </button>
     </div>
+    <div v-if="connections.length" class="nav-scopes" role="group" :aria-label="t('database.nav.scopeLabel')">
+      <button type="button" class="nav-scope" :aria-pressed="scope === 'all'" @click="navScope = 'all'">
+        {{ t('database.nav.scopeAll') }}
+      </button>
+      <button type="button" class="nav-scope" :aria-pressed="scope === 'online'" @click="navScope = 'online'">
+        {{ t('database.nav.scopeOnline') }} <span class="nav-scope-count">{{ onlineCount }}</span>
+      </button>
+      <button
+        type="button"
+        class="nav-scope"
+        :aria-pressed="scope === 'current'"
+        :disabled="!focusedConnection"
+        @click="navScope = 'current'"
+      >{{ t('database.nav.scopeCurrent') }}</button>
+    </div>
     <div class="bk-sidebar-scroll">
       <div v-if="loading" class="nav-muted">{{ t('database.nav.loading') }}</div>
       <div v-else-if="filteredConnections.length === 0" class="nav-empty">
-        <p v-if="navFilter">{{ t('database.nav.noMatch') }}</p>
-        <template v-else>
-          <p>{{ t('database.nav.empty') }}</p>
-          <button type="button" class="ui-btn ui-btn-primary nav-empty-btn" @click="emit('create')">
-            {{ t('database.nav.create') }}
-          </button>
-        </template>
+        <p v-if="scope === 'online' && visibleConnections.length === 0">{{ t('database.nav.noOnline') }}</p>
+        <p v-else-if="hasNavFilter">{{ t('database.nav.noMatch') }}</p>
+        <p v-else>{{ t('database.nav.empty') }}</p>
+        <button v-if="scope !== 'all'" type="button" class="ui-btn ui-btn-ghost ui-btn-sm" @click="navScope = 'all'">
+          {{ t('database.nav.showAll') }}
+        </button>
       </div>
 
-      <template v-for="group in groupedConnections" :key="group.name || '__ungrouped__'">
-        <div v-if="group.name" class="nav-group-label">{{ group.name }}</div>
-        <div v-for="conn in group.items" :key="conn.id" class="nav-conn-block">
+      <template v-for="group in groupedConnections" :key="group.name">
+        <button
+          v-if="showGroupLabels"
+          type="button"
+          class="nav-group-label"
+          :disabled="hasNavFilter"
+          :aria-expanded="groupExpanded(group.name)"
+          @click="toggleGroup(group.name)"
+        >
+          <AppIcon class="bk-chevron" :class="{ open: groupExpanded(group.name) }" name="chevron-right" size="xs" aria-hidden="true" />
+          <span class="nav-group-name" :title="group.name">{{ group.name || t('database.nav.ungrouped') }}</span>
+          <span class="nav-group-count">{{ group.items.length }}</span>
+        </button>
+        <div v-for="conn in groupExpanded(group.name) ? group.items : []" :key="conn.id" class="nav-conn-block">
         <div
           class="nav-conn-row"
           :class="{
-            active: isConnActive(conn.id),
             focused: isConnFocused(conn.id),
-            expanded: connExpandedForDisplay(conn.id),
-            connecting: connConnecting(conn.id),
           }"
           @click="emit('toggleConnection', conn)"
           @dblclick="emit('connect', conn)"
           @contextmenu="emit('connContext', $event, conn)"
         >
-          <AppIcon
-            class="bk-chevron"
-            :class="{ open: connExpandedForDisplay(conn.id) }"
-            name="chevron-right"
-            size="xs"
-          />
-          <span class="nav-conn-icon" aria-hidden="true">
-            <AppIcon name="server" size="sm" />
-          </span>
-          <span
-            class="nav-conn-name"
-            :title="`${conn.host}:${conn.port}${conn.sshConnectionId ? t('database.nav.sshTunnelSuffix') : ''}`"
+          <button
+            type="button"
+            class="nav-conn-main"
+            :aria-current="isConnFocused(conn.id) ? 'true' : undefined"
+            :aria-expanded="connExpandedForDisplay(conn.id)"
+            :aria-busy="connConnecting(conn.id)"
           >
-            {{ conn.name }}
-          </span>
-          <span v-if="conn.sshConnectionId" class="nav-tunnel-badge" :title="t('database.nav.sshTunnel')">SSH</span>
-          <span class="nav-status-slot" aria-hidden="true">
-            <span v-if="isConnActive(conn.id)" class="nav-live-dot" :title="t('database.nav.connected')"></span>
+            <AppIcon
+              class="bk-chevron"
+              :class="{ open: connExpandedForDisplay(conn.id) }"
+              name="chevron-right"
+              size="xs"
+              aria-hidden="true"
+            />
+            <AppIcon class="nav-conn-icon" name="server" size="sm" aria-hidden="true" />
+            <span
+              class="nav-conn-name"
+              :title="`${conn.host}:${conn.port}${conn.sshConnectionId ? t('database.nav.sshTunnelSuffix') : ''}`"
+            >
+              {{ conn.name }}
+            </span>
+            <span
+              v-if="isConnActive(conn.id)"
+              class="nav-live-dot"
+              role="img"
+              :aria-label="t('database.nav.connected')"
+              :title="t('database.nav.connected')"
+            ></span>
             <span
               v-else-if="connConnecting(conn.id)"
               class="bk-spinner"
               :title="t('database.nav.connecting')"
             ></span>
-          </span>
-          <div class="nav-conn-actions" @click.stop>
+            <span v-if="conn.sshConnectionId" class="nav-tunnel-badge" :title="t('database.nav.sshTunnel')">SSH</span>
+          </button>
+          <div class="nav-conn-actions" @click.stop @dblclick.stop>
             <button type="button" class="ui-icon-btn ui-icon-btn-sm" :title="t('database.nav.edit')" :aria-label="t('database.nav.edit')" @click="emit('edit', conn)">
               <AppIcon name="edit" size="xs" />
             </button>
@@ -222,6 +296,17 @@ function dbExpandedForDisplay(connectionId: string, db: string): boolean {
               <AppIcon name="delete" size="xs" />
             </button>
           </div>
+          <button
+            v-if="isConnActive(conn.id)"
+            type="button"
+            class="ui-icon-btn ui-icon-btn-sm nav-conn-disconnect"
+            :title="t('database.nav.disconnect', { name: conn.name })"
+            :aria-label="t('database.nav.disconnect', { name: conn.name })"
+            @click.stop="emit('disconnect', conn.id)"
+            @dblclick.stop
+          >
+            <AppIcon name="unplug" size="sm" />
+          </button>
         </div>
 
         <div v-if="connExpandedForDisplay(conn.id) && isConnActive(conn.id)" class="nav-conn-children">
@@ -235,6 +320,7 @@ function dbExpandedForDisplay(connectionId: string, db: string): boolean {
             <button
               type="button"
               class="bk-db-row"
+              :aria-expanded="dbExpandedForDisplay(conn.id, db)"
               @click="emit('expandDatabase', conn.id, db)"
               @contextmenu="emit('dbContext', $event, conn.id, db)"
             >
@@ -259,6 +345,7 @@ function dbExpandedForDisplay(connectionId: string, db: string): boolean {
                 type="button"
                 class="bk-table-row"
                 :class="{ selected: selectedTableKey === conn.id + '.' + db + '.' + t.name }"
+                :aria-current="selectedTableKey === conn.id + '.' + db + '.' + t.name ? 'true' : undefined"
                 :title="t.comment || t.name"
                 @click="emit('tableClick', conn.id, db, t)"
                 @dblclick="emit('tableClick', conn.id, db, t)"
@@ -303,7 +390,7 @@ function dbExpandedForDisplay(connectionId: string, db: string): boolean {
 
 <style scoped>
 .bk-sidebar {
-  width: 240px;
+  width: clamp(200px, 21cqw, 264px);
   min-width: 200px;
   border-right: 1px solid var(--border-color);
   background: var(--bg-secondary);
@@ -318,18 +405,85 @@ function dbExpandedForDisplay(connectionId: string, db: string): boolean {
 }
 
 .nav-group-label {
-  padding: 8px 10px 4px;
-  font-size: var(--font-caption);
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+  padding: 6px;
+  margin-top: 2px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
   color: var(--text-secondary);
-  opacity: 0.85;
+  font-size: var(--font-caption);
+  font-weight: 650;
+  text-align: start;
+  cursor: pointer;
+}
+
+.nav-group-label:hover:not(:disabled) {
+  background: var(--tab-hover-surface);
+}
+
+.nav-group-label:disabled {
+  cursor: default;
+}
+
+.nav-group-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nav-group-count,
+.nav-scope-count {
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.nav-scopes {
+  display: flex;
+  gap: 2px;
+  margin: 0 8px 5px;
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  background: var(--segment-track);
+}
+
+.nav-scope {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: var(--icon-btn-sm);
+  padding: 2px 3px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--font-ui-sm);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.nav-scope:hover:not(:disabled) {
+  color: var(--text-primary);
+}
+
+.nav-scope[aria-pressed='true'] {
+  background: var(--segment-selected);
+  box-shadow: var(--segment-selected-shadow);
+  color: var(--text-primary);
+  font-weight: 650;
+}
+
+.nav-scope:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .nav-tunnel-badge {
   flex-shrink: 0;
-  margin-left: 4px;
   font-size: 9px;
   font-weight: 700;
   padding: 0 4px;
@@ -345,24 +499,18 @@ function dbExpandedForDisplay(connectionId: string, db: string): boolean {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 6px 8px 6px 12px;
-  font-size: var(--font-caption);
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: var(--text-secondary);
-  border-bottom: 1px solid var(--border-color);
-}
-
-.bk-sidebar-search {
-  padding: 8px;
+  padding: 7px 8px 6px 12px;
+  font-size: var(--font-ui);
+  font-weight: 650;
+  color: var(--text-primary);
   border-bottom: 1px solid var(--border-color);
 }
 
 .bk-sidebar-scroll {
   flex: 1;
   overflow: auto;
-  padding: 4px 0;
+  border-top: 1px solid var(--border-color);
+  padding: 4px 6px;
 }
 
 .nav-muted {
@@ -386,72 +534,87 @@ function dbExpandedForDisplay(connectionId: string, db: string): boolean {
   margin: 0 0 10px;
 }
 
-.nav-empty-btn {
-  margin-top: 4px;
-}
-
 .nav-conn-block {
   margin-bottom: 1px;
 }
 
 .nav-conn-row {
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 4px;
-  width: 100%;
-  padding: 5px 6px 5px 4px;
-  border: none;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--text-primary);
-  font-size: var(--font-ui-sm);
-  font-weight: 600;
-  text-align: left;
+  gap: 2px;
+  padding-inline-end: 3px;
+  border-radius: var(--radius-sm);
   cursor: pointer;
   user-select: none;
 }
 
-.nav-conn-row:hover,
-.nav-conn-row.connecting {
+.nav-conn-row:hover {
   background: var(--tab-hover-surface);
 }
 
 .nav-conn-row.focused {
-  background: var(--tab-selected-surface);
-  box-shadow: inset 0 0 0 1px var(--tab-selected-edge);
+  background: var(--accent-bg);
+}
+
+.nav-conn-row.focused::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 0;
+  inset-block: 7px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+  pointer-events: none;
+}
+
+.nav-conn-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 0;
+  min-height: calc(30px * var(--ui-scale));
+  padding: 4px 2px 4px 7px;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--font-ui-sm);
+  text-align: start;
+  cursor: pointer;
+}
+
+.nav-conn-main:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
 }
 
 .nav-conn-icon {
   flex-shrink: 0;
-  display: flex;
-  color: #dd6b20;
+  color: var(--text-secondary);
 }
 
 .nav-conn-name {
-  flex: 1;
   min-width: 0;
-  font-weight: 600;
+  font-weight: 500;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: inherit;
   line-height: 1.3;
 }
 
-.nav-status-slot {
-  width: 12px;
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+.nav-conn-row.focused .nav-conn-name {
+  font-weight: 650;
 }
 
 .nav-live-dot {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
   border-radius: 50%;
   background: var(--success);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--success) 25%, transparent);
 }
 
 .nav-conn-actions {
@@ -478,8 +641,14 @@ function dbExpandedForDisplay(connectionId: string, db: string): boolean {
   height: 22px;
 }
 
+.nav-conn-disconnect {
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+}
+
 .nav-conn-children {
-  padding-left: 6px;
+  padding-inline-start: 8px;
 }
 
 .bk-db-block {
@@ -491,7 +660,6 @@ function dbExpandedForDisplay(connectionId: string, db: string): boolean {
   top: 0;
   z-index: 4;
   background: var(--bg-secondary);
-  box-shadow: 0 1px 0 var(--border-color);
 }
 
 .bk-db-row,
@@ -501,6 +669,7 @@ function dbExpandedForDisplay(connectionId: string, db: string): boolean {
   align-items: center;
   gap: 6px;
   border: none;
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--text-primary);
   text-align: left;
@@ -515,12 +684,11 @@ function dbExpandedForDisplay(connectionId: string, db: string): boolean {
 }
 
 .bk-db-block.expanded > .bk-db-row:hover {
-  background: var(--tab-hover-surface);
+  background: color-mix(in srgb, var(--text-primary) 5%, var(--bg-secondary));
 }
 
 .bk-table-row.selected {
-  background: var(--tab-selected-surface);
-  box-shadow: inset 0 0 0 1px var(--tab-selected-edge);
+  background: var(--accent-bg);
 }
 
 .bk-chevron {
@@ -591,8 +759,7 @@ function dbExpandedForDisplay(connectionId: string, db: string): boolean {
 }
 
 .bk-sidebar-search {
-  padding: 8px;
-  border-bottom: 1px solid var(--border-color);
+  padding: 8px 8px 5px;
   display: flex;
   gap: 6px;
   align-items: center;

@@ -14,7 +14,7 @@ import { isSshMcpToolName } from '../../shared/mcp/types'
 import { isValidUUID } from '../utils/validation'
 import { McpJobStore } from './execJobs'
 import { PtySessionStore } from './ptySessions'
-import type { McpTransferOptions, SshMcpRuntimeOptions, SshMcpSessionPort } from './ports'
+import type { McpCallOptions, SshMcpRuntimeOptions, SshMcpSessionPort } from './ports'
 import { mapThrown, toolError } from './errors'
 import { resultError, resultOk, type McpRuntimeHost } from './runtimeHost'
 import {
@@ -40,6 +40,8 @@ import {
 import { globTool, grepTool } from './tools/search'
 import { ptyClose, ptyOpen, ptyRead, ptyResize, ptyWrite } from './tools/pty'
 import { serviceControl } from './tools/service'
+import { DIRECTORY_APPROVAL_MISMATCH_EXIT, DIRECTORY_APPROVAL_READY, directoryApprovalCommand, directoryRule, type DirectoryOperation } from './directoryApprovals'
+import { clampTimeout } from './args'
 
 export class SshMcpRuntime {
   private readonly ssh: SshMcpSessionPort
@@ -49,6 +51,7 @@ export class SshMcpRuntime {
   private readonly getApprovalMode?: () => ApprovalMode
   private readonly requestApproval?: SshMcpRuntimeOptions['requestApproval']
   private readonly getDownloadSettings?: SshMcpRuntimeOptions['getDownloadSettings']
+  private readonly directoryApprovals?: SshMcpRuntimeOptions['directoryApprovals']
   private readonly jobs = new McpJobStore()
   private readonly ptys: PtySessionStore
   private readonly lastToolAt = new Map<string, number>()
@@ -63,6 +66,7 @@ export class SshMcpRuntime {
     this.getApprovalMode = opts.getApprovalMode
     this.requestApproval = opts.requestApproval
     this.getDownloadSettings = opts.getDownloadSettings
+    this.directoryApprovals = opts.directoryApprovals
     this.ptys = new PtySessionStore(async (sessionId, generation, shellOpts) => {
       this.assertGeneration(sessionId, generation)
       const channel = await this.ssh.openShellChannel(sessionId, generation, shellOpts)
@@ -108,6 +112,50 @@ export class SshMcpRuntime {
 
   getSessionSnapshot(sessionId: string) {
     return this.disposed ? undefined : this.ssh.getSessionSnapshot(sessionId)
+  }
+
+  listDirectoryApprovals() {
+    return this.directoryApprovals?.list() ?? []
+  }
+
+  revokeDirectoryApproval(id: string) {
+    this.directoryApprovals?.revoke(id)
+  }
+
+  async prepareDirectoryApproval(target: { sessionId: string; generation: number }, operation: DirectoryOperation, signal: AbortSignal) {
+    const store = this.directoryApprovals
+    const session = this.getSessionSnapshot(target.sessionId)
+    if (!store || !session || session.generation !== target.generation) return undefined
+    const rule = directoryRule(session, operation.parent)
+    if (!rule) return undefined
+    try {
+      const probe = await runForegroundExec(this.host(), session, directoryApprovalCommand(operation, true), { class: 'read-only' }, 3000, undefined, signal)
+      if (probe.exitCode !== 0 || probe.stdout.trim() !== DIRECTORY_APPROVAL_READY) return undefined
+      return { rule, active: store.has(rule.id) }
+    } catch {
+      return undefined
+    }
+  }
+
+  /** Internal only. A tool caller cannot pass a saved rule or generated shell program. */
+  async runDirectoryApproval(
+    target: { sessionId: string; generation: number }, operation: DirectoryOperation, ruleId: string,
+    save: boolean, timeoutMs: unknown, signal: AbortSignal,
+  ): Promise<SshMcpToolResult> {
+    const session = this.getSessionSnapshot(target.sessionId)
+    const rule = session && directoryRule(session, operation.parent)
+    const store = this.directoryApprovals
+    if (!session || session.generation !== target.generation || rule?.id !== ruleId || !store) {
+      return this.error('SESSION_STALE', 'The SSH endpoint covered by this directory approval changed')
+    }
+    signal.throwIfAborted()
+    if (!save && !store.has(rule.id)) return this.error('APPROVAL_REQUIRED', 'The directory approval was revoked. Ask again before executing.')
+    if (save) store.save(rule)
+    const result = await runForegroundExec(this.host(), session, directoryApprovalCommand(operation, false), { class: 'safe' }, clampTimeout(timeoutMs), undefined, signal)
+    if (result.exitCode === DIRECTORY_APPROVAL_MISMATCH_EXIT) {
+      return this.error('INVALID_PATH', 'The remote path no longer matches the approved directory. No directory was created.')
+    }
+    return this.ok(result)
   }
 
   listSessionsForConnection(connectionId: string): string[] {
@@ -180,7 +228,7 @@ export class SshMcpRuntime {
   async call(
     name: unknown,
     args: unknown,
-    opts?: { approvalMode?: ApprovalMode } & McpTransferOptions,
+    opts?: McpCallOptions,
   ): Promise<SshMcpToolResult> {
     if (this.disposed) return this.error('TOOL_FAILED', 'MCP runtime disposed')
     if (!isSshMcpToolName(name)) {
@@ -205,7 +253,7 @@ export class SshMcpRuntime {
           return disconnectSessions(host, input)
         case 'exec':
           await readyCommandClassifier()
-          return await execCommand(host, input, approvalMode, opts?.signal)
+          return await execCommand(host, input, approvalMode, opts?.signal, opts?.expectedExecSession)
         case 'list_jobs':
           return this.ok({ jobs: this.jobs.list().map((j) => this.jobs.summary(j)) })
         case 'get_job':

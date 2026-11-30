@@ -178,89 +178,81 @@ watch(
 
 <template>
   <div class="query-output">
-    <div
-      :id="panelIds.tablist"
-      class="output-tabs"
-      role="tablist"
-      aria-label="query output"
-      @keydown="onTablistKeydown"
-    >
-      <button
-        :id="panelIds.tabs.result"
-        type="button"
-        class="output-tab"
-        :class="{ active: activePanel === 'result' }"
-        role="tab"
-        :aria-selected="activePanel === 'result'"
-        :aria-controls="panelIds.panels.result"
-        :tabindex="activePanel === 'result' ? 0 : -1"
-        @click="setPanel('result')"
+    <div class="output-head">
+      <div
+        :id="panelIds.tablist"
+        class="output-tabs"
+        role="tablist"
+        :aria-label="t('database.query.outputPanels')"
+        @keydown="onTablistKeydown"
       >
-        {{ t('database.query.panelResult') }}
-        <span v-if="truncated && !isPlan" class="badge trunc">{{ t('database.query.truncatedBadge') }}</span>
-      </button>
-      <button
-        :id="panelIds.tabs.messages"
-        type="button"
-        class="output-tab"
-        :class="{ active: activePanel === 'messages' }"
-        role="tab"
-        :aria-selected="activePanel === 'messages'"
-        :aria-controls="panelIds.panels.messages"
-        :tabindex="activePanel === 'messages' ? 0 : -1"
-        @click="setPanel('messages')"
-      >
-        {{ t('database.query.panelMessages') }}
-        <span v-if="tab.error" class="badge err-dot" aria-hidden="true" />
-      </button>
-      <button
-        :id="panelIds.tabs.plan"
-        type="button"
-        class="output-tab"
-        :class="{ active: activePanel === 'plan' }"
-        role="tab"
-        :aria-selected="activePanel === 'plan'"
-        :aria-controls="panelIds.panels.plan"
-        :tabindex="activePanel === 'plan' ? 0 : -1"
-        @click="setPanel('plan')"
-      >
-        {{ t('database.query.panelPlan') }}
-        <span v-if="truncated && isPlan" class="badge trunc">{{ t('database.query.truncatedBadge') }}</span>
-      </button>
-      <button
-        :id="panelIds.tabs.history"
-        type="button"
-        class="output-tab"
-        :class="{ active: activePanel === 'history' }"
-        role="tab"
-        :aria-selected="activePanel === 'history'"
-        :aria-controls="panelIds.panels.history"
-        :tabindex="activePanel === 'history' ? 0 : -1"
-        @click="setPanel('history')"
-      >
-        {{ t('database.query.panelHistory') }}
-      </button>
-    </div>
-
-    <!-- Result panel -->
-    <div
-      v-show="activePanel === 'result'"
-      :id="panelIds.panels.result"
-      class="output-body"
-      role="tabpanel"
-      :aria-labelledby="panelIds.tabs.result"
-    >
-      <div v-if="showResultGrid" class="result-toolbar">
+        <button
+          :id="panelIds.tabs.result"
+          type="button"
+          class="output-tab"
+          :class="{ active: activePanel === 'result' }"
+          role="tab"
+          :aria-selected="activePanel === 'result'"
+          :aria-controls="panelIds.panels.result"
+          :tabindex="activePanel === 'result' ? 0 : -1"
+          @click="setPanel('result')"
+        >
+          {{ t('database.query.panelResult') }}
+          <span v-if="truncated && !isPlan" class="badge trunc">{{ t('database.query.truncatedBadge') }}</span>
+        </button>
+        <button
+          :id="panelIds.tabs.messages"
+          type="button"
+          class="output-tab"
+          :class="{ active: activePanel === 'messages' }"
+          role="tab"
+          :aria-selected="activePanel === 'messages'"
+          :aria-controls="panelIds.panels.messages"
+          :tabindex="activePanel === 'messages' ? 0 : -1"
+          @click="setPanel('messages')"
+        >
+          {{ t('database.query.panelMessages') }}
+          <span v-if="tab.error" class="badge err-dot" aria-hidden="true" />
+        </button>
+        <button
+          :id="panelIds.tabs.plan"
+          type="button"
+          class="output-tab"
+          :class="{ active: activePanel === 'plan' }"
+          role="tab"
+          :aria-selected="activePanel === 'plan'"
+          :aria-controls="panelIds.panels.plan"
+          :tabindex="activePanel === 'plan' ? 0 : -1"
+          @click="setPanel('plan')"
+        >
+          {{ t('database.query.panelPlan') }}
+          <span v-if="truncated && isPlan" class="badge trunc">{{ t('database.query.truncatedBadge') }}</span>
+        </button>
+        <button
+          :id="panelIds.tabs.history"
+          type="button"
+          class="output-tab"
+          :class="{ active: activePanel === 'history' }"
+          role="tab"
+          :aria-selected="activePanel === 'history'"
+          :aria-controls="panelIds.panels.history"
+          :tabindex="activePanel === 'history' ? 0 : -1"
+          @click="setPanel('history')"
+        >
+          {{ t('database.query.panelHistory') }}
+        </button>
+      </div>
+      <div v-if="(activePanel === 'result' && showResultGrid) || (activePanel === 'plan' && showPlanGrid)" class="result-toolbar">
         <span role="status">
-          <span v-if="previousOutput" class="badge trunc inline">{{ t('database.query.previousResult') }}</span>
+          <span v-if="previousOutput" class="badge trunc inline">{{ t(activePanel === 'plan' ? 'database.query.previousPlan' : 'database.query.previousResult') }}</span>
           {{ displayedRowCount }}
-          <template v-if="tab.result!.rows.length && tab.filter.trim()">
+          <template v-if="activePanel === 'result' && tab.result!.rows.length && tab.filter.trim()">
             · {{ t('database.query.filteredRows', { rows: queryDisplayRows.length }) }}
           </template>
           · {{ tab.result!.durationMs }}ms
         </span>
         <div class="result-actions">
-          <div v-if="tab.result!.rows.length" class="grid-filter-field">
+          <div v-if="activePanel === 'result' && tab.result!.rows.length" class="grid-filter-field">
             <input
               v-model="tab.filter"
               class="ui-input ui-input-sm grid-filter-input"
@@ -286,6 +278,16 @@ watch(
           <ToolbarDropdown :label="t('database.query.exportResults')" :items="exportItems" icon-only trigger-icon="download" show-chevron teleport align="right" @select="exportResult" />
         </div>
       </div>
+    </div>
+
+    <!-- Result panel -->
+    <div
+      v-show="activePanel === 'result'"
+      :id="panelIds.panels.result"
+      class="output-body"
+      role="tabpanel"
+      :aria-labelledby="panelIds.tabs.result"
+    >
       <DbResultGrid
         v-if="showResultGrid"
         :columns="tab.result!.columns"
@@ -396,19 +398,6 @@ watch(
       role="tabpanel"
       :aria-labelledby="panelIds.tabs.plan"
     >
-      <div v-if="showPlanGrid" class="result-toolbar">
-        <span class="plan-label">{{ t('database.query.planLabel') }}</span>
-        <span>
-          <span v-if="previousOutput" class="badge trunc inline">{{ t('database.query.previousPlan') }}</span>
-          {{ displayedRowCount }} · {{ tab.result!.durationMs }}ms
-        </span>
-        <div class="result-actions">
-          <button type="button" class="ui-icon-btn ui-icon-btn-ghost ui-icon-btn-sm" :title="t('database.query.copyTitle')" :aria-label="t('database.query.copyTitle')" @click="emit('copyResult')">
-            <AppIcon name="copy" size="sm" />
-          </button>
-          <ToolbarDropdown :label="t('database.query.exportResults')" :items="exportItems" icon-only trigger-icon="download" show-chevron teleport align="right" @select="exportResult" />
-        </div>
-      </div>
       <DbResultGrid
         v-if="showPlanGrid"
         :columns="tab.result!.columns"
@@ -451,14 +440,23 @@ watch(
   background: var(--bg-primary);
 }
 
+.output-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  column-gap: 12px;
+  padding: 0 10px;
+  background: var(--bg-secondary);
+  border-bottom: 1px solid var(--border-color);
+  flex-shrink: 0;
+}
+
 .output-tabs {
   display: flex;
   align-items: center;
   gap: 2px;
-  padding: 0 8px;
-  background: var(--bg-secondary);
-  border-bottom: 1px solid var(--border-color);
-  flex-shrink: 0;
+  min-width: 0;
+  max-width: 100%;
   overflow-x: auto;
 }
 
@@ -467,13 +465,13 @@ watch(
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 32px;
+  height: 35px;
   padding: 0 12px;
   border: none;
   border-bottom: 2px solid transparent;
   background: transparent;
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: var(--font-ui);
   cursor: pointer;
   white-space: nowrap;
   flex-shrink: 0;
@@ -485,7 +483,7 @@ watch(
 
 .output-tab.active {
   color: var(--text-primary);
-  border-bottom-color: var(--text-primary);
+  border-bottom-color: var(--accent);
   font-weight: 600;
 }
 
@@ -525,16 +523,16 @@ watch(
 .result-toolbar {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
-  padding: 6px 10px;
-  border-bottom: 1px solid var(--border-color);
-  background: var(--bg-secondary);
-  font-size: 12px;
+  gap: 8px;
+  padding: 3px 0;
+  font-size: var(--font-ui-sm);
   color: var(--text-secondary);
-  flex-shrink: 0;
-  flex-wrap: nowrap;
+  margin-inline-start: auto;
   min-width: 0;
+}
+
+.result-toolbar > span {
+  font-variant-numeric: tabular-nums;
 }
 
 .result-actions {
@@ -562,7 +560,7 @@ watch(
 
 .grid-filter-field {
   position: relative;
-  width: 160px;
+  width: clamp(100px, 16cqw, 180px);
   min-width: 72px;
   flex: 1 1 72px;
 }
@@ -594,10 +592,6 @@ watch(
   }
 }
 
-.plan-label {
-  font-weight: 700;
-  color: var(--accent);
-}
 
 .dim,
 .grid-empty.dim {

@@ -9,7 +9,7 @@ import {
   DecryptionError,
   safeWebContentsSend,
 } from '../utils/validation'
-import type { KeyboardInteractiveRequest } from '../ssh/types'
+import type { KeyboardInteractiveRequest, SSHCallbacks } from '../ssh/types'
 import type { SessionLogManager } from '../ssh/sessionLog'
 import { KnownHostsStore } from '../ssh/trust/knownHosts'
 import { SSHManager } from '../ssh/manager'
@@ -426,7 +426,12 @@ export function registerSshConnectHandlers(
     )
   })
 
-  async function connectSaved(sender: WebContents, connectionId: string, purpose?: 'ai'): Promise<string> {
+  async function connectSaved(
+    sender: WebContents,
+    connectionId: string,
+    purpose?: 'ai',
+    reuseWorkspaceConnection = false,
+  ): Promise<string> {
     if (!isValidUUID(connectionId)) {
       throw new Error('Invalid connection id')
     }
@@ -452,10 +457,9 @@ export function registerSshConnectHandlers(
         throw new Error(`Connection ${connectionId} not found`)
       }
 
-      // Always open a fresh SSH session. Renderer serializes multi-tab reconnects;
-      // sharing one in-flight promise would hand the same sessionId to two tabs.
-      const sessionId = await sshManager.connect(purpose === 'ai' ? { ...connection, x11Mode: 'off', x11Forwarding: false } : connection, {
+      const callbacks: SSHCallbacks = {
         signal: attempt.signal,
+        ...(purpose === 'ai' && { transportOnly: true }),
         onProgress: attempt.onProgress,
         onData: (sid, data) => {
           if (purpose !== 'ai') emitSshData(sid, data)
@@ -466,6 +470,10 @@ export function registerSshConnectHandlers(
         onNotice: queueStartupNotice,
         onClose: (sid) => {
           workspace.closed(sid)
+          const timer = latencyTimers.get(sid)
+          if (timer) clearInterval(timer)
+          latencyTimers.delete(sid)
+          startupNotices.delete(sid)
           clearSessionOwner(sid)
           sessionLog?.endSession(sid)
           broadcast(`ssh:closed:${sid}`)
@@ -474,7 +482,14 @@ export function registerSshConnectHandlers(
           broadcast(`ssh:error:${sid}`, err)
         },
         onKeyboardInteractive: createKeyboardHandler(sender, connectionId, attempt.signal, connection.name),
-      })
+      }
+      const transportId = reuseWorkspaceConnection && !sshManager.getPendingHostKey(connectionId)
+        ? workspace.sessionFor(sender.id, connectionId)
+        : undefined
+      const sharedTerminalId = transportId
+        ? await sshManager.openWorkspaceTerminal(transportId, connection, callbacks)
+        : undefined
+      const sessionId = sharedTerminalId ?? await sshManager.connect(connection, callbacks)
       if (attempt.signal.aborted) { sshManager.disconnect(sessionId); throw new Error(SSH_CONNECTION_CANCELLED) }
       setSessionOwner(sessionId, sender.id)
       onConnected?.(connectionId, sessionId)
@@ -486,7 +501,8 @@ export function registerSshConnectHandlers(
     }
   }
 
-  ipcMain.handle('ssh:connect', (event, connectionId: string) => connectSaved(event.sender, connectionId))
+  ipcMain.handle('ssh:connect', (event, connectionId: string, reuseWorkspaceConnection?: boolean) =>
+    connectSaved(event.sender, connectionId, undefined, reuseWorkspaceConnection === true))
 
   ipcMain.handle('ai:openWorkspaceConnection', (event, connectionId: string) => {
     if (!isValidUUID(connectionId)) throw new Error('Invalid connection id')

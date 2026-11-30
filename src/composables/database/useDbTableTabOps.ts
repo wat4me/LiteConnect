@@ -1,8 +1,10 @@
 import type { Ref } from 'vue'
 import { ElMessage } from 'element-plus/es/components/message/index'
 import type { DbSessionInfo } from '../../env.d'
-import type { WsTab } from '@/domain/database/types'
+import type { DbBrowseOptions } from '@shared/types/database'
+import type { DataTab, DbTableCriteria, WsTab } from '@/domain/database/types'
 import { getCachedDbSettings } from '@/composables/database/useDbSettings'
+import { appConfirm } from '@/composables/app/useAppDialog'
 import { t } from '../../i18n'
 import { parseDbError } from '@/utils/database/dbErrorUi'
 import {
@@ -19,7 +21,6 @@ export type DbTableTabOpsDeps = {
   activeTabId: Ref<string | null>
   activeTab: Ref<WsTab | null>
   liveSessions: Ref<Record<string, DbSessionInfo>>
-  selectedTableKey: Ref<string>
   getLiveSession: (connectionId: string | null | undefined) => DbSessionInfo | null
   focusConnection: (connectionId: string) => void
   newTabId: () => string
@@ -35,6 +36,8 @@ export type DbTableTabOpsDeps = {
 }
 
 export function useDbTableTabOps(deps: DbTableTabOpsDeps) {
+  let exportInFlight = false
+  const pendingViewChanges = new Set<string>()
   function findTableTab(connectionId: string, database: string, table: string) {
     return deps.tabs.value.find(
       (t): t is Extract<WsTab, { kind: 'data' }> =>
@@ -83,7 +86,6 @@ export function useDbTableTabOps(deps: DbTableTabOpsDeps) {
   function openDataTab(connectionId: string, database: string, table: string) {
     if (!deps.liveSessions.value[connectionId]) return
     deps.focusConnection(connectionId)
-    deps.selectedTableKey.value = `${connectionId}.${database}.${table}`
     const existing = findTableTab(connectionId, database, table)
     if (existing) {
       existing.panel = 'data'
@@ -126,7 +128,6 @@ export function useDbTableTabOps(deps: DbTableTabOpsDeps) {
   function openStructureTab(connectionId: string, database: string, table: string) {
     if (!deps.liveSessions.value[connectionId]) return
     deps.focusConnection(connectionId)
-    deps.selectedTableKey.value = `${connectionId}.${database}.${table}`
     let tab = findTableTab(connectionId, database, table)
     if (!tab) {
       const id = createTableTab(connectionId, database, table)
@@ -158,8 +159,7 @@ export function useDbTableTabOps(deps: DbTableTabOpsDeps) {
     const sessionId = live.sessionId
     const page = tab.page
     const pageSize = tab.pageSize
-    const whereFilter = tab.whereFilter.trim()
-    const sort = tab.sort ? { ...tab.sort } : null
+    const options = browseOptions(tab)
     tab.loading = true
     tab.error = ''
     tab.editCell = null
@@ -167,25 +167,13 @@ export function useDbTableTabOps(deps: DbTableTabOpsDeps) {
     tab.selected = []
     tab.inserting = null
     try {
-      const browseOpts: {
-        orderBy?: string
-        orderDir?: 'asc' | 'desc'
-        where?: string
-      } = {}
-      if (sort) {
-        browseOpts.orderBy = sort.col
-        browseOpts.orderDir = sort.dir
-      }
-      if (whereFilter) {
-        browseOpts.where = whereFilter
-      }
       const result = await window.LiteConnect.dbBrowseTable(
         sessionId,
         tab.database,
         tab.table,
         page,
         pageSize,
-        Object.keys(browseOpts).length ? browseOpts : undefined,
+        options,
       )
       if (!isLiveRequest(deps.dataLoadGen, tabId, gen)) return
       // Tab may have been closed or connection dropped
@@ -245,12 +233,58 @@ export function useDbTableTabOps(deps: DbTableTabOpsDeps) {
     }
   }
 
-  function applyWhereFilter(where: string) {
+  function browseOptions(tab: DataTab): DbBrowseOptions | undefined {
+    const options: DbBrowseOptions = {}
+    if (tab.sort) {
+      options.orderBy = tab.sort.col
+      options.orderDir = tab.sort.dir
+    }
+    if (tab.whereFilter.trim()) options.where = tab.whereFilter.trim()
+    // IPC requires plain data. The applied filters belong to reactive tab state.
+    if (tab.columnFilters?.length) options.filters = tab.columnFilters.map((filter) => ({ ...filter }))
+    return Object.keys(options).length ? options : undefined
+  }
+
+  async function changeDataView(tab: DataTab, change?: () => void) {
+    if (tab.loading || tab.saving || pendingViewChanges.has(tab.id)) return
+    const sessionId = deps.getLiveSession(tab.connectionId)?.sessionId
+    if (!sessionId) return
+    if (tab.editCell || tab.inserting || Object.keys(tab.dirty).length) {
+      pendingViewChanges.add(tab.id)
+      try {
+        await appConfirm({
+          title: t('database.data.closeDirtyTitle'),
+          message: t('database.data.reloadDirtyMessage', { table: tab.table }),
+          confirmText: t('database.data.reloadDirtyConfirm'),
+          tone: 'warning',
+          danger: true,
+        })
+      } catch {
+        return
+      } finally {
+        pendingViewChanges.delete(tab.id)
+      }
+      if (deps.activeTab.value?.id !== tab.id || tab.loading || tab.saving
+        || deps.getLiveSession(tab.connectionId)?.sessionId !== sessionId) return
+    }
+    change?.()
+    await loadDataPage(tab.id)
+  }
+
+  function refreshDataPage() {
     const tab = deps.activeTab.value
     if (!tab || tab.kind !== 'data') return
-    tab.whereFilter = where
-    tab.page = 1
-    void loadDataPage(tab.id)
+    return changeDataView(tab)
+  }
+
+  function applyTableCriteria(criteria: DbTableCriteria) {
+    const tab = deps.activeTab.value
+    if (!tab || tab.kind !== 'data') return
+    return changeDataView(tab, () => {
+      tab.whereFilter = criteria.where.trim()
+      tab.columnFilters = criteria.filters.map((filter) => ({ ...filter }))
+      tab.page = 1
+    })
   }
 
   async function exportTableAllCsv() {
@@ -259,18 +293,25 @@ export function useDbTableTabOps(deps: DbTableTabOpsDeps) {
       ElMessage.warning(t('database.msg.exportAllOnData'))
       return
     }
-    const live = deps.getLiveSession(tab.connectionId)
-    if (!live) return
-    const browseOpts: {
-      orderBy?: string
-      orderDir?: 'asc' | 'desc'
-      where?: string
-    } = {}
-    if (tab.sort) {
-      browseOpts.orderBy = tab.sort.col
-      browseOpts.orderDir = tab.sort.dir
+    await exportTableCsv(tab.connectionId, tab.database, tab.table, browseOptions(tab))
+  }
+
+  async function exportTableCsv(
+    connectionId: string,
+    database: string,
+    table: string,
+    options?: DbBrowseOptions,
+  ) {
+    if (exportInFlight) {
+      ElMessage.info(t('database.msg.exportInProgress'))
+      return
     }
-    if (tab.whereFilter.trim()) browseOpts.where = tab.whereFilter.trim()
+    const live = deps.getLiveSession(connectionId)
+    if (!live) {
+      ElMessage.warning(t('database.msg.disconnected'))
+      return
+    }
+    exportInFlight = true
     const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')
     let unsub: (() => void) | null = null
     try {
@@ -285,14 +326,13 @@ export function useDbTableTabOps(deps: DbTableTabOpsDeps) {
       })
       const result = await window.LiteConnect.dbExportTable({
         sessionId: live.sessionId,
-        database: tab.database,
-        table: tab.table,
+        database,
+        table,
         format: 'csv',
-        options: Object.keys(browseOpts).length ? browseOpts : undefined,
+        options: options && Object.keys(options).length ? options : undefined,
         maxRows: 1_000_000,
-        defaultFileName: `${tab.table}-all-${stamp}.csv`,
+        defaultFileName: `${table}-all-${stamp}.csv`,
       })
-      deps.exportProgress.value = null
       if (result.cancelled && !result.ok) {
         if (result.rowsWritten === 0 && !result.error) {
           // user cancelled save dialog
@@ -305,12 +345,17 @@ export function useDbTableTabOps(deps: DbTableTabOpsDeps) {
         ElMessage.error(result.error || t('database.msg.exportAllFailed'))
         return
       }
-      ElMessage.success(t('database.msg.exportedRows', { n: result.rowsWritten }))
+      if (result.truncated) {
+        ElMessage.warning(t('database.msg.exportedRowsTruncated', { n: result.rowsWritten }))
+      } else {
+        ElMessage.success(t('database.msg.exportedRows', { n: result.rowsWritten }))
+      }
     } catch (err: any) {
-      deps.exportProgress.value = null
       ElMessage.error(parseDbError(err).summary || t('database.msg.exportAllFailed'))
     } finally {
       unsub?.()
+      deps.exportProgress.value = null
+      exportInFlight = false
     }
   }
 
@@ -325,15 +370,12 @@ export function useDbTableTabOps(deps: DbTableTabOpsDeps) {
   function toggleDataSort(col: string) {
     const tab = deps.activeTab.value
     if (!tab || tab.kind !== 'data') return
-    if (!tab.sort || tab.sort.col !== col) {
-      tab.sort = { col, dir: 'asc' }
-    } else if (tab.sort.dir === 'asc') {
-      tab.sort = { col, dir: 'desc' }
-    } else {
-      tab.sort = null
-    }
-    tab.page = 1
-    void loadDataPage(tab.id)
+    return changeDataView(tab, () => {
+      if (!tab.sort || tab.sort.col !== col) tab.sort = { col, dir: 'asc' }
+      else if (tab.sort.dir === 'asc') tab.sort = { col, dir: 'desc' }
+      else tab.sort = null
+      tab.page = 1
+    })
   }
 
   function changeDataPage(delta: number) {
@@ -351,14 +393,10 @@ export function useDbTableTabOps(deps: DbTableTabOpsDeps) {
       ) {
         return
       }
-      tab.page = tab.page + 1
-      void loadDataPage(tab.id)
-      return
     }
-    const next = Math.max(1, tab.page + delta)
+    const next = Math.max(1, tab.page + (delta > 0 ? 1 : delta))
     if (next === tab.page) return
-    tab.page = next
-    void loadDataPage(tab.id)
+    return changeDataView(tab, () => { tab.page = next })
   }
 
   function jumpDataPage(raw: string | number) {
@@ -373,8 +411,7 @@ export function useDbTableTabOps(deps: DbTableTabOpsDeps) {
     })
     const n = Math.min(maxPage, Math.max(1, Math.floor(Number(raw)) || 1))
     if (n === tab.page) return
-    tab.page = n
-    void loadDataPage(tab.id)
+    return changeDataView(tab, () => { tab.page = n })
   }
 
   function changeDataPageSize(size: number) {
@@ -382,9 +419,10 @@ export function useDbTableTabOps(deps: DbTableTabOpsDeps) {
     if (!tab || tab.kind !== 'data') return
     const next = Math.min(500, Math.max(10, Math.floor(size) || 100))
     if (next === tab.pageSize) return
-    tab.pageSize = next
-    tab.page = 1
-    void loadDataPage(tab.id)
+    return changeDataView(tab, () => {
+      tab.pageSize = next
+      tab.page = 1
+    })
   }
 
   return {
@@ -394,8 +432,10 @@ export function useDbTableTabOps(deps: DbTableTabOpsDeps) {
     loadDataPage,
     loadDataMeta,
     loadStructure,
-    applyWhereFilter,
+    applyTableCriteria,
+    refreshDataPage,
     exportTableAllCsv,
+    exportTableCsv,
     cancelTableExport,
     toggleDataSort,
     changeDataPage,

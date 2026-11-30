@@ -6,6 +6,8 @@ import type { SessionSnapshot } from '../ssh/types'
 import type { SessionExecResult } from '../ssh/sessionExec'
 import { tmpdir } from 'os'
 import { join } from 'path'
+import type { DirectoryApprovalRule, DirectoryApprovalStore } from '../../shared/mcp/directoryApprovals'
+import { DIRECTORY_APPROVAL_MISMATCH_EXIT, DIRECTORY_APPROVAL_READY } from './directoryApprovals'
 
 const SESSION_ID = '550e8400-e29b-41d4-a716-446655440000'
 const CONNECTION_ID = '660e8400-e29b-41d4-a716-446655440000'
@@ -90,7 +92,7 @@ function fakeSsh(over: Partial<SshMcpSessionPort> = {}): SshMcpSessionPort {
   }
 }
 
-function makeRuntime(over: Partial<SshMcpSessionPort> = {}, extras?: { approvalMode?: 'auto' | 'ask-destructive' | 'deny-destructive'; requestApproval?: (req: any) => Promise<boolean>; getDownloadSettings?: () => import('./ports').McpDownloadSettings }) {
+function makeRuntime(over: Partial<SshMcpSessionPort> = {}, extras?: { approvalMode?: 'auto' | 'ask-destructive' | 'deny-destructive'; requestApproval?: (req: any) => Promise<boolean>; getDownloadSettings?: () => import('./ports').McpDownloadSettings; directoryApprovals?: DirectoryApprovalStore }) {
   const ssh = fakeSsh(over)
   const listed = [
     {
@@ -126,12 +128,70 @@ function makeRuntime(over: Partial<SshMcpSessionPort> = {}, extras?: { approvalM
     approvalMode: extras?.approvalMode,
     requestApproval: extras?.requestApproval,
     getDownloadSettings: extras?.getDownloadSettings,
+    directoryApprovals: extras?.directoryApprovals,
   })
   runtimes.push(runtime)
   return { runtime, ssh }
 }
 
 describe('SshMcpRuntime', () => {
+  it('saves a reviewed mkdir scope and reuses it only on the verified host and parent until revoked', async () => {
+    const rules = new Map<string, DirectoryApprovalRule>()
+    const directoryApprovals = {
+      list: () => [...rules.values()], has: (id: string) => rules.has(id),
+      save: (rule: DirectoryApprovalRule) => { rules.set(rule.id, rule) }, revoke: (id: string) => { rules.delete(id) },
+    }
+    const endpoint = { host: 'reports.example.test', port: 22, username: 'ops', fingerprint: 'SHA256:verified' }
+    let session = snapshot({ verifiedEndpoint: endpoint })
+    let remotePathChanged = false
+    const beginSessionExec = vi.fn(async (_id: string, command: string) => {
+      const probe = command.includes(DIRECTORY_APPROVAL_READY)
+      return { cancel: () => {}, promise: Promise.resolve({
+        stdout: probe && !remotePathChanged ? DIRECTORY_APPROVAL_READY : '', stderr: '',
+        exitCode: remotePathChanged ? DIRECTORY_APPROVAL_MISMATCH_EXIT : 0, truncated: false,
+      }) }
+    })
+    const { runtime } = makeRuntime({
+      getSessionSnapshot: () => session, getSessionGeneration: () => session.generation, beginSessionExec,
+    }, { directoryApprovals })
+    const signal = new AbortController().signal
+    const first = { parent: '/srv/reports', child: '2026-11', checks: [] }
+    const second = { ...first, child: '2026-12' }
+    const prepare = (operation = second) => runtime.prepareDirectoryApproval(session, operation, signal)
+    const original = (await prepare(first))!
+    expect(original.active).toBe(false)
+    expect(original.rule).toMatchObject({ host: endpoint.host, port: endpoint.port, username: endpoint.username, parent: first.parent })
+    expect(original.rule).not.toHaveProperty('fingerprint')
+    expect((await runtime.runDirectoryApproval(session, first, original.rule.id, true, undefined, signal)).isError).toBe(false)
+    expect(runtime.listDirectoryApprovals()).toHaveLength(1)
+    expect(beginSessionExec.mock.calls[1][1]).toContain('command -p mkdir')
+    session = { ...session, generation: 2 }
+    expect(await prepare()).toMatchObject({ active: true, rule: { id: original.rule.id } })
+    expect((await runtime.runDirectoryApproval(session, second, original.rule.id, false, undefined, signal)).isError).toBe(false)
+    expect((await prepare({ ...second, parent: '/srv/other' }))?.active).toBe(false)
+    session = { ...session, verifiedEndpoint: { ...endpoint, fingerprint: 'SHA256:replacement' } }
+    expect((await prepare())?.active).toBe(false)
+    session = { ...session, verifiedEndpoint: endpoint }
+    remotePathChanged = true
+    expect(await prepare()).toBeUndefined()
+    remotePathChanged = false
+    runtime.revokeDirectoryApproval(runtime.listDirectoryApprovals()[0].id)
+    expect(runtime.listDirectoryApprovals()).toEqual([])
+    expect((await prepare())?.active).toBe(false)
+    const revoked = await runtime.runDirectoryApproval(session, second, original.rule.id, false, undefined, signal)
+    expect(revoked.structuredContent).toMatchObject({ code: 'APPROVAL_REQUIRED' })
+    expect(beginSessionExec.mock.calls.filter(([, command]) => !command.includes(DIRECTORY_APPROVAL_READY))).toHaveLength(2)
+  })
+
+  it('rejects a remembered approval after the target SSH session generation changes', async () => {
+    const { runtime, ssh } = makeRuntime({ getSessionSnapshot: () => snapshot({ generation: 2 }), getSessionGeneration: () => 2 })
+    const result = await runtime.call('exec', { sessionId: SESSION_ID, command: 'mkdir -p /tmp/demo' }, {
+      approvalMode: 'deny-destructive', expectedExecSession: { sessionId: SESSION_ID, generation: 1 },
+    })
+    expect(result.structuredContent).toMatchObject({ code: 'SESSION_STALE' })
+    expect(ssh.executeSessionExec).not.toHaveBeenCalled()
+  })
+
   it('exposes current local download settings separately from remote sessions', () => {
     let directory = join(tmpdir(), 'downloads-one')
     const { runtime } = makeRuntime({}, { getDownloadSettings: () => ({ directory, conflict: 'rename' }) })

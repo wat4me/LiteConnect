@@ -1,6 +1,7 @@
-import type { AiToolPermissionMode, AiToolRisk, AiToolRunStatus } from '../aiToolPolicy'
+import type { AiApprovalRemember, AiToolPermissionMode, AiToolRisk, AiToolRunStatus } from '../aiToolPolicy'
+import type { DirectoryApprovalScope } from '../mcp/directoryApprovals'
 
-export type { AiToolPermissionMode, AiToolRisk, AiToolRunStatus }
+export type { AiApprovalRemember, AiToolPermissionMode, AiToolRisk, AiToolRunStatus }
 
 export interface AiModel {
   /** Requested output cap; also reserved when budgeting this model's context. */
@@ -22,7 +23,14 @@ export interface AiDiscoveredModel {
   contextWindowTokens?: number
 }
 
-export type AiProviderProtocol = 'openai' | 'anthropic'
+export type AiOpenAiProtocol = 'openai' | 'openai-responses'
+export type AiProviderProtocol = AiOpenAiProtocol | 'anthropic'
+
+/** Opaque Responses reasoning, replayed only to the originating connection and model. */
+export type AiResponsesReasoning = {
+  scope: string
+  items: Array<{ type: 'reasoning'; id: string; summary: Array<{ type: 'summary_text'; text: string }>; encrypted_content: string }>
+}
 
 /** Original Claude content blocks, including opaque thinking signatures. */
 export type AiAnthropicContentBlock =
@@ -90,6 +98,7 @@ export interface AiFunctionToolCall {
  */
 export interface AiChatMessage {
   anthropicContent?: AiAnthropicContentBlock[]
+  responsesReasoning?: AiResponsesReasoning
   role: 'user' | 'assistant' | 'system' | 'tool'
   content: string
   images?: AiImageAttachment[]
@@ -132,6 +141,8 @@ export interface AiToolRun {
   diffSummary?: string
   /** Unified diff shown on the approval card when the call rewrites a file. */
   diffPreview?: string
+  canRememberApproval?: boolean
+  directoryApproval?: DirectoryApprovalScope
 }
 
 export interface AiChatFailure {
@@ -248,6 +259,7 @@ export interface AiConversationContextFile {
 }
 
 export interface AiConversationThread {
+  openAiProtocol?: AiOpenAiProtocol
   /** Optional capabilities loaded for this conversation, independent of its summary. */
   toolGroups?: import('../aiToolCatalog').AiToolGroup[]
   /** Lifetime successful summary count, retained even if a checkpoint is invalidated. */
@@ -257,6 +269,7 @@ export interface AiConversationThread {
   title: string
   customTitle?: string
   pinned?: boolean
+  archived?: boolean
   createdAt: number
   updatedAt: number
   messages: AiHistoryRecord[]
@@ -273,11 +286,18 @@ export interface AiSessionStore {
   defaultContextFiles: AiConversationContextFile[]
 }
 
+export interface AiConversationMetadataPatch {
+  customTitle?: string | null
+  pinned?: boolean
+  openAiProtocol?: AiOpenAiProtocol | null
+}
+
 export interface AiThreadSummary {
   id: string
   title: string
   customTitle?: string
   pinned?: boolean
+  archived?: boolean
   createdAt: number
   updatedAt: number
   messageCount: number
@@ -300,6 +320,8 @@ export interface AiSaveConversationPayload {
   compactionCount?: number
   /** Reference files for the draft when another window already pruned it. */
   contextFiles?: AiConversationContextFile[]
+  /** Restore the API override only when recreating a pruned draft. */
+  draftOpenAiProtocol?: AiOpenAiProtocol
   /** Activate this conversation after saving; the result then carries its thread. */
   selectThreadId?: string
 }
@@ -308,6 +330,12 @@ export interface AiSaveConversationResult extends AiConversationSummary {
   /** The selected conversation with image data; absent when it no longer exists. */
   thread?: AiConversationThread
 }
+
+export type AiConversationHistoryAction = 'archive' | 'restore' | 'delete'
+export type AiConversationHistoryTarget =
+  | { sessionId: string }
+  | { connectionId: string }
+  | { workspaceId: string }
 
 export interface AiContextPressure {
   usedTokens: number
@@ -353,6 +381,8 @@ export type AiChatStreamPayload =
         diffSummary?: string
         /** Unified diff for file rewrites, so approval is not blind. */
         diffPreview?: string
+        canRememberApproval?: boolean
+        directoryApproval?: DirectoryApprovalScope
       }
     }
   | { type: 'done' }

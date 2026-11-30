@@ -136,6 +136,7 @@ export function plainApiMessages(messages: AiChatMessage[] | undefined): AiChatM
       return { role: m.role, content: String(m.content ?? ''), ...(m.images?.length ? { images: JSON.parse(JSON.stringify(m.images)) } : {}) }
     }
     const row: AiChatMessage = { role: 'assistant', content: String(m.content ?? '') }
+    if (m.responsesReasoning) row.responsesReasoning = cloneForIpc(m.responsesReasoning)
     if (m.anthropicContent?.length) row.anthropicContent = JSON.parse(JSON.stringify(m.anthropicContent))
     if (m.reasoningContent) row.reasoningContent = String(m.reasoningContent)
     if (m.toolCalls?.length) {

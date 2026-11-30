@@ -1,45 +1,73 @@
-import { ref } from 'vue'
+import { nextTick, ref } from 'vue'
 import { ElMessage } from 'element-plus/es/components/message/index'
 import type { DbConnection, DbTableInfo } from '../../env.d'
-import type { NavMenu } from '@/domain/database/types'
+import type { DbDropStatus, DbNavAction, NavMenu } from '@/domain/database/types'
 import type { SqlDialect } from '@/utils/database/dbSql'
+import { quoteIdent } from '@/utils/database/dbSql'
+import { parseDbError } from '@/utils/database/dbErrorUi'
+import { appPrompt } from '@/composables/app/useAppDialog'
+import { isProtectedDropTarget, tableDropTarget } from '@shared/dbDropTarget'
+import type { DbDropTarget, DbSessionInfo } from '@shared/types/database'
 import { t } from '../../i18n'
 import {
   countSql,
+  createTableTemplateSql,
   describeTableSql,
   qualifiedTableSql,
-  tableRefSql,
+  selectStarSql,
 } from './dbEngine'
 
 export type DbNavMenuDeps = {
   connect: (conn: DbConnection) => Promise<void>
   disconnectConnection: (connectionId?: string) => Promise<void>
   openEdit: (conn: DbConnection) => void | Promise<void>
+  openDuplicate: (conn: DbConnection) => void
   removeConnection: (conn: DbConnection) => void | Promise<void>
-  isConnActive: (id: string) => boolean
   focusConnection: (connectionId: string) => void
   refreshDatabases: (connectionId?: string) => Promise<void>
   expandDatabase: (connectionId: string, db: string, forceOpen?: boolean) => Promise<void>
   openQueryTab: (presetSql?: string, database?: string, connectionId?: string) => void | Promise<void>
   openDataTab: (connectionId: string, database: string, table: string) => void
   openStructureTab: (connectionId: string, database: string, table: string) => void
+  exportTableCsv: (connectionId: string, database: string, table: string) => Promise<void>
+  importSqlScript: (target: { connectionId: string; database: string }) => Promise<void>
   dialectOf: (connectionId: string | null | undefined) => SqlDialect
-  getLiveSession: (connectionId: string | null | undefined) => { sessionId: string; engine: import('../../env.d').DbEngine } | null
+  getLiveSession: (connectionId: string | null | undefined) => DbSessionInfo | null
   getConnectionName: (connectionId: string) => string
+  getSavedDefaultDatabase: (live: DbSessionInfo) => string | undefined
+  canDrop: (connectionId: string, database: string, table?: string) => boolean
+  onDrop: (live: DbSessionInfo, target: DbDropTarget, nextDatabase: string | null, table?: string) => Promise<void>
 }
 
 export function useDbNavMenu(deps: DbNavMenuDeps) {
   const navMenu = ref<NavMenu | null>(null)
   const createDbTarget = ref<{ connectionId: string; connectionName: string; engine: import('../../env.d').DbEngine } | null>(null)
   const createDbCreating = ref(false)
+  const dropPending = ref(false)
+  const dropStatus = ref<DbDropStatus | null>(null)
 
-  function closeContextMenu() {
+  let menuTrigger: HTMLElement | null = null
+
+  function closeContextMenu(restoreFocus = false) {
+    const trigger = menuTrigger
     navMenu.value = null
+    menuTrigger = null
+    if (restoreFocus && trigger) {
+      void nextTick(() => {
+        if (!navMenu.value && trigger.isConnected) trigger.focus()
+      })
+    }
   }
 
-  function placeMenu(clientX: number, clientY: number) {
-    // Provisional only — DbNavContextMenu remeasures real size after mount
-    return { x: clientX, y: clientY }
+  function menuPosition(e: MouseEvent) {
+    e.preventDefault()
+    e.stopPropagation()
+    menuTrigger = e.target instanceof Element ? e.target.closest('button') : null
+    if (!e.clientX && !e.clientY && menuTrigger) {
+      const rect = menuTrigger.getBoundingClientRect()
+      return { x: rect.left, y: rect.bottom }
+    }
+    return { x: e.clientX, y: e.clientY }
   }
 
   async function copyText(text: string, okMsg = t('database.msg.copied')) {
@@ -52,17 +80,11 @@ export function useDbNavMenu(deps: DbNavMenuDeps) {
   }
 
   function onConnContext(e: MouseEvent, conn: DbConnection) {
-    e.preventDefault()
-    e.stopPropagation()
-    const { x, y } = placeMenu(e.clientX, e.clientY)
-    navMenu.value = { kind: 'conn', x, y, conn }
+    navMenu.value = { kind: 'conn', ...menuPosition(e), conn }
   }
 
   function onDbContext(e: MouseEvent, connectionId: string, database: string) {
-    e.preventDefault()
-    e.stopPropagation()
-    const { x, y } = placeMenu(e.clientX, e.clientY)
-    navMenu.value = { kind: 'db', x, y, connectionId, database }
+    navMenu.value = { kind: 'db', ...menuPosition(e), connectionId, database }
   }
 
   function onTableContext(
@@ -71,53 +93,13 @@ export function useDbNavMenu(deps: DbNavMenuDeps) {
     database: string,
     table: DbTableInfo,
   ) {
-    e.preventDefault()
-    e.stopPropagation()
-    const { x, y } = placeMenu(e.clientX, e.clientY)
-    navMenu.value = { kind: 'table', x, y, connectionId, database, table }
+    navMenu.value = { kind: 'table', ...menuPosition(e), connectionId, database, table }
   }
 
-  async function menuConnConnect() {
-    const m = navMenu.value
-    if (!m || m.kind !== 'conn') return
-    navMenu.value = null
-    await deps.connect(m.conn)
-  }
-
-  async function menuConnDisconnect() {
-    const m = navMenu.value
-    if (!m || m.kind !== 'conn') return
-    const connId = m.conn.id
-    navMenu.value = null
-    await deps.disconnectConnection(connId)
-  }
-
-  async function menuConnRefresh() {
-    const m = navMenu.value
-    if (!m || m.kind !== 'conn') return
-    const conn = m.conn
-    navMenu.value = null
-    if (!deps.isConnActive(conn.id)) {
-      await deps.connect(conn)
-      return
-    }
-    deps.focusConnection(conn.id)
-    await deps.refreshDatabases(conn.id)
-    ElMessage.success(t('database.msg.refreshedDatabases'))
-  }
-
-  function menuConnCreateDatabase() {
-    const m = navMenu.value
-    if (!m || m.kind !== 'conn') return
-    const conn = m.conn
-    navMenu.value = null
-    if (!deps.isConnActive(conn.id)) {
-      ElMessage.warning(t('database.msg.connectFirst'))
-      return
-    }
+  function openCreateDatabase(conn: DbConnection) {
     const live = deps.getLiveSession(conn.id)
     if (!live) {
-      ElMessage.warning(t('database.msg.disconnected'))
+      ElMessage.warning(t('database.msg.connectFirst'))
       return
     }
     createDbTarget.value = {
@@ -164,152 +146,179 @@ export function useDbNavMenu(deps: DbNavMenuDeps) {
     createDbTarget.value = null
   }
 
-  function menuConnEdit() {
-    const m = navMenu.value
-    if (!m || m.kind !== 'conn') return
-    navMenu.value = null
-    void deps.openEdit(m.conn)
+  async function copyCreateTable(sessionId: string, database: string, table: string) {
+    try {
+      const ddl = (await window.LiteConnect.dbGetCreateTable(sessionId, database, table)).trim()
+      if (!ddl || ddl.startsWith('-- No columns found')) {
+        ElMessage.warning(t('database.menu.noCreateTableSql'))
+        return
+      }
+      await copyText(ddl, t('database.msg.copiedSql'))
+    } catch (error) {
+      ElMessage.error(parseDbError(error).summary || t('database.msg.readFailed'))
+    }
   }
 
-  function menuConnDelete() {
-    const m = navMenu.value
-    if (!m || m.kind !== 'conn') return
-    navMenu.value = null
-    void deps.removeConnection(m.conn)
+  async function dropObject(connectionId: string, target: DbDropTarget, displayTable?: string) {
+    if (dropPending.value) return
+    const live = deps.getLiveSession(connectionId)
+    if (!live) {
+      ElMessage.warning(t('database.msg.disconnected'))
+      return
+    }
+    if (isProtectedDropTarget(live.engine, target)) return
+    const canProceed = () => deps.canDrop(connectionId, target.database, displayTable)
+    if (!canProceed()) {
+      ElMessage.warning(t('database.drop.unsavedOrBusy'))
+      return
+    }
+    const name = target.kind === 'database' ? target.database : target.table
+    const object = target.kind === 'database'
+      ? quoteIdent(target.database, live.engine)
+      : [target.database, live.engine === 'postgres' ? target.schema : undefined, target.table]
+          .filter((part): part is string => part !== undefined)
+          .map((part) => quoteIdent(part, live.engine))
+          .join(' / ')
+    const operation = { kind: target.kind, connectionName: live.connectionName, object }
+    dropPending.value = true
+    try {
+      const clearsDefault = target.kind === 'database' && deps.getSavedDefaultDatabase(live) === target.database
+      const detail = t(target.kind === 'database' ? 'database.drop.databaseDetail' : 'database.drop.tableDetail', { name })
+      await appPrompt({
+        title: t(target.kind === 'database' ? 'database.drop.databaseTitle' : 'database.drop.tableTitle'),
+        message: t('database.drop.target', {
+          connection: live.connectionName,
+          address: `${live.username}@${live.host}:${live.port}`,
+          object,
+        }),
+        detail: clearsDefault ? detail + '\n' + t('database.drop.clearSavedDefault') : detail,
+        inputPlaceholder: name,
+        maxLength: null,
+        trimInput: false,
+        validate: (value) => value === name || t('database.drop.nameMismatch'),
+        danger: true,
+        tone: 'danger',
+        confirmText: t('common.delete'),
+      })
+      if (deps.getLiveSession(connectionId)?.sessionId !== live.sessionId) {
+        dropStatus.value = { ...operation, state: 'failed', detail: t('database.query.retryTargetChanged') }
+        return
+      }
+      if (!canProceed()) {
+        dropStatus.value = { ...operation, state: 'failed', detail: t('database.drop.unsavedOrBusy') }
+        return
+      }
+      dropStatus.value = { ...operation, state: 'running' }
+      const reply = await window.LiteConnect.dbDropObject(live.sessionId, target)
+      if (!reply.ok) {
+        dropStatus.value = { ...operation, state: 'failed', detail: reply.error.detail || reply.error.summary }
+        return
+      }
+      const { result } = reply
+      dropStatus.value = { ...operation, state: 'refreshing' }
+      const notices: string[] = []
+      if (result.savedDefaultUpdateFailed) notices.push(t('database.drop.savedDefaultUpdateFailed'))
+      try {
+        await deps.onDrop(live, target, result.database, displayTable)
+      } catch {
+        notices.push(t('database.drop.refreshFailed'))
+      }
+      dropStatus.value = { ...operation, state: 'completed', detail: notices.join('\n') || undefined }
+    } catch (error) {
+      if (error !== 'cancel') {
+        dropStatus.value = { ...operation, state: 'failed', detail: parseDbError(error).summary }
+      }
+    } finally {
+      dropPending.value = false
+    }
   }
 
-  function menuConnCopyHost() {
-    const m = navMenu.value
-    if (!m || m.kind !== 'conn') return
-    const c = m.conn
-    navMenu.value = null
-    void copyText(`${c.host}:${c.port}`, t('database.msg.copiedHost'))
+  function dismissDropStatus() {
+    if (dropStatus.value?.state === 'completed' || dropStatus.value?.state === 'failed') {
+      dropStatus.value = null
+    }
   }
 
-  function menuDbNewQuery() {
-    const m = navMenu.value
-    if (!m || m.kind !== 'db') return
-    const { connectionId, database } = m
-    navMenu.value = null
-    void deps.openQueryTab('', database, connectionId)
-  }
+  async function runMenuAction(action: DbNavAction) {
+    const menu = navMenu.value
+    if (!menu) return
+    closeContextMenu(action.startsWith('copy'))
 
-  async function menuDbRefresh() {
-    const m = navMenu.value
-    if (!m || m.kind !== 'db') return
-    const { connectionId, database } = m
-    navMenu.value = null
-    await deps.expandDatabase(connectionId, database, true)
-    ElMessage.success(t('database.msg.refreshedTables', { database }))
-  }
+    if (menu.kind === 'conn') {
+      const { conn } = menu
+      switch (action) {
+        case 'connect': return deps.connect(conn)
+        case 'disconnect': return deps.disconnectConnection(conn.id)
+        case 'editConnection': return deps.openEdit(conn)
+        case 'duplicateConnection': return deps.openDuplicate(conn)
+        case 'deleteConnection': return deps.removeConnection(conn)
+        case 'copyHost': return copyText(`${conn.host}:${conn.port}`, t('database.msg.copiedHost'))
+        case 'createDatabase': return openCreateDatabase(conn)
+        case 'newQuery': return deps.openQueryTab('', undefined, conn.id)
+        case 'refreshDatabases': {
+          if (!deps.getLiveSession(conn.id)) return
+          deps.focusConnection(conn.id)
+          await deps.refreshDatabases(conn.id)
+          ElMessage.success(t('database.msg.refreshedDatabases'))
+        }
+      }
+      return
+    }
 
-  function menuDbCopyName() {
-    const m = navMenu.value
-    if (!m || m.kind !== 'db') return
-    const db = m.database
-    navMenu.value = null
-    void copyText(db, t('database.msg.copiedDb'))
-  }
+    const { connectionId, database } = menu
+    const dialect = deps.dialectOf(connectionId)
+    if (menu.kind === 'db') {
+      switch (action) {
+        case 'newQuery': return deps.openQueryTab('', database, connectionId)
+        case 'createTableSql': return deps.openQueryTab(createTableTemplateSql(database, dialect), database, connectionId)
+        case 'runSqlFile': return deps.importSqlScript({ connectionId, database })
+        case 'copyDbName': return copyText(database, t('database.msg.copiedDb'))
+        case 'dropDatabase': return dropObject(connectionId, { kind: 'database', database })
+        case 'refreshTables': {
+          await deps.expandDatabase(connectionId, database, true)
+          ElMessage.success(t('database.msg.refreshedTables', { database }))
+        }
+      }
+      return
+    }
 
-  function menuTableViewData() {
-    const m = navMenu.value
-    if (!m || m.kind !== 'table') return
-    const { connectionId, database, table } = m
-    navMenu.value = null
-    deps.openDataTab(connectionId, database, table.name)
-  }
-
-  function menuTableStructure() {
-    const m = navMenu.value
-    if (!m || m.kind !== 'table') return
-    const { connectionId, database, table } = m
-    navMenu.value = null
-    deps.openStructureTab(connectionId, database, table.name)
-  }
-
-  function menuTableSelect() {
-    const m = navMenu.value
-    if (!m || m.kind !== 'table') return
-    const { connectionId, database, table } = m
-    navMenu.value = null
-    const d = deps.dialectOf(connectionId)
-    // Preserve prior behavior: FROM uses tableRefSql (not fully qualified for MySQL)
-    const from = tableRefSql(table.name, d)
-    void deps.openQueryTab(`SELECT *\nFROM ${from}\nLIMIT 100;\n`, database, connectionId)
-  }
-
-  function menuTableCount() {
-    const m = navMenu.value
-    if (!m || m.kind !== 'table') return
-    const { connectionId, database, table } = m
-    navMenu.value = null
-    const d = deps.dialectOf(connectionId)
-    void deps.openQueryTab(countSql(database, table.name, d), database, connectionId)
-  }
-
-  function menuTableDescribe() {
-    const m = navMenu.value
-    if (!m || m.kind !== 'table') return
-    const { connectionId, database, table } = m
-    navMenu.value = null
-    const d = deps.dialectOf(connectionId)
-    void deps.openQueryTab(describeTableSql(table.name, d), database, connectionId)
-  }
-
-  function menuTableCopyName() {
-    const m = navMenu.value
-    if (!m || m.kind !== 'table') return
-    const name = m.table.name
-    navMenu.value = null
-    void copyText(name, t('database.msg.copiedTable'))
-  }
-
-  function menuTableCopyQualified() {
-    const m = navMenu.value
-    if (!m || m.kind !== 'table') return
-    const q = `${m.database}.${m.table.name}`
-    navMenu.value = null
-    void copyText(q, t('database.msg.copiedQualified'))
-  }
-
-  function menuTableCopySelect() {
-    const m = navMenu.value
-    if (!m || m.kind !== 'table') return
-    const d = deps.dialectOf(m.connectionId)
-    const from = qualifiedTableSql(m.database, m.table.name, d)
-    const sql = `SELECT * FROM ${from} LIMIT 100;`
-    navMenu.value = null
-    void copyText(sql, t('database.msg.copiedSql'))
+    const { table } = menu
+    switch (action) {
+      case 'viewData': return deps.openDataTab(connectionId, database, table.name)
+      case 'viewStructure': return deps.openStructureTab(connectionId, database, table.name)
+      case 'exportCsv': return deps.exportTableCsv(connectionId, database, table.name)
+      case 'selectRows': return deps.openQueryTab(selectStarSql(database, table.name, dialect), database, connectionId)
+      case 'countRows': return deps.openQueryTab(countSql(database, table.name, dialect), database, connectionId)
+      case 'describeColumns': return deps.openQueryTab(describeTableSql(table.name, dialect, database), database, connectionId)
+      case 'copyTableName': return copyText(table.name, t('database.msg.copiedTable'))
+      case 'copyQualified': return copyText(qualifiedTableSql(database, table.name, dialect), t('database.msg.copiedQualified'))
+      case 'copySelect': return copyText(selectStarSql(database, table.name, dialect).trim(), t('database.msg.copiedSql'))
+      case 'dropTable': {
+        const target = tableDropTarget(dialect, database, table)
+        if (target) return dropObject(connectionId, target, table.name)
+        break
+      }
+      case 'copyCreateTable': {
+        const live = deps.getLiveSession(connectionId)
+        if (live && table.type === 'table') return copyCreateTable(live.sessionId, database, table.name)
+        if (!live) ElMessage.warning(t('database.msg.disconnected'))
+      }
+    }
   }
 
   return {
     navMenu,
     closeContextMenu,
-    placeMenu,
     onConnContext,
     onDbContext,
     onTableContext,
-    menuConnConnect,
-    menuConnDisconnect,
-    menuConnRefresh,
-    menuConnEdit,
-    menuConnDelete,
-    menuConnCopyHost,
-    menuConnCreateDatabase,
+    runMenuAction,
+    dropPending,
+    dropStatus,
+    dismissDropStatus,
     createDbTarget,
     createDbCreating,
     executeCreateDatabase,
     closeCreateDatabaseDialog,
-    menuDbNewQuery,
-    menuDbRefresh,
-    menuDbCopyName,
-    menuTableViewData,
-    menuTableStructure,
-    menuTableSelect,
-    menuTableCount,
-    menuTableDescribe,
-    menuTableCopyName,
-    menuTableCopyQualified,
-    menuTableCopySelect,
   }
 }

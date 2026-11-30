@@ -1,23 +1,12 @@
 import type { DbBrowseOptions, DbColumnFilter, DbFilterOp } from '../types'
+import { DB_COLUMN_FILTER_OPS, DB_MAX_COLUMN_FILTERS } from '../../../shared/dbBrowseFilters'
 import { assertIdent, quoteIdentMysql, quoteIdentOracle, quoteIdentPostgres } from '../common'
-
-const FILTER_OPS: readonly DbFilterOp[] = [
-  'eq',
-  'ne',
-  'like',
-  'gt',
-  'lt',
-  'gte',
-  'lte',
-  'is_null',
-  'is_not_null',
-]
 
 /** Max length for a custom WHERE predicate. */
 export const MAX_WHERE_EXPRESSION_LEN = 2000
 
 export function isFilterOp(value: unknown): value is DbFilterOp {
-  return typeof value === 'string' && (FILTER_OPS as readonly string[]).includes(value)
+  return typeof value === 'string' && (DB_COLUMN_FILTER_OPS as readonly string[]).includes(value)
 }
 
 /**
@@ -69,9 +58,9 @@ export function sanitizeBrowseOptions(options?: DbBrowseOptions): DbBrowseOption
           typeof f.value === 'string' ? f.value : f.value == null ? undefined : String(f.value)
         if (value != null && value.length > 2000) throw new Error('Filter value too long')
         if (value != null && value.includes('\0')) throw new Error('Invalid filter value')
-        return { column: f.column.trim(), op: f.op, value }
+        return { column: f.column, op: f.op, value }
       })
-      .slice(0, 32)
+      .slice(0, DB_MAX_COLUMN_FILTERS)
   }
   return out
 }

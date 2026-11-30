@@ -18,6 +18,10 @@ import type {
   DbTransactionState,
 } from './types'
 import { toIpcDbError } from './dbError'
+import { assertIdent, quoteIdentMysql, quoteIdentOracle, quoteIdentPostgres } from './common'
+import { isProtectedDropTarget } from '../../shared/dbDropTarget'
+import type { DbDropTarget } from '../../shared/types/database'
+import { t } from '../i18n'
 import type { DbExportStreamHandlers } from './driver'
 import { normalizeDbEngine } from './types'
 import type { CredentialStore } from '../store/credentialStore'
@@ -43,6 +47,7 @@ export class DatabaseManager {
   private readonly tunnels = new DbTunnelService()
   /** In-flight connect promises per connectionId (main-process dedupe) */
   private connectInflight = new Map<string, Promise<DbSessionInfo>>()
+  private dropInflight = new Set<string>()
   /** Sessions already notified as lost (dedupe remote close + error) */
   private sessionLostNotified = new Set<string>()
   /**
@@ -267,6 +272,43 @@ export class DatabaseManager {
     options?: { charset?: string; collate?: string; encoding?: string; template?: string },
   ): Promise<void> {
     return this.driverForSession(sessionId).createDatabase(sessionId, name, options)
+  }
+
+  async dropObject(sessionId: string, target: DbDropTarget): Promise<{ database: string | null }> {
+    const driver = this.driverForSession(sessionId)
+    const engine = driver.engine
+    assertIdent(target.database)
+    if (isProtectedDropTarget(engine, target)) throw new Error(t('db.dropProtected'))
+    if (this.dropInflight.has(sessionId)) throw new Error(t('db.dropBusy'))
+
+    this.dropInflight.add(sessionId)
+    try {
+      if (target.kind === 'database') {
+        if (!driver.dropDatabase) throw new Error(t('db.dropProtected'))
+        await driver.dropDatabase(sessionId, target.database)
+      } else {
+        assertIdent(target.table)
+        let reference: string
+        if (engine === 'postgres') {
+          // Normal query pools trim database names, which must never redirect a DROP.
+          if (!target.schema || target.database !== target.database.trim()) throw new Error(t('db.dropInvalidTarget'))
+          assertIdent(target.schema)
+          reference = `${quoteIdentPostgres(target.schema)}.${quoteIdentPostgres(target.table)}`
+        } else {
+          if (engine === 'oracle' && target.schema !== target.database) throw new Error(t('db.dropInvalidTarget'))
+          const quote = engine === 'mysql' ? quoteIdentMysql : quoteIdentOracle
+          reference = `${quote(target.database)}.${quote(target.table)}`
+        }
+        // A dedicated, unpinned statement must not join any editor transaction.
+        await driver.query(sessionId, `DROP TABLE ${reference}`, {
+          database: engine === 'postgres' ? target.database : undefined,
+          maxRows: 1,
+        })
+      }
+      return { database: driver.getSession(sessionId)?.database ?? null }
+    } finally {
+      this.dropInflight.delete(sessionId)
+    }
   }
 
   async listTables(sessionId: string, database?: string): Promise<string[]> {

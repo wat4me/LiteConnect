@@ -179,6 +179,7 @@ watch(
         </div>
         <!-- Host tabs live in the titlebar (one row instead of two); empty space stays draggable. -->
         <div v-if="$slots.tabs" class="titlebar-tabs"><slot name="tabs" /></div>
+        <slot name="workspace" />
       </div>
 
       <div class="titlebar-right">

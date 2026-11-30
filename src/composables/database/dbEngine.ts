@@ -95,6 +95,16 @@ export function selectStarSql(
   return `SELECT *\nFROM ${from}\nLIMIT ${limit};\n`
 }
 
+export function createTableTemplateSql(database: string, dialect: SqlDialect): string {
+  const oracle = dialect === 'oracle'
+  const table = qualifiedTableSql(database, oracle ? 'NEW_TABLE' : 'new_table', dialect)
+  const id = quoteIdent(oracle ? 'ID' : 'id', dialect)
+  const name = quoteIdent(oracle ? 'NAME' : 'name', dialect)
+  const idType = oracle ? 'NUMBER' : 'BIGINT'
+  const nameType = oracle ? 'VARCHAR2(255)' : 'VARCHAR(255)'
+  return `CREATE TABLE ${table} (\n  ${id} ${idType} PRIMARY KEY,\n  ${name} ${nameType} NOT NULL\n);\n`
+}
+
 export function countSql(database: string, table: string, dialect: SqlDialect): string {
   const from =
     dialect === 'oracle' ? tableRefSql(table, dialect, database) : tableRefSql(table, dialect)

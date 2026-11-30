@@ -6,6 +6,7 @@ export interface LiveSession {
   id: string
   connectionId: string
   connectionName: string
+  profileUpdatedAt?: number
   host: string
   port: number
   username: string

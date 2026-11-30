@@ -48,6 +48,45 @@ export function bashAstStatus(): BashAstStatus | null {
   return currentStatus
 }
 
+/** Only plain commands and && lists can supply an approval signature. */
+export async function parseLiteralAndChain(source: string): Promise<string[][] | undefined> {
+  if (!(await ensureBashAstReady()) || !parser) return undefined
+  const tree = parser.parse(source)
+  if (!tree) return undefined
+  try {
+    const root = tree.rootNode
+    if (root.hasError || root.children.length !== 1 || /[\r\n]/.test(source)) return undefined
+    const steps: string[][] = []
+    const pending = [root.children[0]]
+    while (pending.length) {
+      const node = pending.pop()
+      if (!node) return undefined
+      if (node.type === 'list' && node.children.length === 3 && node.children[1]?.type === '&&') {
+        pending.push(node.children[2], node.children[0])
+        continue
+      }
+      if (node.type !== 'command' || node.children[0]?.type !== 'command_name') return undefined
+      const [name, ...args] = node.children
+      if (!name || !/^[a-z]+$/.test(name.text)) return undefined
+      const words = [name.text]
+      for (const arg of args) {
+        if (!arg) return undefined
+        const { type, text } = arg
+        const literal = ((type === 'word' || type === 'number') && /^[\w.:/@%+=,-]+$/.test(text))
+          || (type === 'raw_string' && /^'[^']*'$/.test(text))
+          || (type === 'string' && /^"[^"$`\\]*"$/.test(text))
+        if (!literal) return undefined
+        words.push(text)
+      }
+      steps.push(words)
+    }
+    return steps.length ? steps : undefined
+  } finally {
+    tree.delete()
+    parser.reset()
+  }
+}
+
 async function start(): Promise<BashAstStatus> {
   const path = resolveBashGrammarPath()
   if (!path) {

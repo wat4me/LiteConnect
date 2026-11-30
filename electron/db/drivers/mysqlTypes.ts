@@ -1,4 +1,4 @@
-import type { Pool } from 'mysql2/promise'
+import type { Pool, PoolOptions } from 'mysql2/promise'
 import type { BrowseCountCache } from '../browse/browsePagination'
 import type { resolveSslConfig } from '../types'
 
@@ -9,6 +9,7 @@ export interface LiveSession {
   id: string
   connectionId: string
   connectionName: string
+  profileUpdatedAt?: number
   host: string
   port: number
   username: string
@@ -17,6 +18,7 @@ export interface LiveSession {
   password: string
   ssl: ReturnType<typeof resolveSslConfig>
   pool: Pool
+  poolOptions: PoolOptions
 }
 
 export interface ActiveQuery {

@@ -3,6 +3,7 @@ import type { SSHManager } from '../ssh/manager'
 import type { CredentialStore } from '../store/credentialStore'
 import { requestRendererConnect } from './connectBridge'
 import { createSshMcpRuntime, type SshMcpRuntime } from './runtime'
+import { directoryApprovalStore } from '../store/directoryApprovalStore'
 import type { McpDownloadSettings, SshMcpApprovalFn, SshMcpSaveConnectionDraft } from './ports'
 import type { ApprovalMode } from '../../shared/mcp/types'
 import { broadcast, clearSessionOwner, getAllWindows, getSessionsOwnedBy } from '../window/windowRegistry'
@@ -85,6 +86,7 @@ export function bindSshMcpRuntime(
     return (channel, ...args) => { if (win) safeSend(win, channel, ...args) }
   }, extras?.getDownloadSettings)
   return createSshMcpRuntime({
+    directoryApprovals: directoryApprovalStore,
     ssh: {
       listSessionSnapshots: () => sshManager.listSessionSnapshots(),
       getSessionSnapshot: (id) => sshManager.getSessionSnapshot(id),

@@ -51,6 +51,8 @@
   display: flex;
   flex-direction: column;
 }
+.ai-history-tabs { align-self: flex-start; margin: 8px 16px 0; }
+
 .ai-history-search {
   display: flex;
   align-items: center;
@@ -297,48 +299,6 @@
   overflow-y: auto;
 }
 
-.model-switcher-group + .model-switcher-group {
-  margin-top: 4px;
-  padding-top: 4px;
-  border-top: 1px solid var(--border-color);
-}
-
-.model-switcher-group-title {
-  padding: 4px 6px;
-  font-size: var(--font-caption);
-  font-weight: 700;
-  color: var(--text-secondary);
-}
-
-.model-switcher-item {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  padding: 6px 8px;
-  border: none;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--text-primary);
-  font-size: var(--font-ui-sm);
-  font-family: var(--font-mono, 'Cascadia Code', 'Fira Code', Consolas, monospace);
-  cursor: pointer;
-  text-align: left;
-}
-
-.model-switcher-item:hover,
-.model-switcher-item:focus-visible {
-  background: var(--hover-bg);
-}
-
-.model-switcher-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-
-.model-switcher-item.active {
-  color: var(--text-primary);
-  background: var(--tab-selected-surface);
-}
-
 .ai-header-actions,
 .composer-actions {
   display: flex;
@@ -409,9 +369,11 @@
   cursor: pointer;
 }
 
-.stop-btn:hover {
+.stop-btn:hover:not(:disabled) {
   background: color-mix(in srgb, var(--danger) 22%, transparent);
 }
+
+.stop-btn:disabled { opacity: 0.65; cursor: default; }
 
 .composer {
   --ai-composer-tool-size: var(--control-h-xs);
@@ -448,8 +410,6 @@
   cursor: not-allowed;
 }
 .composer-permission { border: 0; background: transparent; color: var(--text-secondary); font-size: var(--font-caption); cursor: pointer; padding: var(--space-1); }
-.model-option-label { overflow-wrap: anywhere; min-width: 0; }
-.model-option-label small { display: block; color: var(--text-secondary); font-size: var(--font-caption); margin-top: 3px; }
 .composer-context-files { position: relative; min-width: 0; }
 .composer-context-strip { display: flex; align-items: center; gap: 6px; min-width: 0; height: 26px; }
 .ai-history-item-title svg { display: inline-block; margin-right: 4px; color: var(--accent); vertical-align: -2px; }

@@ -5,9 +5,11 @@ import { ElMessage } from 'element-plus/es/components/message/index'
 import type { Connection } from '@shared/types/connection'
 import type { AiWorkspaceConversationItem } from '@shared/aiWorkspaceConversations'
 import type { AiToolPermissionMode } from '@shared/aiToolPolicy'
+import type { AiOpenAiProtocol } from '@shared/types/ai'
 import { aiModelId } from '@shared/aiContext'
 import AppIcon from '@/components/icons/AppIcon.vue'
 import AiComposerSelector from '@/components/ai/AiComposerSelector.vue'
+import AiModelMenuItems from '@/components/ai/AiModelMenuItems.vue'
 import AiKnowledge from '@/components/ai/AiKnowledge.vue'
 import AiRecentConversations from '@/components/ai/AiRecentConversations.vue'
 import { useAiChat } from '@/composables/ai/useAiChat'
@@ -32,6 +34,7 @@ const props = withDefaults(defineProps<{
 })
 
 const text = defineModel<string>('text', { required: true })
+const openAiProtocol = defineModel<AiOpenAiProtocol>('openAiProtocol')
 
 const emit = defineEmits<{
   (e: 'send'): void
@@ -65,6 +68,8 @@ const examples = computed(() => scope.value
 const activeProvider = computed(() =>
   (settings.value.providers || []).find(p => p.id === settings.value.activeProviderId) || settings.value.providers?.[0],
 )
+const providerApi = computed(() => activeProvider.value && activeProvider.value.protocol !== 'anthropic' ? activeProvider.value.protocol || 'openai' : undefined)
+const conversationApiLabel = computed(() => providerApi.value ? t((openAiProtocol.value ?? providerApi.value) === 'openai-responses' ? 'ai.protocolResponses' : 'ai.protocolOpenai') : '')
 const displayModelName = computed(() => {
   const configuredModel = (settings.value.activeModel || '').trim()
   if (configuredModel) return configuredModel
@@ -105,6 +110,12 @@ const {
   closeHistory: () => {},
   t: key => t(key),
 })
+
+function switchConversationApi(protocol: AiOpenAiProtocol | null) {
+  if (!providerApi.value || connecting.value || savingComposer.value || props.locked) return
+  openAiProtocol.value = protocol ?? undefined
+  closeModelSwitcher(true)
+}
 
 async function savePermission(value: string) {
   if (connecting.value || savingComposer.value) return
@@ -243,7 +254,7 @@ defineExpose({ focus })
               aria-haspopup="menu"
               :class="{ active: showModelSwitcher }"
               :aria-controls="showModelSwitcher ? modelMenuId : undefined"
-              :title="activeProvider ? `${activeProvider.name} · ${displayModelName}` : displayModelName"
+              :title="[activeProvider?.name, displayModelName, conversationApiLabel].filter(Boolean).join(' · ')"
               @click="toggleModelSwitcher"
               @keydown.down.prevent="openModelSwitcher('first')"
               @keydown.up.prevent="openModelSwitcher('last')"
@@ -293,26 +304,10 @@ defineExpose({ focus })
         :style="modelSwitcherStyle"
         @keydown="onModelMenuKeydown"
       >
-        <div
-          v-for="group in modelSwitcherGroups"
-          :key="group.providerId"
-          class="model-switcher-group"
-        >
-          <div class="model-switcher-group-title">{{ group.providerName }}</div>
-          <button
-            v-for="item in group.models"
-            :key="item.providerId + item.model"
-            type="button"
-            class="model-switcher-item"
-            role="menuitemradio"
-            :aria-checked="item.active"
-            :class="{ active: item.active }"
-            @click="switchModel(item.providerId, item.model)"
-          >
-            <span class="model-option-label">{{ item.label }}<small v-if="item.label !== item.model">{{ item.model }}</small></span>
-            <AppIcon v-if="item.active" name="check" size="sm" />
-          </button>
-        </div>
+        <AiModelMenuItems
+          :groups="modelSwitcherGroups" :provider-api="providerApi" :conversation-api="openAiProtocol"
+          :api-busy="connecting || savingComposer || locked" @model="switchModel" @api="switchConversationApi"
+        />
       </div>
       <div
         v-if="showModelSwitcher"
@@ -505,29 +500,6 @@ defineExpose({ focus })
   max-height: min(280px, calc(100vh - 16px));
   overflow-y: auto;
 }
-.model-switcher-group + .model-switcher-group { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--border-color); }
-.model-switcher-group-title { padding: 4px 6px; font-size: var(--font-caption); font-weight: 700; color: var(--text-secondary); }
-.model-switcher-item {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  padding: 6px 8px;
-  border: none;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--text-primary);
-  font-size: var(--font-ui-sm);
-  font-family: var(--font-mono, 'Cascadia Code', 'Fira Code', Consolas, monospace);
-  cursor: pointer;
-  text-align: left;
-}
-.model-switcher-item:hover, .model-switcher-item:focus-visible { background: var(--hover-bg); }
-.model-switcher-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.model-switcher-item.active { color: var(--text-primary); background: var(--tab-selected-surface); }
-.model-option-label { overflow-wrap: anywhere; min-width: 0; }
-.model-option-label small { display: block; color: var(--text-secondary); font-size: var(--font-caption); margin-top: 3px; }
 .ai-draft-send {
   display: inline-flex;
   align-items: center;

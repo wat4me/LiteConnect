@@ -26,6 +26,7 @@ import AiUserQuestion from './AiUserQuestion.vue'
 import { useAiComposerImages } from '@/composables/ai/useAiComposerImages'
 import AiSettingsPanel from './AiSettingsPanel.vue'
 import AiComposerSelector from './AiComposerSelector.vue'
+import AiModelMenuItems from './AiModelMenuItems.vue'
 import AiContextMeter from './AiContextMeter.vue'
 import type { AiToolPermissionMode } from '@shared/aiToolPolicy'
 import AiChatView from './AiChatView.vue'
@@ -43,6 +44,8 @@ import { estimateSidebarAiRequest } from '@shared/aiSidebarPrompt'
 import { useAiSidebarHistory } from '@/composables/ai/useAiSidebarHistory'
 import { threadTitleTooltip } from '@/utils/ai/threadTitle'
 import { sftpListedCwdState } from '@/utils/sftp/sftpListedCwd'
+import type { AiOpenAiProtocol } from '@shared/types/ai'
+import type { AiComposerSelectionRequest } from '@/domain/ai/chat'
 
 const { t } = useI18n()
 const terminalRegistry = inject(synchronizedInputKey, null)
@@ -60,12 +63,7 @@ const props = withDefaults(defineProps<{
   taskFloatActive?: boolean
   /** Increments only when a previously closed AI panel opens for this SSH session. */
   openGeneration?: number
-  selectionRequest?: {
-    id: number
-    sessionId: string
-    text: string
-    mode: 'send' | 'insert'
-  } | null
+  selectionRequest?: AiComposerSelectionRequest | null
 }>(), { active: true, openGeneration: 0, executionAvailable: true })
 
 const emit = defineEmits<{
@@ -74,6 +72,7 @@ const emit = defineEmits<{
   (e: 'request-other-host-chat'): void
   (e: 'disconnect-ssh'): void
   (e: 'conversation-cleared'): void
+  (e: 'history-changed'): void
 }>()
 
 const cwd = computed(() => {
@@ -94,6 +93,7 @@ const {
   updateConversation,
   switchConversation,
   deleteConversation,
+  changeConversationHistory,
   clearAllConversations,
   clearMessages,
   regenerateMessage,
@@ -263,6 +263,13 @@ function onComposerKeydown(event: KeyboardEvent) {
 const composerModelLabel = computed(() => activeProvider.value?.models.find(m => m.id === displayModelName.value)?.displayName || displayModelName.value)
 const permissionLabel = computed(() => t(`ai.permissionShort${settings.value.toolPermission === 'auto' ? 'Auto' : settings.value.toolPermission === 'readonly' ? 'Readonly' : 'Ask'}`))
 const savingComposer = ref(false)
+const conversationApi = computed(() => getSessionState(props.sessionId).openAiProtocol)
+const providerApi = computed(() => activeProvider.value && activeProvider.value.protocol !== 'anthropic' ? activeProvider.value.protocol || 'openai' : undefined)
+const conversationApiLabel = computed(() => providerApi.value ? t((conversationApi.value ?? providerApi.value) === 'openai-responses' ? 'ai.protocolResponses' : 'ai.protocolOpenai') : '')
+const conversationApiBusy = computed(() => {
+  const state = getSessionState(props.sessionId)
+  return !state.activeThreadId || state.loading || state.persisting || state.threadChangePending || savingComposer.value
+})
 
 const {
   showSettings, showModelSwitcher, modelSwitcherButtonRef, modelSwitcherDropdownRef,
@@ -273,6 +280,21 @@ const {
   refreshSettings, replaceSettings, applyExternal: next => settingsPanelRef.value?.applyExternal(next),
   closeHistory: () => closeHistoryPanel(), t: key => t(key),
 })
+
+async function switchConversationApi(protocol: AiOpenAiProtocol | null) {
+  if (!providerApi.value || conversationApiBusy.value) return
+  closeModelSwitcher(true)
+  if (protocol === (conversationApi.value ?? null)) return
+  const sessionId = props.sessionId
+  const threadId = getSessionState(sessionId).activeThreadId
+  savingComposer.value = true
+  try {
+    await updateConversation(sessionId, threadId, { openAiProtocol: protocol })
+  } finally {
+    savingComposer.value = false
+  }
+}
+
 const { handleRegenerate, handleRetry, handleEditResend, handleDeleteMessage } = useAiMessageActions({
   sessionId: () => props.sessionId, threadId: () => getSessionState(props.sessionId).activeThreadId,
   blocked: () => clearingConversation.value || !props.executionAvailable,
@@ -295,9 +317,9 @@ async function savePermission(value: string) {
   finally { savingComposer.value = false }
 }
 const {
-  showHistory, historyQuery, historyItems, filteredHistoryItems, historyBusy, recentConversations,
+  showHistory, historyArchived, savedHistory, historyQuery, historyItems, filteredHistoryItems, historyBusy, recentConversations,
   openHistoryPanel, closeHistoryPanel, handleSwitchConversation,
-  handleDeleteConversation, handleRenameConversation, handleTogglePin,
+  handleDeleteConversation, handleRenameConversation, handleTogglePin, handleToggleArchive,
   handleClearAllHistory, formatHistoryTime,
 } = useAiSidebarHistory({
   sessionId: () => props.sessionId,
@@ -309,6 +331,8 @@ const {
   syncFromState,
   switchConversation,
   deleteConversation,
+  changeArchive: (sessionId, threadId, archived, sync) => changeConversationHistory({ sessionId }, threadId, archived ? 'archive' : 'restore', sessionId, sync),
+  historyChanged: () => emit('history-changed'),
   clearAllConversations,
   updateConversation,
   t: (key, params) => t(key, params ?? {}),
@@ -364,7 +388,9 @@ const { clearingConversation, handleClearConversation } = useAiClearConversation
 const canSend = computed(() => props.executionAvailable && (input.value.trim().length > 0 || draftImages.value.length > 0) && (!draftImages.value.length || supportsImages.value) && !imageBusy.value && !loading.value && !savingComposer.value && !newConversationBusy.value && !clearingConversation.value)
 
 /** Tool calls awaiting user approval — confirmed from the bar above the composer. */
+const stopping = computed(() => !!getSessionState(props.sessionId).stoppingRequestId)
 const pendingApprovals = computed(() => {
+  if (stopping.value) return []
   const runs: AiToolRun[] = []
   for (const message of messages.value) {
     if (!message.streaming) continue
@@ -374,7 +400,9 @@ const pendingApprovals = computed(() => {
   }
   return runs
 })
-const pendingQuestions = computed(() => messages.value.filter(message => message.streaming).flatMap(message => (message.toolRuns || []).filter(run => run.status === 'question')))
+const pendingQuestions = computed(() => stopping.value ? [] : messages.value
+  .filter(message => message.streaming)
+  .flatMap(message => (message.toolRuns || []).filter(run => run.status === 'question')))
 
 watch(() => props.openGeneration, () => {
   if (!pendingApprovals.value.length && !pendingQuestions.value.length) return
@@ -653,6 +681,7 @@ async function writeCodeToTerminal(action: 'fill' | 'run', code: string) {
         :messages="messages"
         :has-api-configured="hasApiConfigured"
         :loading="loading"
+        :stopping="stopping"
         :context-dropped-count="contextDroppedCount"
         @open-settings="openSettingsCta"
         @fill-code="writeCodeToTerminal('fill', $event)"
@@ -725,7 +754,7 @@ async function writeCodeToTerminal(action: 'fill' | 'run', code: string) {
               @keydown.down.prevent="openModelSwitcher('first')"
               @keydown.up.prevent="openModelSwitcher('last')"
               @keydown.esc.stop.prevent="closeModelSwitcher(true)"
-              :title="activeProvider ? `${activeProvider.name} · ${displayModelName}` : displayModelName"
+              :title="[activeProvider?.name, displayModelName, conversationApiLabel].filter(Boolean).join(' · ')"
             >
               <span class="ai-model-switcher-name">{{ composerModelLabel }}</span>
               <AppIcon name="chevron-down" size="xs" />
@@ -742,8 +771,9 @@ async function writeCodeToTerminal(action: 'fill' | 'run', code: string) {
             v-if="loading"
             type="button"
             class="stop-btn"
-            :aria-label="t('ai.stopGenerate')"
-            :title="t('ai.stopGenerate')"
+            :aria-label="t(stopping ? 'ai.stopping' : 'ai.stopGenerate')"
+            :title="t(stopping ? 'ai.stopping' : 'ai.stopGenerate')"
+            :disabled="stopping"
             @click="handleStop"
           >
             <AppIcon name="stop" size="sm" />
@@ -769,26 +799,10 @@ async function writeCodeToTerminal(action: 'fill' | 'run', code: string) {
         @keydown="onModelMenuKeydown"
       >
         <div v-if="workspace" class="model-context-info">{{ contextMeterTitle }} · {{ Math.round(contextRatio * 100) }}%</div>
-        <div
-          v-for="group in modelSwitcherGroups"
-          :key="group.providerId"
-          class="model-switcher-group"
-        >
-          <div class="model-switcher-group-title">{{ group.providerName }}</div>
-          <button
-            v-for="item in group.models"
-            :key="item.providerId + item.model"
-            type="button"
-            class="model-switcher-item"
-            role="menuitemradio"
-            :aria-checked="item.active"
-            :class="{ active: item.active }"
-            @click="switchModel(item.providerId, item.model)"
-          >
-            <span class="model-option-label">{{ item.label }}<small v-if="item.label !== item.model">{{ item.model }}</small></span>
-            <AppIcon v-if="item.active" name="check" size="sm" />
-          </button>
-        </div>
+        <AiModelMenuItems
+          :groups="modelSwitcherGroups" :provider-api="providerApi" :conversation-api="conversationApi"
+          :api-busy="conversationApiBusy" @model="switchModel" @api="switchConversationApi"
+        />
       </div>
       <div
         v-if="showModelSwitcher"
@@ -835,7 +849,7 @@ async function writeCodeToTerminal(action: 'fill' | 'run', code: string) {
           <button
             type="button"
             class="ui-btn ui-btn-xs ui-btn-ghost"
-            v-if="historyItems.length > 0"
+            v-if="savedHistory.length > 0"
             :disabled="historyBusy || loading"
             @click="handleClearAllHistory"
           >
@@ -847,8 +861,12 @@ async function writeCodeToTerminal(action: 'fill' | 'run', code: string) {
           </button>
         </div>
       </div>
+      <div class="ui-btn-group ai-history-tabs" role="group" :aria-label="t('ai.history')">
+        <button type="button" class="ui-btn ui-btn-ghost ui-btn-xs" :aria-pressed="!historyArchived" @click="historyArchived = false">{{ t('ai.unarchivedHistory') }}</button>
+        <button type="button" class="ui-btn ui-btn-ghost ui-btn-xs" :aria-pressed="historyArchived" @click="historyArchived = true">{{ t('ai.archivedHistory') }}</button>
+      </div>
       <label v-if="historyItems.length" class="ai-history-search"><AppIcon name="search" size="sm" /><input v-model="historyQuery" :placeholder="t('ai.searchHistory')" :aria-label="t('ai.searchHistory')" /></label>
-      <div v-if="!filteredHistoryItems.length" class="ai-history-empty"><AppIcon name="history" size="2xl" /><span>{{ t(historyItems.length ? 'ai.noMatchingHistory' : 'ai.emptyHistory') }}</span></div>
+      <div v-if="!filteredHistoryItems.length" class="ai-history-empty"><AppIcon name="history" size="2xl" /><span>{{ t(historyItems.length ? 'ai.noMatchingHistory' : historyArchived ? 'ai.emptyArchivedHistory' : 'ai.emptyHistory') }}</span></div>
       <div v-else class="ai-history-list" :aria-busy="historyBusy">
         <div
           v-for="item in filteredHistoryItems"
@@ -859,7 +877,7 @@ async function writeCodeToTerminal(action: 'fill' | 'run', code: string) {
           <button
             type="button"
             class="ai-history-item-main"
-            :disabled="historyBusy || loading"
+            :disabled="historyBusy || loading || historyArchived"
             :title="item.tip || item.title"
             @click="handleSwitchConversation(item.id)"
           >
@@ -871,9 +889,10 @@ async function writeCodeToTerminal(action: 'fill' | 'run', code: string) {
             </span>
           </button>
           <div class="ai-history-item-actions">
-            <button type="button" class="ui-icon-btn ui-icon-btn-sm ai-history-item-action" :title="t('ai.renameConversation')" :aria-label="t('ai.renameConversation')" @click="handleRenameConversation(item.id, item.customTitle || item.title, $event)"><AppIcon name="edit" size="xs" /></button>
-            <button type="button" class="ui-icon-btn ui-icon-btn-sm ai-history-item-action" :title="t(item.pinned ? 'ai.unpinConversation' : 'ai.pinConversation')" :aria-label="t(item.pinned ? 'ai.unpinConversation' : 'ai.pinConversation')" @click="handleTogglePin(item.id, item.pinned, $event)"><AppIcon :name="item.pinned ? 'pin-fill' : 'pin'" size="xs" /></button>
-            <button type="button" class="ui-icon-btn ui-icon-btn-sm ui-icon-btn-danger ai-history-item-action danger" :title="t('ai.deleteHistoryItem')" :aria-label="t('ai.deleteHistoryItem')" @click="handleDeleteConversation(item.id, $event)"><AppIcon name="delete" size="xs" /></button>
+            <button v-if="!historyArchived" type="button" class="ui-icon-btn ui-icon-btn-sm ai-history-item-action" :title="t('ai.renameConversation')" :aria-label="t('ai.renameConversation')" @click="handleRenameConversation(item.id, item.customTitle || item.title, $event)"><AppIcon name="edit" size="xs" /></button>
+            <button v-if="!historyArchived" type="button" class="ui-icon-btn ui-icon-btn-sm ai-history-item-action" :title="t(item.pinned ? 'ai.unpinConversation' : 'ai.pinConversation')" :aria-label="t(item.pinned ? 'ai.unpinConversation' : 'ai.pinConversation')" @click="handleTogglePin(item.id, item.pinned, $event)"><AppIcon :name="item.pinned ? 'pin-fill' : 'pin'" size="xs" /></button>
+            <button type="button" class="ui-icon-btn ui-icon-btn-sm ai-history-item-action" :disabled="historyBusy || loading" :title="t(historyArchived ? 'ai.restoreConversation' : 'ai.archiveConversation')" :aria-label="t(historyArchived ? 'ai.restoreConversation' : 'ai.archiveConversation')" @click="handleToggleArchive(item.id)"><AppIcon :name="historyArchived ? 'refresh' : 'file-archive'" size="xs" /></button>
+            <button type="button" class="ui-icon-btn ui-icon-btn-sm ui-icon-btn-danger ai-history-item-action danger" :disabled="historyBusy || loading" :title="t('ai.deleteHistoryItem')" :aria-label="t('ai.deleteHistoryItem')" @click="handleDeleteConversation(item.id, $event)"><AppIcon name="delete" size="xs" /></button>
           </div>
         </div>
       </div>

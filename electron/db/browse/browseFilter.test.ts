@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   buildWhereClauseMysql,
+  buildWhereClauseOracle,
   buildWhereClausePg,
   normalizeWhereExpression,
   sanitizeBrowseOptions,
@@ -26,6 +27,29 @@ describe('sanitizeBrowseOptions where', () => {
 })
 
 describe('buildWhereClause custom where', () => {
+  it('keeps exact column names and binds filter values across dialects', () => {
+    const options = sanitizeBrowseOptions({
+      filters: [
+        { column: ' Display Name ', op: 'eq', value: "O'Brien" },
+        { column: 'ended_at', op: 'is_null' },
+        { column: 'duration', op: 'gte', value: '100' },
+      ],
+      where: 'WHERE enabled = 1',
+    })
+    expect(buildWhereClauseMysql(options)).toEqual({
+      clause: ' WHERE ` Display Name ` = ? AND `ended_at` IS NULL AND `duration` >= ? AND (enabled = 1)',
+      params: ["O'Brien", '100'],
+    })
+    expect(buildWhereClausePg(options)).toEqual({
+      clause: ' WHERE " Display Name " = $1 AND "ended_at" IS NULL AND "duration" >= $2 AND (enabled = 1)',
+      params: ["O'Brien", '100'],
+    })
+    expect(buildWhereClauseOracle(options)).toEqual({
+      clause: ' WHERE " Display Name " = :1 AND "ended_at" IS NULL AND "duration" >= :2 AND (enabled = 1)',
+      params: ["O'Brien", '100'],
+    })
+  })
+
   it('mysql wraps user predicate and supports structured filters AND where', () => {
     const r = buildWhereClauseMysql({
       filters: [{ column: 'active', op: 'eq', value: '1' }],

@@ -2,9 +2,12 @@ import type { SessionExecResult } from '../ssh/sessionExec'
 import type { FileEntry, McpShellChannel, SessionSnapshot } from '../ssh/types'
 import type { ApprovalMode, CommandClass, SshMcpPublicConnection } from '../../shared/mcp/types'
 import type { TransferConflictStrategy } from '../../shared/types/sftp'
+import type { DirectoryApprovalStore } from '../../shared/mcp/directoryApprovals'
 
 export type McpTransferContext = { ownerId: number; conversationId: string; threadId: string }
 export type McpTransferOptions = { signal?: AbortSignal; transferContext?: McpTransferContext }
+export type McpExecSession = Pick<SessionSnapshot, 'sessionId' | 'generation'>
+export type McpCallOptions = McpTransferOptions & { approvalMode?: ApprovalMode; expectedExecSession?: McpExecSession }
 export type McpDownloadSettings = { directory: string; conflict: TransferConflictStrategy }
 export type McpLocalEnvironment = { platform: NodeJS.Platform; defaultDownloadDirectory?: string }
 export type McpDownloadResult = { localPath: string; skipped?: boolean }
@@ -124,5 +127,6 @@ export type SshMcpRuntimeOptions = {
   /** Live setting; preferred over the constructor snapshot. */
   getApprovalMode?: () => ApprovalMode
   requestApproval?: SshMcpApprovalFn
+  directoryApprovals?: DirectoryApprovalStore
   getDownloadSettings?: () => McpDownloadSettings
 }

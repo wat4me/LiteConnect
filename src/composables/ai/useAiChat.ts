@@ -1,8 +1,10 @@
 import { ElMessage } from 'element-plus/es/components/message/index'
 import type {
   AiChatStreamPayload, AiConversationThread, AiConversationContextFile,
+  AiConversationHistoryAction, AiConversationHistoryTarget, AiConversationMetadataPatch,
   AiSessionStore, AiToolRun, AiImageAttachment,
 } from '@shared/types/ai'
+import type { AiApprovalRemember } from '@shared/aiToolPolicy'
 import type { AiSessionState, ChatItem } from '@/domain/ai/chat'
 import { t } from '@/i18n'
 import { flattenConversationForApi } from '@shared/aiMessages'
@@ -28,7 +30,7 @@ import { settings, refreshAiSettings, replaceAiSettings, useAiModelSelection } f
 import { clearAiQuestionDrafts, getAiQuestionDraft, pruneAiQuestionDrafts } from './chat/questionDrafts'
 import {
   createThreadId, syncThreadSummaries, applyThreadMessages, applyConversationSummary, conversationPayload,
-  loadThreadImages, buildStoreFromState, persistActiveThread, persistMessage, loadHistory,
+  persistActiveThread, persistMessage, loadHistory,
 } from './chat/history'
 
 export { disposeAiSessionState, listAiResourceUsage } from './chat/sessionState'
@@ -51,17 +53,19 @@ export function useAiChat(options?: { cwd?: (sessionId: string) => string | unde
     return onAiReplyComplete(cb)
   }
 
-  async function resolveToolApproval(sessionId: string, runId: string, approved: boolean): Promise<boolean> {
+  async function resolveToolApproval(sessionId: string, runId: string, approved: boolean, remember: AiApprovalRemember = false): Promise<boolean> {
     const state = getAiSessionState(sessionId)
     const activeRequestId = state.activeRequestId
     const approvalKey = `${activeRequestId || ''}:${runId}`
     if (resolvingToolApprovals.has(approvalKey)) return false
-    if (!activeRequestId || !state.loading || !state.messages.some(message =>
+    if (!activeRequestId || state.stoppingRequestId || !state.loading || !state.messages.some(message =>
       message.streaming && message.toolRuns?.some(run => run.id === runId && run.status === 'ask'),
     )) return false
     resolvingToolApprovals.add(approvalKey)
     try {
-      const resolved = await window.LiteConnect.aiResolveToolApproval(activeRequestId, runId, approved)
+      const resolved = remember
+        ? await window.LiteConnect.aiResolveToolApproval(activeRequestId, runId, approved, remember)
+        : await window.LiteConnect.aiResolveToolApproval(activeRequestId, runId, approved)
       if (!resolved) return false
       for (const message of state.messages) {
         const run = message.toolRuns?.find(item => item.id === runId && item.status === 'ask')
@@ -81,20 +85,28 @@ export function useAiChat(options?: { cwd?: (sessionId: string) => string | unde
   }
 
   async function stopGeneration(sessionId: string): Promise<boolean> {
-    const activeRequestId = getAiSessionState(sessionId).activeRequestId
+    const state = getAiSessionState(sessionId)
+    const activeRequestId = state.activeRequestId
     if (!activeRequestId) return false
+    if (state.stoppingRequestId === activeRequestId) return true
+    state.stoppingRequestId = activeRequestId
+    refreshApprovalPending(sessionId)
     try {
-      await window.LiteConnect.aiAbortChatStream(activeRequestId)
-      return true
+      if (await window.LiteConnect.aiAbortChatStream(activeRequestId)) return true
     } catch {
-      return false
+      /* A rejected IPC gets the same retry path as an unaccepted abort. */
     }
+    if (state.stoppingRequestId === activeRequestId) {
+      state.stoppingRequestId = undefined
+      refreshApprovalPending(sessionId)
+    }
+    return false
   }
 
   async function answerQuestion(sessionId: string, runId: string, answer: AiUserAnswer): Promise<boolean> {
     const state = getAiSessionState(sessionId)
     const requestId = state.activeRequestId
-    if (!requestId || !state.loading || !state.messages.some(message => message.streaming && message.toolRuns?.some(run => run.id === runId && run.status === 'question'))) return false
+    if (!requestId || state.stoppingRequestId || !state.loading || !state.messages.some(message => message.streaming && message.toolRuns?.some(run => run.id === runId && run.status === 'question'))) return false
     const key = JSON.stringify([requestId, runId])
     if (resolvingQuestions.has(key)) return false
     resolvingQuestions.add(key)
@@ -121,6 +133,7 @@ export function useAiChat(options?: { cwd?: (sessionId: string) => string | unde
   function setSessionLoading(sessionId: string, value: boolean) {
     const state = getAiSessionState(sessionId)
     if (value) state.contextPressure = undefined
+    else state.stoppingRequestId = undefined
     state.loading = value
     refreshApprovalPending(sessionId)
   }
@@ -291,6 +304,8 @@ export function useAiChat(options?: { cwd?: (sessionId: string) => string | unde
             jobIds: incoming.jobIds ?? prev?.jobIds,
             target: incoming.target ?? prev?.target,
             reason: incoming.reason ?? prev?.reason,
+            canRememberApproval: status === 'ask' ? incoming.canRememberApproval : undefined,
+            directoryApproval: status === 'ask' ? incoming.directoryApproval : undefined,
             // Kept for later phases so the card keeps showing what was approved.
             diffSummary: incoming.diffSummary ?? prev?.diffSummary,
             diffPreview: incoming.diffPreview ?? prev?.diffPreview,
@@ -394,7 +409,7 @@ export function useAiChat(options?: { cwd?: (sessionId: string) => string | unde
     if (images?.length) {
       assertAiImageCapability([{ role: 'user', content, images }], activeProvider.value?.models.find(model => model.id === displayModelName.value)?.supportsImages, t)
     }
-    if (state.loading) {
+    if (state.loading || state.threadChangePending) {
       ElMessage.warning(t('ai.busy'))
       return false
     }
@@ -548,12 +563,15 @@ export function useAiChat(options?: { cwd?: (sessionId: string) => string | unde
   async function updateConversation(
     sessionId: string,
     threadId: string,
-    patch: { customTitle?: string | null; pinned?: boolean },
+    patch: AiConversationMetadataPatch,
   ): Promise<boolean> {
     const state = getAiSessionState(sessionId)
     try {
       const store = await window.LiteConnect.aiUpdateConversation(sessionId, threadId, patch)
-      syncThreadSummaries(state, store)
+      if (patch.customTitle !== undefined || patch.pinned !== undefined) syncThreadSummaries(state, store)
+      if (patch.openAiProtocol !== undefined && state.activeThreadId === threadId) {
+        state.openAiProtocol = store.threads.find(thread => thread.id === threadId)?.openAiProtocol
+      }
       return true
     } catch (err: any) {
       ElMessage.warning(err?.message || t('ai.historySaveFailed'))
@@ -656,46 +674,45 @@ export function useAiChat(options?: { cwd?: (sessionId: string) => string | unde
     threadId: string,
     onUpdate: (messages: ChatItem[]) => void
   ): Promise<boolean> {
-    const state = getAiSessionState(sessionId)
-    if (state.loading) {
+    return changeConversationHistory({ sessionId }, threadId, 'delete', sessionId, onUpdate)
+  }
+
+  async function changeConversationHistory(
+    target: AiConversationHistoryTarget,
+    threadId: string,
+    action: AiConversationHistoryAction,
+    sessionId?: string,
+    onUpdate?: (messages: ChatItem[]) => void,
+  ): Promise<boolean> {
+    const state = sessionId ? findAiSessionState(sessionId) : undefined
+    if (state?.loading || state?.threadChangePending || state?.persisting) {
       ElMessage.warning(t('ai.busy'))
       return false
     }
-
-    const store = await buildStoreFromState(sessionId)
-    const idx = store.threads.findIndex((t) => t.id === threadId)
-    if (idx < 0) return false
-
-    store.threads.splice(idx, 1)
-    if (store.threads.length === 0) {
-      const empty: AiConversationThread = {
-        id: createThreadId(),
-        title: '',
-        createdAt: Date.now(),
-        updatedAt: Date.now(),
-        messages: [],
-        contextFiles: [],
-      }
-      store.threads.push(empty)
-      store.activeThreadId = empty.id
-    } else if (store.activeThreadId === threadId) {
-      store.activeThreadId = store.threads[0].id
-    }
-
+    if (state) state.threadChangePending = true
     try {
-      await window.LiteConnect.setAiSessionStore(sessionId, cloneForIpc(store))
+      const result = await window.LiteConnect.aiChangeConversationHistory(target, threadId, action)
+      if (state?.loaded && sessionId) {
+        const localActive = state.activeThreadId
+        if (localActive === threadId && action !== 'restore') {
+          const replacement = result.thread ?? (await window.LiteConnect.getAiSessionStore(sessionId))
+            .threads.find(item => item.id === result.activeThreadId)
+          state.draftImages = []
+          applyThreadMessages(state, replacement)
+          applyConversationSummary(state, result)
+        } else {
+          // The persisted active thread may have changed in another window.
+          applyConversationSummary(state, { ...result, activeThreadId: localActive || result.activeThreadId })
+        }
+        onUpdate?.(state.messages)
+      }
+      return true
     } catch (err: any) {
-      ElMessage.warning(err?.message || t('ai.deleteHistoryFailed'))
+      ElMessage.warning(err?.message || t(action === 'delete' ? 'ai.deleteHistoryFailed' : 'ai.historySaveFailed'))
       return false
+    } finally {
+      if (state) state.threadChangePending = false
     }
-
-    const active = store.threads.find((t) => t.id === store.activeThreadId) || store.threads[0]
-    if (state.activeThreadId !== active.id) state.draftImages = []
-    state.activeThreadId = active.id
-    applyThreadMessages(state, await loadThreadImages(sessionId, active))
-    syncThreadSummaries(state, store)
-    onUpdate(state.messages)
-    return true
   }
 
   async function clearAllConversations(
@@ -759,7 +776,7 @@ export function useAiChat(options?: { cwd?: (sessionId: string) => string | unde
       const store = await window.LiteConnect.getAiSessionStore(sessionId)
       if (state.activeThreadId !== threadId || state.loading) return false
       const thread = store.threads.find(item => item.id === threadId)
-      if (!thread) throw new Error(t('ai.clearConversationFailed'))
+      if (!thread || thread.archived) throw new Error(t('ai.clearConversationFailed'))
       thread.messages = []
       thread.title = thread.customTitle || ''
       thread.updatedAt = Date.now()
@@ -827,6 +844,7 @@ export function useAiChat(options?: { cwd?: (sessionId: string) => string | unde
         return
       }
       state.activeRequestId = message.streaming ? event.requestId : null
+      if (state.stoppingRequestId !== state.activeRequestId) state.stoppingRequestId = undefined
       setSessionLoading(event.sessionId, !!message.streaming)
       if (!message.streaming) {
         if (state.disposeAfterReply) {
@@ -870,6 +888,7 @@ export function useAiChat(options?: { cwd?: (sessionId: string) => string | unde
     updateConversation,
     switchConversation,
     deleteConversation,
+    changeConversationHistory,
     clearAllConversations,
     regenerateMessage,
     retryMessage,

@@ -1,6 +1,8 @@
 import type { Client, ClientChannel, SFTPWrapper } from 'ssh2'
 import type * as net from 'net'
 import type { SshConnectProfile } from '../../shared/types/connection'
+
+export type VerifiedSshEndpoint = { host: string; port: number; username: string; fingerprint: string }
 import type { TransferConflictStrategy } from '../../shared/types/sftp'
 import type { SshConnectionStage } from '../../shared/sshConnectionProgress'
 
@@ -11,7 +13,9 @@ export type { FileEntry, TransferConflictStrategy } from '../../shared/types/sft
 export interface Session {
   id: string
   client: Client
-  stream: ClientChannel
+  stream?: ClientChannel
+  transportProfile?: string
+  verifiedEndpoint?: VerifiedSshEndpoint
   connectionId: string
   connectionName: string
   sftp?: SFTPWrapper
@@ -22,9 +26,9 @@ export interface Session {
   remoteForwardHandles?: Array<{ close: () => void }>
 }
 
-/** MCP / Docker exec PTY-less shell channel (not exposed to renderer IPC). */
+/** Channel operations used by the MCP interactive terminal. */
 export type McpShellChannel = NodeJS.ReadWriteStream & {
-  setWindow?: (rows: number, cols: number, height?: number, width?: number) => void
+  setWindow?: (rows: number, cols: number, height: number, width: number) => void
   close?: () => void
   destroy?: () => void
 }
@@ -40,6 +44,8 @@ export type KeyboardInteractiveRequest = {
 
 export interface SSHCallbacks {
   signal?: AbortSignal
+  /** Authenticate without opening a login shell, for tools which open their own channels. */
+  transportOnly?: boolean
   onProgress?: (stage: SshConnectionStage) => void
   onData: (sessionId: string, data: string) => void
   /** Connection-status notices that must survive initial terminal mount timing. */
@@ -56,6 +62,7 @@ export type SessionSnapshot = {
   connectionName: string
   generation: number
   hasSftp: boolean
+  verifiedEndpoint?: VerifiedSshEndpoint
 }
 
 export interface ActiveTransfer {

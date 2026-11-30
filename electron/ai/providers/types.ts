@@ -10,7 +10,7 @@ export type AiProviderRequestOptions = {
   temperature?: number
 }
 export type AiProviderRequest = { url: string; headers: Record<string, string>; body: string }
-export type AiProviderDelta = { content?: string; reasoning?: string; usage?: AiUsage; toolCalls?: unknown[] }
+export type AiProviderDelta = { content?: string; reasoning?: string; usage?: AiUsage; toolCalls?: unknown[]; toolInput?: boolean }
 export type AiProviderReply = {
   content: string
   reasoningContent?: string

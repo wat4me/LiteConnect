@@ -8,13 +8,18 @@ import type { AiProviderAdapter } from './types'
 import { t } from '../../i18n'
 
 export function getAiChatCompletionsUrl(baseUrl: string): string {
-  const normalized = normalizeAiBaseUrl(baseUrl)
-  if (normalized.endsWith('/chat/completions')) return normalized
-  return `${normalized}/chat/completions`
+  return getOpenAiEndpointUrl(baseUrl, 'chat/completions')
 }
 
 export function getAiModelsUrl(baseUrl: string): string {
-  return `${normalizeAiBaseUrl(baseUrl).replace(/\/chat\/completions$/, '')}/models`
+  return getOpenAiEndpointUrl(baseUrl, 'models')
+}
+
+export function getOpenAiEndpointUrl(baseUrl: string, endpoint: 'chat/completions' | 'responses' | 'models'): string {
+  const url = new URL(normalizeAiBaseUrl(baseUrl))
+  const root = url.pathname.replace(/\/+$/, '').replace(/\/(?:chat\/completions|responses|models)$/, '')
+  url.pathname = `${root}/${endpoint}`
+  return url.toString()
 }
 
 export function getFirstString(...values: any[]): string {

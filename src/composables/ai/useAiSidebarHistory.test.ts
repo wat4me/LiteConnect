@@ -33,16 +33,37 @@ function setup() {
   const remove = vi.fn(async () => true)
   const clear = vi.fn(async () => true)
   const update = vi.fn(async () => true)
+  const summaries = ref<AiThreadSummary[]>([
+    { id: 'old', title: 'old', createdAt: 1, updatedAt: 1, messageCount: 1, active: true },
+  ])
+  const changeArchive = vi.fn(async (_id: string, threadId: string, archived: boolean) => {
+    const item = summaries.value.find(candidate => candidate.id === threadId)
+    if (item) item.archived = archived
+    return true
+  })
   const scope = effectScope(); scopes.push(scope)
   const api = scope.run(() => useAiSidebarHistory({ sessionId: () => session.value,
-    activeThreadId: () => thread.value, threadSummaries: ref<AiThreadSummary[]>([
-      { id: 'old', title: 'old', createdAt: 1, updatedAt: 1, messageCount: 1, active: true },
-    ]), loading: ref(false), recentVisible: () => recentVisible.value, syncMessages, syncFromState,
-    switchConversation, deleteConversation: remove, clearAllConversations: clear,
+    activeThreadId: () => thread.value, threadSummaries: summaries, loading: ref(false),
+    recentVisible: () => recentVisible.value, syncMessages, syncFromState,
+    switchConversation, deleteConversation: remove, changeArchive, clearAllConversations: clear,
     updateConversation: update, closeModelSwitcher: () => {}, closeSettings: () => {}, t: key => key,
   }))!
   return { api, session, thread, scope, recentVisible, getStore, getSummaries, switchConversation, syncMessages, syncFromState, remove, clear, update }
 }
+
+it('moves a conversation between history tabs when archived and restored', async () => {
+  const { api } = setup()
+  await api.openHistoryPanel()
+  expect(api.historyItems.value.map(item => item.id)).toEqual(['old'])
+  await api.handleToggleArchive('old')
+  expect(api.historyItems.value).toEqual([])
+  api.historyArchived.value = true
+  expect(api.historyItems.value.map(item => item.id)).toEqual(['old'])
+  await api.handleToggleArchive('old')
+  expect(api.historyItems.value).toEqual([])
+  api.historyArchived.value = false
+  expect(api.historyItems.value.map(item => item.id)).toEqual(['old'])
+})
 
 it('refreshes recent conversations for the visible host and ignores a previous host response', async () => {
   const f = setup()

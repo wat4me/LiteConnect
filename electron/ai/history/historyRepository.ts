@@ -31,6 +31,7 @@ export type HistoryDatabase = Pick<AppDatabase,
 export const aiHistoryBackupKey = (historyId: string) => `ai-session-v1-backup:${historyId}`
 export const aiHistoryCollectionPrefix = (historyId: string) => `${MESSAGE_COLLECTION_PREFIX}${historyId}:`
 export const aiThreadCollection = (historyId: string, threadId: string) => `${aiHistoryCollectionPrefix(historyId)}${threadId}`
+export const aiDeletedThreadsKey = (historyId: string) => `ai-history-deleted:${historyId}`
 
 export const indexEntry = (record: Pick<AiHistoryRecord, 'id' | 'createdAt' | 'role'>): AiIndexMessage =>
   ({ id: record.id, createdAt: record.createdAt, role: record.role })
@@ -166,5 +167,6 @@ export function deleteAiHistoryStorage(db: HistoryDatabase, historyId: string): 
     for (const collection of db.listCollections(aiHistoryCollectionPrefix(historyId))) db.deleteCollection(collection)
     db.deleteSingleton(aiSessionKey(historyId))
     db.deleteSingleton(aiHistoryBackupKey(historyId))
+    db.deleteSingleton(aiDeletedThreadsKey(historyId))
   })
 }

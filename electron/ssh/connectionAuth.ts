@@ -88,6 +88,7 @@ export function targetConnectConfig(
   keepalive: Keepalive,
   onHostKeyReject: RejectHostKey,
   sock?: Duplex,
+  onHostKeyAccepted?: (fingerprint: string) => void,
 ): ConnectConfig {
   return {
     ...(sock ? { sock } : { host: connection.host, port: connection.port || 22 }),
@@ -101,7 +102,7 @@ export function targetConnectConfig(
     readyTimeout: 0,
     ...keepalive,
     hostVerifier: createHostVerifier(
-      knownHosts, connection.host, connection.port || 22, 'target', onHostKeyReject,
+      knownHosts, connection.host, connection.port || 22, 'target', onHostKeyReject, onHostKeyAccepted,
     ),
   }
 }

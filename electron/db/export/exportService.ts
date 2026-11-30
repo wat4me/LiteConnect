@@ -262,6 +262,7 @@ export class DbExportService {
         ok: true,
         filePath: finalPath,
         rowsWritten,
+        ...(streamResult.truncated ? { truncated: true } : {}),
       }
     } catch (err: any) {
       const code = err?.code || err?.category

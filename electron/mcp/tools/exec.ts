@@ -7,12 +7,14 @@ import { isValidUUID } from '../../utils/validation'
 import { clampConcurrency, clampJobTimeout, clampTimeout, mapPool, parseStdin } from '../args'
 import { mapThrown, toolError } from '../errors'
 import type { McpRuntimeHost, SessionRef } from '../runtimeHost'
+import type { McpExecSession } from '../ports'
 
 export async function execCommand(
   host: McpRuntimeHost,
   input: Record<string, unknown>,
   approvalMode: ApprovalMode,
   signal?: AbortSignal,
+  expectedSession?: McpExecSession,
 ): Promise<SshMcpToolResult> {
   if (signal?.aborted) return host.error('TOOL_FAILED', 'Exec cancelled')
   const validated = validateMcpCommand(input.command)
@@ -42,6 +44,9 @@ export async function execCommand(
   if ('isError' in targets) return targets
   if (targets.length === 0) {
     return host.error('SESSION_NOT_FOUND', 'No open sessions matched. Connect first, or pass connectMissing=true.')
+  }
+  if (expectedSession && (targets.length !== 1 || targets[0].sessionId !== expectedSession.sessionId || targets[0].generation !== expectedSession.generation)) {
+    return host.error('SESSION_STALE', 'The session covered by the remembered approval changed')
   }
 
   const allowed = await host.ensureCommandAllowed(

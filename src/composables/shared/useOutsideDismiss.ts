@@ -36,7 +36,7 @@ export function eventIsInsideRoots(
 
 export function useOutsideDismiss(
   open: WatchSource<boolean>,
-  onDismiss: () => void,
+  onDismiss: (escapeEvent?: KeyboardEvent) => void,
   getIgnoreRoots: () => Array<HTMLElement | null | undefined>,
 ): void {
   let attached = false
@@ -51,7 +51,7 @@ export function useOutsideDismiss(
     if (e.key !== 'Escape') return
     e.preventDefault()
     e.stopPropagation()
-    onDismiss()
+    onDismiss(e)
   }
 
   function detach() {

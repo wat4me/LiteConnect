@@ -1,22 +1,23 @@
 import { normalizeAiImages } from '../../../shared/aiImages'
 import { normalizeAiCompactionCount } from '../../../shared/aiCompaction'
+import { readAiOpenAiProtocol } from '../../../shared/aiProviderProtocol'
 import { aiToolGroupsFromHistory, normalizeAiToolGroups } from '../../../shared/aiToolCatalog'
 import { externalizeAiImages, hydrateAiImages, pruneAiImageFiles } from './imageStore'
 import { t } from '../../i18n/index'
 import type {
-  AiContextCheckpoint, AiConversationSummary, AiConversationThread, AiHistoryRecord,
+  AiContextCheckpoint, AiConversationHistoryAction, AiConversationMetadataPatch, AiConversationSummary, AiConversationThread, AiHistoryRecord,
   AiSaveConversationPayload, AiSaveConversationResult, AiSessionStore,
 } from '../../../shared/types/ai'
 import { getAppDatabase, sessionIdFromAiKey } from '../../store/appDatabase'
-import type { AiHistoryLimits, AiHistoryPrunePreview } from '../../../shared/aiHistoryLimits'
+import { MAX_AI_HISTORY_MAX_MESSAGES, MAX_AI_HISTORY_MAX_THREADS, type AiHistoryLimits, type AiHistoryPrunePreview } from '../../../shared/aiHistoryLimits'
 import {
-  applyAiHistoryIndexLimits, deleteAiHistoryStorage, deleteAiHistoryThread, indexEntry, indexThread,
+  aiDeletedThreadsKey, applyAiHistoryIndexLimits, deleteAiHistoryStorage, deleteAiHistoryThread, indexEntry, indexThread,
   readAiHistoryIndex, readAiHistoryStore, readAiHistoryThread, replaceAiHistoryThreadMessages,
   writeAiHistoryIndex, writeAiHistoryMessage, writeAiHistoryStore,
   type AiHistoryIndex,
 } from './historyRepository'
 import {
-  AI_HISTORY_TITLE_MAX, createEmptyThread, getActiveThread,
+  AI_HISTORY_TITLE_MAX, applyAiHistoryLimits, createEmptyThread, getActiveThread,
   normalizeAiContextFiles, normalizeAiHistoryRecord, normalizeContextCheckpoint,
   normalizeSessionStore, pruneEmptyThreads, recoverInterruptedAiSessionStore, titleFromMessages,
 } from './historyModel'
@@ -48,6 +49,10 @@ export async function readAiSessionStore(
 
 const aiStoreWriteChains = new Map<string, Promise<unknown>>()
 
+function deletedThreads(historyId: string): string[] {
+  return getAppDatabase().getSingleton<string[]>(aiDeletedThreadsKey(historyId)) ?? []
+}
+
 function runAiStoreTask<T>(sessionId: string, task: () => Promise<T>): Promise<T> {
   const prev = aiStoreWriteChains.get(sessionId) ?? Promise.resolve()
   const next = prev.then(task, task)
@@ -76,7 +81,8 @@ async function writeAiSessionStoreUnlocked(
   limits?: Partial<AiHistoryLimits>,
 ): Promise<AiSessionStore> {
   const database = getAppDatabase()
-  const normalized = normalizeSessionStore(store, limits)
+  const deleted = new Set(deletedThreads(sessionId))
+  const normalized = normalizeSessionStore({ ...store, threads: store.threads?.filter(thread => !deleted.has(thread.id)) }, limits)
   const snapshot = await externalizeAiImages(sessionId, normalized)
   // A timed-out shutdown may seal storage while attachment I/O is still pending.
   if (database.isOpen === false) return snapshot
@@ -142,7 +148,9 @@ export async function writeAiHistoryRecords(sessionId: string, records: AiHistor
  * Upsert one message: only its row plus the host index are rewritten, so streaming
  * checkpoints never parse or serialize the other conversations of the host.
  */
-export async function upsertAiHistoryRecord(sessionId: string, record: any, threadId?: string, limits?: Partial<AiHistoryLimits>): Promise<void> {
+export async function upsertAiHistoryRecord(
+  sessionId: string, record: any, threadId?: string, limits?: Partial<AiHistoryLimits>, draftOpenAiProtocol?: unknown,
+): Promise<void> {
   const next = normalizeAiHistoryRecord(record)
   await runAiStoreTask(sessionId, async () => {
     const database = getAppDatabase()
@@ -161,14 +169,17 @@ export async function upsertAiHistoryRecord(sessionId: string, record: any, thre
         : current.threads.find((item) => item.id === current!.activeThreadId) || current.threads[0]
       if (!thread && threadId) {
         const hasAnyMessages = current.threads.some((item) => item.messages.length > 0)
-        if (hasAnyMessages) throw new Error('AI conversation no longer exists')
+        if (hasAnyMessages || deletedThreads(sessionId).includes(threadId)) throw new Error('AI conversation no longer exists')
         for (const other of current.threads) deleteAiHistoryThread(database, sessionId, other.id)
         const at = next.createdAt || now
         thread = { ...indexThread(createEmptyThread(at)), id: threadId, createdAt: at, updatedAt: at }
+        const protocol = readAiOpenAiProtocol(draftOpenAiProtocol)
+        if (protocol) thread.openAiProtocol = protocol
         current.threads = [thread]
         current.activeThreadId = threadId
       }
       if (!thread) throw new Error('AI conversation no longer exists')
+      if (thread.archived) throw new Error('Restore the archived conversation before continuing')
       const position = thread.messages.findIndex((entry) => entry.id === next.id)
       if (position >= 0) {
         const checkpointPosition = thread.contextCheckpoint
@@ -224,7 +235,7 @@ export async function writeAiContextCheckpoint(
 export async function updateAiConversationMetadata(
   historyId: string,
   threadId: string,
-  patch: { customTitle?: string | null; pinned?: boolean },
+  patch: AiConversationMetadataPatch,
   limits?: Partial<AiHistoryLimits>,
 ): Promise<AiSessionStore> {
   const updated = await mutateAiSessionStore(historyId, (store) => {
@@ -241,6 +252,12 @@ export async function updateAiConversationMetadata(
       if (typeof patch.pinned !== 'boolean') throw new Error('Invalid AI conversation pin state')
       if (patch.pinned) thread.pinned = true
       else delete thread.pinned
+    }
+    if (Object.prototype.hasOwnProperty.call(patch, 'openAiProtocol')) {
+      const protocol = readAiOpenAiProtocol(patch.openAiProtocol)
+      if (thread.archived || (!protocol && patch.openAiProtocol !== null)) throw new Error(t('ai.conversationApiUpdateFailed'))
+      if (protocol) thread.openAiProtocol = protocol
+      else delete thread.openAiProtocol
     }
   }, limits)
   return normalizeSessionStore(updated, limits)
@@ -260,6 +277,9 @@ export async function createNewConversationAtomic(
     const activeId = typeof payload.threadId === 'string' && payload.threadId
       ? payload.threadId
       : store.activeThreadId
+    if (payload.threadId && (deletedThreads(sessionId).includes(activeId) || store.threads.some(thread => thread.id === activeId && thread.archived))) {
+      throw new Error('AI conversation is no longer editable')
+    }
     let active = store.threads.find((t) => t.id === activeId) || store.threads[0]
 
     if (!active) {
@@ -299,6 +319,7 @@ export function summarizeAiSessionStore(store: AiSessionStore): AiConversationSu
       title: thread.title,
       ...(thread.customTitle ? { customTitle: thread.customTitle } : {}),
       ...(thread.pinned ? { pinned: true } : {}),
+      ...(thread.archived ? { archived: true } : {}),
       createdAt: thread.createdAt,
       updatedAt: thread.updatedAt,
       messageCount: thread.messages.length,
@@ -316,6 +337,7 @@ function summarizeIndex(index: AiHistoryIndex): AiConversationSummary {
       title: thread.title,
       ...(thread.customTitle ? { customTitle: thread.customTitle } : {}),
       ...(thread.pinned ? { pinned: true } : {}),
+      ...(thread.archived ? { archived: true } : {}),
       createdAt: thread.createdAt,
       updatedAt: thread.updatedAt,
       messageCount: thread.messages.length,
@@ -327,6 +349,65 @@ function summarizeIndex(index: AiHistoryIndex): AiConversationSummary {
 export function readAiConversationSummaries(historyId: string): AiConversationSummary['threads'] {
   const { index } = readAiHistoryIndex(getAppDatabase(), historyId)
   return index ? summarizeIndex(index).threads : []
+}
+
+/** Update one thread under the same write lock as message saves. */
+export function changeAiConversationHistory(
+  historyId: string,
+  threadId: string,
+  action: AiConversationHistoryAction,
+  assertIdle: () => void,
+  limits?: Partial<AiHistoryLimits>,
+): Promise<AiSaveConversationResult> {
+  return runAiStoreTask(historyId, async () => {
+    assertIdle()
+    const database = getAppDatabase()
+    const { index } = readAiHistoryIndex(database, historyId)
+    const thread = index?.threads.find(item => item.id === threadId)
+    if (!index || !thread || !thread.messages.length) throw new Error('AI conversation no longer exists')
+    const wasActive = index.activeThreadId === threadId
+    database.transaction(() => {
+      if (action === 'delete') {
+        index.threads = index.threads.filter(item => item.id !== threadId)
+        deleteAiHistoryThread(database, historyId, threadId)
+        // A stale window may still try to save the deleted thread as a draft.
+        database.setSingleton(aiDeletedThreadsKey(historyId), [...deletedThreads(historyId), threadId])
+      } else if (action === 'archive') {
+        thread.archived = true
+      } else {
+        delete thread.archived
+        thread.updatedAt = Date.now()
+        const candidate = { ...index, threads: index.threads.map(item => ({ ...item })) }
+        applyAiHistoryLimits(candidate, limits)
+        if (!candidate.threads.some(item => item.id === threadId)) throw new Error(t('notice.aiRestoreHistoryLimit'))
+      }
+      if (wasActive && action !== 'restore') {
+        const next = index.threads.filter(item => !item.archived).sort((a, b) => b.updatedAt - a.updatedAt)[0]
+        if (next) index.activeThreadId = next.id
+        else {
+          const draft = indexThread(createEmptyThread())
+          index.threads.push(draft)
+          index.activeThreadId = draft.id
+        }
+      }
+      writeAiHistoryIndex(database, historyId, index)
+    })
+    if (action === 'delete') {
+      const { store } = readAiHistoryStore(database, historyId, {
+        maxThreads: MAX_AI_HISTORY_MAX_THREADS, maxMessages: MAX_AI_HISTORY_MAX_MESSAGES,
+      })
+      try { await pruneAiImageFiles(historyId, store) } catch (error) { console.warn('Failed to prune AI image attachments:', error) }
+    }
+    const result: AiSaveConversationResult = summarizeIndex(index)
+    if (wasActive && action !== 'restore') {
+      const active = readAiHistoryThread(database, historyId, index, index.activeThreadId, limits)
+      if (active) {
+        const snapshot: AiSessionStore = { version: 1, activeThreadId: active.id, defaultContextFiles: index.defaultContextFiles, threads: [active] }
+        result.thread = (await hydrateAiImages(historyId, snapshot, active.id)).threads[0]
+      }
+    }
+    return result
+  })
 }
 
 /**
@@ -351,8 +432,12 @@ export async function saveAiConversation(
       .filter((item): item is AiHistoryRecord => Boolean(item))
       .sort((a, b) => a.createdAt - b.createdAt)
     const { index } = readAiHistoryIndex(database, historyId)
-    if (selectId !== undefined && index && !index.threads.some((thread) => thread.id === selectId)) {
+    if (selectId !== undefined && index && !index.threads.some((thread) => thread.id === selectId && !thread.archived)) {
       return summarizeIndex(index)
+    }
+    const existing = index?.threads.find(thread => thread.id === threadId)
+    if (existing?.archived || (!existing && deletedThreads(historyId).includes(threadId))) {
+      throw new Error('AI conversation is no longer editable')
     }
     const stored = await externalizeRecords(historyId, records)
     if (database.isOpen === false) {
@@ -370,6 +455,8 @@ export async function saveAiConversation(
       if (!thread) {
         const at = records[0]?.createdAt || Date.now()
         thread = { ...indexThread(createEmptyThread(at)), id: threadId, createdAt: at, updatedAt: at, contextFiles: normalizeAiContextFiles(payload.contextFiles) }
+        const protocol = readAiOpenAiProtocol(payload.draftOpenAiProtocol)
+        if (protocol) thread.openAiProtocol = protocol
         next.threads.push(thread)
       }
       const previous = thread.messages

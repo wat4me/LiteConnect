@@ -1,5 +1,7 @@
+import { EventEmitter } from 'node:events'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Connection, PendingHostKey, SSHCallbacks } from './types'
+import { sshTransportProfile } from './connectionService'
 
 vi.mock('electron', () => ({
   app: {
@@ -180,6 +182,77 @@ describe('SSHManager host-key confirm + generation', () => {
     manager.disconnect(sid)
     expect((manager as any).getSessionEpoch(sid)).toBe(e1 + 1)
     expect((manager as any).getSessionEpoch(sid) === e1).toBe(false)
+  })
+
+  it('opens a user terminal on the AI transport and closes it independently', async () => {
+    const transportId = 'ai-transport'
+    const connection = { ...fakeConnection(), x11Mode: 'off' } satisfies Connection
+    const makeStream = () => Object.assign(new EventEmitter(), {
+      stderr: new EventEmitter(), writable: true, write: vi.fn(), close: vi.fn(),
+    })
+    const firstStream = makeStream()
+    const secondStream = makeStream()
+    const client = {
+      end: vi.fn(),
+      shell: vi.fn()
+        .mockImplementationOnce((_options, ready) => ready(null, firstStream))
+        .mockImplementationOnce((_options, ready) => ready(null, secondStream)),
+    }
+    const callbacks = fakeCallbacks()
+    ;(manager as any).sessions.set(transportId, {
+      id: transportId, connectionId: connection.id, client, transportProfile: sshTransportProfile(connection),
+    })
+
+    await expect(manager.openWorkspaceTerminal(transportId, { ...connection, username: 'other' }, callbacks))
+      .resolves.toBeUndefined()
+    expect(client.shell).not.toHaveBeenCalled()
+
+    const terminalId = (await manager.openWorkspaceTerminal(transportId, connection, callbacks))!
+    expect(terminalId).not.toBe(transportId)
+    expect(client.shell).toHaveBeenCalledOnce()
+    firstStream.emit('data', Buffer.from('prompt'))
+    expect(callbacks.onData).toHaveBeenCalledWith(terminalId, 'prompt')
+    expect(manager.write(terminalId, 'exit\n')).toBe(true)
+    expect(firstStream.write).toHaveBeenCalledWith('exit\n')
+    expect(manager.write(transportId, 'exit\n')).toBe(false)
+    expect(manager.discardDeadSession(transportId)).toBe(false)
+
+    manager.disconnect(terminalId)
+    expect(firstStream.close).toHaveBeenCalledOnce()
+    expect(manager.hasSession(terminalId)).toBe(false)
+    expect(manager.hasSession(transportId)).toBe(true)
+    expect(client.end).not.toHaveBeenCalled()
+
+    const nextTerminalId = (await manager.openWorkspaceTerminal(transportId, connection, callbacks))!
+    manager.disconnect(transportId)
+    expect(secondStream.close).toHaveBeenCalledOnce()
+    expect(callbacks.onClose).toHaveBeenCalledWith(nextTerminalId)
+    expect(manager.hasSession(nextTerminalId)).toBe(false)
+    expect(client.end).toHaveBeenCalledOnce()
+  })
+
+  it('closes a PTY that arrives after the user cancels opening a shared terminal', async () => {
+    const transportId = 'ai-transport'
+    const connection = { ...fakeConnection(), x11Mode: 'off' } satisfies Connection
+    const controller = new AbortController()
+    let shellReady!: (error: null, stream: unknown) => void
+    const client = {
+      end: vi.fn(),
+      shell: vi.fn((_options, ready) => { shellReady = ready }),
+    }
+    ;(manager as any).sessions.set(transportId, {
+      id: transportId, connectionId: connection.id, client, transportProfile: sshTransportProfile(connection),
+    })
+    const opening = manager.openWorkspaceTerminal(transportId, connection, { ...fakeCallbacks(), signal: controller.signal })
+    const rejected = expect(opening).rejects.toThrow(/cancel/i)
+    await vi.waitFor(() => expect(client.shell).toHaveBeenCalledOnce())
+    controller.abort()
+    await rejected
+    const stream = Object.assign(new EventEmitter(), { close: vi.fn() })
+    shellReady(null, stream)
+    await vi.waitFor(() => expect(stream.close).toHaveBeenCalledOnce())
+    expect(manager.listSessionSnapshots()).toHaveLength(1)
+    expect(client.end).not.toHaveBeenCalled()
   })
 
   it('opens trusted raw exec without PTY and destroys a late stale channel', async () => {

@@ -1,15 +1,22 @@
 <script setup lang="ts">
-import { defineAsyncComponent, h, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, h, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import AppIcon from '../components/icons/AppIcon.vue'
 import DbNavTree from '../components/database/DbNavTree.vue'
 import DbNavContextMenu from '../components/database/DbNavContextMenu.vue'
 import DbConnectionDialog from '../components/database/DbConnectionDialog.vue'
 import DbCreateDatabaseDialog from '../components/database/DbCreateDatabaseDialog.vue'
+import DbDropStatusBar from '../components/database/DbDropStatusBar.vue'
+import ToolbarDropdown from '../components/common/ToolbarDropdown.vue'
 import { useI18n } from 'vue-i18n'
 import { formatBytes } from '@shared/formatBytes'
 import { useDbWorkspace } from '../composables/database/useDbWorkspace'
 import { appConfirm } from '../composables/app/useAppDialog'
 import type { DbScriptProgress } from '@shared/types/database'
+
+const props = withDefaults(defineProps<{
+  titlebarTarget?: HTMLElement | null
+  toolbarVisible?: boolean
+}>(), { toolbarVisible: true })
 
 const { t } = useI18n()
 
@@ -30,9 +37,12 @@ const DbTableWorkspace = defineAsyncComponent({
 const {
   dbRootRef,
   session,
+  liveSessionCount,
+  liveSessions,
+  switchLiveConnection,
   engineLabel,
   openQueryTab,
-  disconnectSession,
+  disconnectConnection,
   connections,
   loading,
   connectingId,
@@ -43,6 +53,8 @@ const {
   isConnFocused,
   isConnExpanded,
   isDbExpanded,
+  hasExpandedDatabases,
+  collapseDatabases,
   databasesOf,
   tablesFor,
   treeDbKey,
@@ -101,11 +113,11 @@ const {
   exportTableAllCsv,
   copyResultCell,
   toggleDataSort,
-  applyWhereFilter,
+  applyTableCriteria,
+  refreshDataPage,
   changeDataPage,
   jumpDataPage,
   changeDataPageSize,
-  loadDataPage,
   setTablePanel,
   startInsertRow,
   saveDirtyRows,
@@ -122,28 +134,14 @@ const {
   footerStatus,
   navMenu,
   closeContextMenu,
-  menuConnConnect,
-  menuConnDisconnect,
-  menuConnRefresh,
-  menuConnCopyHost,
-  menuConnEdit,
-  menuConnDelete,
-  menuConnCreateDatabase,
+  runMenuAction,
+  dropPending,
+  dropStatus,
+  dismissDropStatus,
   createDbTarget,
   createDbCreating,
   executeCreateDatabase,
   closeCreateDatabaseDialog,
-  menuDbNewQuery,
-  menuDbRefresh,
-  menuDbCopyName,
-  menuTableViewData,
-  menuTableStructure,
-  menuTableSelect,
-  menuTableCount,
-  menuTableDescribe,
-  menuTableCopyName,
-  menuTableCopyQualified,
-  menuTableCopySelect,
   showForm,
   form,
   editingId,
@@ -157,7 +155,19 @@ const {
   groups,
   exportConnections,
   importConnections,
-} = useDbWorkspace()
+} = useDbWorkspace({ importSqlScript })
+
+const narrowWorkspace = ref(false)
+const navPreference = ref<boolean>()
+const navVisible = computed(() => navPreference.value ?? (!session.value || !narrowWorkspace.value))
+const showTabConnections = computed(() => new Set(tabs.value.map((tab) => tab.connectionId)).size > 1)
+const onlineConnectionItems = computed(() => Object.values(liveSessions.value).map((live) => ({
+  id: live.connectionId,
+  label: `${live.connectionName} · ${engineLabel(live.engine)}`,
+  title: connectionMetaOf(live.connectionId),
+  icon: 'database' as const,
+})))
+let workspaceObserver: ResizeObserver | undefined
 
 /** Query tab rename UI state (keyboard-accessible) */
 const renamingTabId = ref<string | null>(null)
@@ -168,11 +178,12 @@ const scriptStatus = ref<{ state: DbScriptProgress['state']; text: string } | nu
 let stopScriptProgress: (() => void) | null = null
 let pendingScriptProgress: DbScriptProgress | null = null
 
-async function importSqlScript() {
-  const live = session.value
+async function importSqlScript(target?: { connectionId: string; database: string }) {
+  const live = target ? getLiveSession(target.connectionId) : session.value
   if (!live || scriptJobId.value || scriptPreparing.value) return
   const query = activeQueryTab.value
-  const database = (query?.connectionId === live.connectionId ? query.database : '') || live.database || undefined
+  const database = target?.database
+    ?? ((query?.connectionId === live.connectionId ? query.database : '') || live.database || undefined)
   scriptPreparing.value = true
   try {
     const file = await window.LiteConnect.dbSelectSqlScript()
@@ -244,9 +255,20 @@ function updateScriptProgress(progress: DbScriptProgress) {
 
 onMounted(() => {
   stopScriptProgress = window.LiteConnect.onDbScriptProgress(updateScriptProgress)
+  const root = dbRootRef.value
+  if (root) {
+    narrowWorkspace.value = root.clientWidth < 860
+    workspaceObserver = new ResizeObserver(([entry]) => {
+      narrowWorkspace.value = entry.contentRect.width < 860
+    })
+    workspaceObserver.observe(root)
+  }
 })
 
-onBeforeUnmount(() => stopScriptProgress?.())
+onBeforeUnmount(() => {
+  stopScriptProgress?.()
+  workspaceObserver?.disconnect()
+})
 
 let renameInputEl: HTMLInputElement | null = null
 function setRenameInput(el: unknown) {
@@ -286,68 +308,88 @@ function onQueryTabTitleKeydown(e: KeyboardEvent, tabId: string, title: string) 
 <template>
   <div ref="dbRootRef" class="bk-root">
     <div class="bk-workspace">
-      <header class="bk-topbar">
-        <div class="bk-topbar-left">
-          <span
-            class="bk-engine-badge sm"
-            :class="
-              session?.engine === 'postgres'
-                ? 'postgres'
-                : session?.engine === 'oracle'
-                  ? 'oracle'
-                  : 'mysql'
-            "
-          >
-            {{ session ? engineLabel(session.engine || 'mysql') : t('database.title') }}
-          </span>
-          <template v-if="session">
-            <strong class="bk-conn-name">{{ session.connectionName }}</strong>
-            <span class="bk-top-meta">{{ session.username }}@{{ session.host }}:{{ session.port }}</span>
-          </template>
-          <span v-else class="bk-top-meta">{{ t('database.navTitle') }}</span>
+      <Teleport :to="props.titlebarTarget" :disabled="!props.titlebarTarget">
+        <div v-if="props.toolbarVisible" class="bk-topbar" :class="{ 'bk-topbar--titlebar': props.titlebarTarget }">
+          <div class="bk-topbar-left">
+            <button
+              type="button"
+              class="ui-icon-btn ui-icon-btn-sm ui-icon-btn-ghost nav-toggle"
+              :class="{ 'is-open': navVisible }"
+              aria-controls="database-navigator"
+              :aria-expanded="navVisible"
+              :aria-label="t('database.navTitle')"
+              :title="t('database.navTitle')"
+              @click="navPreference = !navVisible"
+            >
+              <AppIcon name="split-left" size="sm" />
+            </button>
+            <h1>{{ t('database.title') }}</h1>
+            <ToolbarDropdown
+              v-if="liveSessionCount > 1"
+              class="bk-connection-switcher"
+              :label="session?.connectionName || t('database.nav.switchConnection')"
+              :aria-label="t('database.nav.switchConnection')"
+              :model-value="session?.connectionId || ''"
+              :items="onlineConnectionItems"
+              trigger-class="ui-btn-sm ui-btn-ghost"
+              teleport
+              @select="switchLiveConnection"
+            />
+            <span v-if="session" class="bk-engine-badge" :title="connectionMetaOf(session.connectionId)">
+              <span class="bk-live-dot" aria-hidden="true" />
+              {{ engineLabel(session.engine || 'mysql') }}
+            </span>
+          </div>
+          <div class="bk-topbar-right">
+            <button
+              type="button"
+              class="ui-btn ui-btn-ghost ui-btn-sm"
+              v-if="session"
+              :title="t('database.newQuery')"
+              :aria-label="t('database.newQuery')"
+              @click="openQueryTab()"
+            >
+              <AppIcon name="plus" size="sm" />
+              <span class="btn-text">{{ t('database.newQuery') }}</span>
+            </button>
+            <button
+              type="button"
+              class="ui-btn ui-btn-ghost ui-btn-sm"
+              v-if="session"
+              :disabled="scriptPreparing || !!scriptJobId"
+              :title="t('database.importSql')"
+              :aria-label="t('database.importSql')"
+              @click="importSqlScript()"
+            >
+              <AppIcon name="upload" size="sm" />
+              <span class="btn-text">{{ t('database.importSql') }}</span>
+            </button>
+            <button
+              v-if="scriptJobId"
+              type="button"
+              class="ui-btn ui-btn-sm ui-btn-danger"
+              :title="t('database.cancelImport')"
+              :aria-label="t('database.cancelImport')"
+              @click="cancelSqlScript"
+            >
+              <AppIcon name="stop" size="sm" />
+              <span class="btn-text">{{ t('database.cancelImport') }}</span>
+            </button>
+            <button
+              v-if="session"
+              type="button"
+              class="ui-btn ui-btn-sm ui-btn-ghost"
+              :title="t('database.disconnectCurrentTitle', { name: session.connectionName })"
+              :aria-label="t('database.disconnectCurrent')"
+              @click="disconnectConnection(session.connectionId)"
+            >
+              <AppIcon name="unplug" size="sm" />
+              <span class="btn-text">{{ t('database.disconnectCurrent') }}</span>
+            </button>
+          </div>
         </div>
-        <div class="bk-topbar-right">
-          <button
-            type="button"
-            class="ui-btn ui-btn-ghost ui-btn-sm"
-            :disabled="!session"
-            :title="t('database.newQuery')"
-            @click="openQueryTab()"
-          >
-            <AppIcon name="sql" size="sm" />
-            <span class="btn-text">{{ t('database.newQuery') }}</span>
-          </button>
-          <button
-            type="button"
-            class="ui-btn ui-btn-ghost ui-btn-sm"
-            :disabled="!session || scriptPreparing || !!scriptJobId"
-            :title="t('database.importSql')"
-            @click="importSqlScript"
-          >
-            <AppIcon name="upload" size="sm" />
-            <span class="btn-text">{{ t('database.importSql') }}</span>
-          </button>
-          <button
-            v-if="scriptJobId"
-            type="button"
-            class="ui-btn ui-btn-sm ui-btn-danger"
-            :title="t('database.cancelImport')"
-            @click="cancelSqlScript"
-          >
-            {{ t('database.cancelImport') }}
-          </button>
-          <button
-            v-if="session"
-            type="button"
-            class="ui-btn ui-btn-sm ui-btn-danger"
-            :title="t('database.disconnectCurrentTitle', { name: session.connectionName })"
-            @click="disconnectSession()"
-          >
-            <span class="btn-text">{{ t('database.disconnectCurrent') }}</span>
-            <span class="btn-text-short" aria-hidden="true">{{ t('database.disconnectShort') }}</span>
-          </button>
-        </div>
-      </header>
+      </Teleport>
+      <DbDropStatusBar v-if="dropStatus" :status="dropStatus" @dismiss="dismissDropStatus" />
       <div v-if="scriptStatus" class="bk-script-status" :class="{ failed: scriptStatus.state === 'failed' }">
         <span role="status">{{ scriptStatus.text }}</span>
         <button
@@ -364,6 +406,8 @@ function onQueryTabTitleKeydown(e: KeyboardEvent, tabId: string, title: string) 
 
       <div class="bk-main">
         <DbNavTree
+          v-show="navVisible"
+          id="database-navigator"
           :connections="connections"
           :loading="loading"
           :connecting-id="connectingId"
@@ -374,17 +418,20 @@ function onQueryTabTitleKeydown(e: KeyboardEvent, tabId: string, title: string) 
           :is-conn-focused="isConnFocused"
           :is-conn-expanded="isConnExpanded"
           :is-db-expanded="isDbExpanded"
+          :has-expanded-databases="hasExpandedDatabases"
           :databases-of="databasesOf"
           :tables-for="tablesFor"
           :tree-db-key="treeDbKey"
           @create="openCreate"
           @toggle-connection="toggleConnection"
           @connect="connect"
+          @disconnect="disconnectConnection"
           @edit="openEdit"
           @remove="removeConnection"
           @export="exportConnections(false)"
           @import="importConnections"
           @expand-database="(id, db) => expandDatabase(id, db)"
+          @collapse-databases="collapseDatabases"
           @reload-tables="reloadTables"
           @table-click="onTableClick"
           @conn-context="onConnContext"
@@ -395,10 +442,25 @@ function onQueryTabTitleKeydown(e: KeyboardEvent, tabId: string, title: string) 
         <div class="bk-editor">
           <template v-if="!session">
             <div class="bk-tab-empty welcome">
-              <AppIcon name="database" size="hero" />
-              <p class="welcome-title">{{ t('database.welcomeTitle') }}</p>
-              <p class="welcome-desc">{{ t('database.welcomeDesc') }}</p>
-              <button type="button" class="ui-btn ui-btn-primary" @click="openCreate">{{ t('database.newConnection') }}</button>
+              <span class="welcome-icon" aria-hidden="true"><AppIcon name="database" size="2xl" /></span>
+              <template v-if="loading">
+                <p class="welcome-desc" role="status">{{ t('common.loading') }}</p>
+              </template>
+              <template v-else-if="connections.length">
+                <h2 class="welcome-title">{{ t('database.welcomeTitle') }}</h2>
+                <p class="welcome-desc">{{ t('database.welcomeDesc') }}</p>
+                <button v-if="!navVisible" type="button" class="ui-btn ui-btn-primary" @click="navPreference = true">
+                  {{ t('database.navTitle') }}
+                </button>
+              </template>
+              <template v-else>
+                <h2 class="welcome-title">{{ t('database.emptyTitle') }}</h2>
+                <p class="welcome-desc">{{ t('database.emptyDescription') }}</p>
+                <button type="button" class="ui-btn ui-btn-primary" @click="openCreate">
+                  <AppIcon name="plus" size="sm" />
+                  {{ t('database.newConnection') }}
+                </button>
+              </template>
             </div>
           </template>
           <template v-else>
@@ -419,12 +481,7 @@ function onQueryTabTitleKeydown(e: KeyboardEvent, tabId: string, title: string) 
                 @click="activateTab(tab.id)"
                 @keydown="tab.kind === 'query' ? onQueryTabTitleKeydown($event, tab.id, tab.title) : undefined"
               >
-                <span class="bk-tab-kind" :class="tab.kind">
-                  {{ tab.kind === 'query' ? t('database.tabQuery') : t('database.tabTable') }}
-                </span>
-                <span class="bk-tab-conn" :title="connectionMetaOf(tab.connectionId)">
-                  {{ connectionNameOf(tab.connectionId) }}
-                </span>
+                <AppIcon class="bk-tab-kind" :name="tab.kind === 'query' ? 'sql' : 'table'" size="sm" aria-hidden="true" />
                 <template v-if="tab.kind === 'query' && renamingTabId === tab.id">
                   <input
                     :ref="setRenameInput"
@@ -447,6 +504,9 @@ function onQueryTabTitleKeydown(e: KeyboardEvent, tabId: string, title: string) 
                     tab.kind === 'query' ? beginRenameQueryTab(tab.id, tab.title) : undefined
                   "
                 >{{ tabBarTitle(tab) }}</span>
+                <span v-if="showTabConnections" class="bk-tab-conn" :title="connectionMetaOf(tab.connectionId)">
+                  {{ connectionNameOf(tab.connectionId) }}
+                </span>
                 <span
                   v-if="tab.kind === 'query' && tab.inTransaction"
                   class="bk-tab-tx"
@@ -521,13 +581,12 @@ function onQueryTabTitleKeydown(e: KeyboardEvent, tabId: string, title: string) 
               :tab="activeTab"
               :connection-name="connectionNameOf(activeTab.connectionId)"
               :connection-meta="connectionMetaOf(activeTab.connectionId)"
-              :dialect="dialectOf(activeTab.connectionId)"
               @set-panel="setTablePanel"
               @sort="toggleDataSort"
               @page-delta="changeDataPage"
               @jump-page="jumpDataPage"
               @page-size="changeDataPageSize"
-              @refresh="loadDataPage(activeTab.id)"
+              @refresh="refreshDataPage"
               @refresh-structure="loadStructure(activeTab.id)"
               @start-insert="startInsertRow"
               @save-dirty="saveDirtyRows"
@@ -537,7 +596,7 @@ function onQueryTabTitleKeydown(e: KeyboardEvent, tabId: string, title: string) 
               @export-csv="exportActiveResultCsv"
               @export-json="exportActiveResultJson"
               @export-all="exportTableAllCsv"
-              @where-filter="applyWhereFilter"
+              @apply-criteria="applyTableCriteria"
               @toggle-select="toggleSelectRow"
               @start-edit="startEditCell"
               @edit-keydown="onEditCellKeydown"
@@ -550,32 +609,18 @@ function onQueryTabTitleKeydown(e: KeyboardEvent, tabId: string, title: string) 
         </div>
       </div>
 
-      <footer class="bk-statusbar">{{ footerStatus }}</footer>
+      <footer v-if="liveSessionCount" class="bk-statusbar" :title="footerStatus">{{ footerStatus }}</footer>
     </div>
 
     <DbNavContextMenu
       v-if="navMenu"
       :menu="navMenu"
       :is-conn-active="isConnActive"
+      :script-busy="scriptPreparing || !!scriptJobId"
+      :drop-busy="dropPending"
+      :engine-of="dialectOf"
       @dismiss="closeContextMenu"
-      @conn-connect="menuConnConnect"
-      @conn-disconnect="menuConnDisconnect"
-      @conn-refresh="menuConnRefresh"
-      @conn-copy-host="menuConnCopyHost"
-      @conn-edit="menuConnEdit"
-      @conn-delete="menuConnDelete"
-      @conn-create-database="menuConnCreateDatabase"
-      @db-new-query="menuDbNewQuery"
-      @db-refresh="menuDbRefresh"
-      @db-copy-name="menuDbCopyName"
-      @table-view-data="menuTableViewData"
-      @table-structure="menuTableStructure"
-      @table-select="menuTableSelect"
-      @table-count="menuTableCount"
-      @table-describe="menuTableDescribe"
-      @table-copy-name="menuTableCopyName"
-      @table-copy-qualified="menuTableCopyQualified"
-      @table-copy-select="menuTableCopySelect"
+      @action="runMenuAction"
     />
 
     <DbConnectionDialog
@@ -616,57 +661,68 @@ function onQueryTabTitleKeydown(e: KeyboardEvent, tabId: string, title: string) 
   font-family: var(--font-sans);
   --font-mono: var(--db-font-family, 'Cascadia Code', 'Fira Code', Consolas, monospace);
   container-type: inline-size;
-  container-name: db-shell;
 }
 
 .bk-tab-empty.welcome {
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
+  padding: 20px;
   color: var(--text-secondary);
 }
 
 .welcome-title {
   margin: 8px 0 0;
-  font-size: var(--font-section);
-  font-weight: 600;
+  font-size: calc(21px * var(--ui-font-scale));
+  font-weight: 650;
+  text-align: center;
   color: var(--text-primary);
 }
 
 .welcome-desc {
   margin: 0 0 8px;
-  font-size: var(--font-ui-sm);
-  max-width: 280px;
+  font-size: var(--font-ui);
+  max-width: 320px;
   text-align: center;
   line-height: 1.45;
 }
 
+.welcome-icon {
+  display: grid;
+  place-items: center;
+  width: 54px;
+  height: 54px;
+  border: 1px solid color-mix(in srgb, var(--accent) 23%, var(--border-color));
+  border-radius: 14px;
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+
 .bk-engine-badge {
-  font-size: var(--font-caption);
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  padding: 2px 7px;
-  border-radius: 4px;
-  background: #f6ad551a;
-  color: #ed8936;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-inline-start: 1px solid var(--border-color);
+  padding-inline-start: 10px;
+  color: var(--text-secondary);
+  font-size: var(--font-ui-sm);
+  white-space: nowrap;
 }
 
-.bk-engine-badge.mysql {
-  background: #f6ad551a;
-  color: #ed8936;
+.bk-live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--success);
 }
 
-.bk-engine-badge.postgres {
-  background: #63b3ed1a;
-  color: #3182ce;
+.bk-connection-switcher {
+  flex: 0 1 auto;
+  max-width: min(200px, 32cqi);
 }
 
-.bk-engine-badge.oracle {
-  background: #fc81811a;
-  color: #c53030;
-}
-
-.bk-engine-badge.sm {
-  font-size: 9px;
+.bk-connection-switcher + .bk-engine-badge {
+  padding-inline-start: 0;
+  border-inline-start: 0;
 }
 
 .bk-workspace {
@@ -677,8 +733,8 @@ function onQueryTabTitleKeydown(e: KeyboardEvent, tabId: string, title: string) 
 }
 
 .bk-topbar {
-  height: 40px;
-  min-height: 40px;
+  height: 44px;
+  min-height: 44px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -688,6 +744,25 @@ function onQueryTabTitleKeydown(e: KeyboardEvent, tabId: string, title: string) 
   background: var(--bg-secondary);
   flex-wrap: nowrap;
   min-width: 0;
+}
+
+.bk-topbar--titlebar {
+  height: 100%;
+  min-height: 0;
+  gap: 24px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.bk-topbar--titlebar button,
+.bk-topbar--titlebar .bk-connection-switcher {
+  -webkit-app-region: no-drag;
+}
+
+.bk-topbar--titlebar button,
+.bk-topbar--titlebar :deep(.dropdown-trigger) {
+  max-height: 32px;
 }
 
 .bk-topbar-left,
@@ -707,26 +782,27 @@ function onQueryTabTitleKeydown(e: KeyboardEvent, tabId: string, title: string) 
   flex-shrink: 0;
 }
 
-.bk-topbar-right .btn-text-short {
-  display: none;
+.bk-topbar h1 {
+  margin: 0;
+  font-size: var(--font-section);
+  font-weight: 650;
+  white-space: nowrap;
 }
 
-@container db-shell (max-width: 860px) {
-  .bk-top-meta {
-    display: none;
-  }
+.nav-toggle.is-open {
+  color: var(--accent);
+  background: var(--accent-bg);
 }
 
-@container db-shell (max-width: 720px) {
-  .bk-conn-name {
+@container (max-width: 690px) {
+  .bk-connection-switcher + .bk-engine-badge {
     display: none;
   }
+
   .bk-topbar-right .btn-text {
     display: none;
   }
-  .bk-topbar-right .btn-text-short {
-    display: inline;
-  }
+
   .bk-topbar-right .ui-btn-sm {
     padding: 0 8px;
   }
@@ -753,23 +829,6 @@ function onQueryTabTitleKeydown(e: KeyboardEvent, tabId: string, title: string) 
   color: var(--text-primary);
 }
 
-.bk-conn-name {
-  font-size: var(--font-ui);
-  font-weight: 600;
-}
-
-.bk-top-meta {
-  font-size: var(--font-ui-sm);
-  color: var(--text-secondary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.plus {
-  font-weight: 700;
-}
-
 .bk-main {
   flex: 1;
   min-height: 0;
@@ -787,8 +846,8 @@ function onQueryTabTitleKeydown(e: KeyboardEvent, tabId: string, title: string) 
 .bk-tabs {
   display: flex;
   align-items: flex-end;
-  gap: 1px;
-  padding: 4px 6px 0;
+  gap: 2px;
+  padding: 4px 8px 0;
   background: var(--bg-secondary);
   border-bottom: 1px solid var(--border-color);
   overflow-x: auto;
@@ -799,8 +858,9 @@ function onQueryTabTitleKeydown(e: KeyboardEvent, tabId: string, title: string) 
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  max-width: 180px;
-  height: 30px;
+  flex: 0 0 auto;
+  max-width: 232px;
+  height: 32px;
   padding: 0 10px;
   border: 1px solid transparent;
   border-bottom: none;
@@ -817,7 +877,7 @@ function onQueryTabTitleKeydown(e: KeyboardEvent, tabId: string, title: string) 
   background: var(--tab-hover-surface);
 }
 
-.bk-tab.active {
+.bk-tab.active:not(.add) {
   background: var(--bg-primary);
   color: var(--text-primary);
   border-color: var(--border-color);
@@ -829,30 +889,12 @@ function onQueryTabTitleKeydown(e: KeyboardEvent, tabId: string, title: string) 
 }
 
 .bk-tab-kind {
-  width: 16px;
-  height: 16px;
-  border-radius: 3px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 9px;
-  font-weight: 800;
+  color: var(--text-secondary);
   flex-shrink: 0;
 }
 
-.bk-tab-kind.query {
-  background: #68d39133;
-  color: #68d391;
-}
-
-.bk-tab-kind.data {
-  background: #63b3ed33;
-  color: #63b3ed;
-}
-
-.bk-tab-kind.structure {
-  background: #f6ad5533;
-  color: #f6ad55;
+.bk-tab.active .bk-tab-kind {
+  color: var(--accent);
 }
 
 .bk-tab-conn {
@@ -917,7 +959,6 @@ function onQueryTabTitleKeydown(e: KeyboardEvent, tabId: string, title: string) 
   opacity: 0.9;
 }
 
-/* Compact size so the close icon fits inside the 30px tab. */
 .bk-tab-x {
   width: 18px;
   height: 18px;
@@ -935,8 +976,10 @@ function onQueryTabTitleKeydown(e: KeyboardEvent, tabId: string, title: string) 
   height: 24px;
   min-height: 24px;
   padding: 0 12px;
-  display: flex;
-  align-items: center;
+  line-height: 23px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   border-top: 1px solid var(--border-color);
   background: var(--bg-secondary);
   font-size: var(--font-caption);

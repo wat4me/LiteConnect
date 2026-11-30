@@ -45,6 +45,20 @@ function setup(workspaceTargets?: import('./executionService').AiExecutionPorts[
   return { service, request, store, config, save, jobs, hasSession, unsubscribe, settle: (job: SshMcpJobResult) => settled(job) }
 }
 
+it('uses the selected conversation protocol for interactive requests and keeps the provider default for automation', async () => {
+  const { service, request, store, config } = setup()
+  store.threads[0].openAiProtocol = 'openai-responses'
+  const run = (owner: AiExecutionRequest['owner']) => {
+    mocks.run.mockResolvedValueOnce({ content: 'done' })
+    return service.run({ ...request, owner })
+  }
+  await run({ id: 1, kind: 'interactive' })
+  await run(request.owner)
+  config.protocol = 'anthropic'
+  await run({ id: 1, kind: 'interactive' })
+  expect(mocks.run.mock.calls.map(([options]) => options.settings.protocol)).toEqual(['openai-responses', 'openai', 'anthropic'])
+})
+
 it.each([false, true])('saves cancellation without waking the model (%s while launch is still running)', async duringLaunch => {
   const { service, request, store, jobs, settle } = setup()
   const job: SshMcpJobResult = { jobId: 'cancelled-job', sessionId: 'ssh-a', command: 'inspect', status: 'running', startedAt: 1 }

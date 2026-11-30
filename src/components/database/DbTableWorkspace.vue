@@ -1,8 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import type { DataTab, StructureTab } from '@/domain/database/types'
-import type { SqlDialect } from '@/utils/database/dbSql'
+import type { DataTab, DbTableCriteria, StructureTab } from '@/domain/database/types'
 import DbDataTab from './DbDataTab.vue'
 import DbStructureTab from './DbStructureTab.vue'
 import AppIcon from '../icons/AppIcon.vue'
@@ -13,7 +12,6 @@ const props = defineProps<{
   tab: DataTab
   connectionName: string
   connectionMeta: string
-  dialect?: SqlDialect
 }>()
 
 const emit = defineEmits<{
@@ -32,7 +30,7 @@ const emit = defineEmits<{
   exportCsv: []
   exportJson: []
   exportAll: []
-  whereFilter: [value: string]
+  applyCriteria: [criteria: DbTableCriteria]
   toggleSelect: [rowIndex: number]
   startEdit: [rowIndex: number, col: string]
   editKeydown: [e: KeyboardEvent]
@@ -59,32 +57,37 @@ const structureTab = computed((): StructureTab => ({
 
 <template>
   <div class="table-workspace">
-    <div class="table-panel-tabs" role="tablist">
-      <button
-        type="button"
-        role="tab"
-        class="panel-tab"
-        :class="{ active: tab.panel === 'data' }"
-        :aria-selected="tab.panel === 'data'"
-        @click="emit('setPanel', 'data')"
-      >
-        <AppIcon name="table" size="xs" />
-        {{ t('database.data.panelData') }}
-      </button>
-      <button
-        type="button"
-        role="tab"
-        class="panel-tab"
-        :class="{ active: tab.panel === 'structure' }"
-        :aria-selected="tab.panel === 'structure'"
-        @click="emit('setPanel', 'structure')"
-      >
-        <AppIcon name="columns" size="xs" />
-        {{ t('database.data.panelStructure') }}
-      </button>
-      <span class="panel-path" :title="connectionMeta">
-        {{ connectionName }} / {{ tab.database }} / <strong>{{ tab.table }}</strong>
-      </span>
+    <div class="table-panel-head">
+      <div class="panel-path" :title="`${connectionName} / ${tab.database} / ${tab.table}\n${connectionMeta}`">
+        <AppIcon name="table" size="sm" aria-hidden="true" />
+        <span>{{ connectionName }} / {{ tab.database }}</span>
+        <span aria-hidden="true">/</span>
+        <strong>{{ tab.table }}</strong>
+      </div>
+      <div class="table-panel-tabs" role="tablist">
+        <button
+          type="button"
+          role="tab"
+          class="panel-tab"
+          :class="{ active: tab.panel === 'data' }"
+          :aria-selected="tab.panel === 'data'"
+          @click="emit('setPanel', 'data')"
+        >
+          <AppIcon name="table" size="xs" />
+          {{ t('database.data.panelData') }}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          class="panel-tab"
+          :class="{ active: tab.panel === 'structure' }"
+          :aria-selected="tab.panel === 'structure'"
+          @click="emit('setPanel', 'structure')"
+        >
+          <AppIcon name="columns" size="xs" />
+          {{ t('database.data.panelStructure') }}
+        </button>
+      </div>
     </div>
 
     <DbDataTab
@@ -92,7 +95,6 @@ const structureTab = computed((): StructureTab => ({
       :tab="tab"
       :connection-name="connectionName"
       :connection-meta="connectionMeta"
-      :dialect="dialect"
       :hide-breadcrumb="true"
       @sort="emit('sort', $event)"
       @page-delta="emit('pageDelta', $event)"
@@ -107,7 +109,7 @@ const structureTab = computed((): StructureTab => ({
       @export-csv="emit('exportCsv')"
       @export-json="emit('exportJson')"
       @export-all="emit('exportAll')"
-      @where-filter="emit('whereFilter', $event)"
+      @apply-criteria="emit('applyCriteria', $event)"
       @toggle-select="emit('toggleSelect', $event)"
       @start-edit="(r, c) => emit('startEdit', r, c)"
       @edit-keydown="emit('editKeydown', $event)"
@@ -140,14 +142,21 @@ const structureTab = computed((): StructureTab => ({
   container-name: db-table;
 }
 
+.table-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 10px 0 12px;
+  min-height: 36px;
+  border-bottom: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+  flex-shrink: 0;
+}
+
 .table-panel-tabs {
   display: flex;
   align-items: center;
-  gap: 2px;
-  padding: 0 8px;
-  height: 32px;
-  border-bottom: 1px solid var(--border-color);
-  background: var(--bg-secondary);
   flex-shrink: 0;
 }
 
@@ -156,13 +165,13 @@ const structureTab = computed((): StructureTab => ({
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 32px;
+  height: 36px;
   padding: 0 12px;
   border: none;
   border-bottom: 2px solid transparent;
   background: none;
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: var(--font-ui);
   cursor: pointer;
 }
 
@@ -172,28 +181,29 @@ const structureTab = computed((): StructureTab => ({
 
 .panel-tab.active {
   color: var(--text-primary);
-  border-bottom-color: var(--text-primary);
+  border-bottom-color: var(--accent);
   font-weight: 600;
 }
 
 .panel-path {
-  margin-left: 10px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 12px;
+  font-size: var(--font-ui);
   color: var(--text-secondary);
 }
 
-.panel-path strong {
-  color: var(--text-primary);
-  font-weight: 600;
+.panel-path > :is(span, strong) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-@container db-table (max-width: 560px) {
-  .panel-path {
-    display: none;
-  }
+.panel-path strong {
+  flex-shrink: 0;
+  max-width: 55%;
+  color: var(--text-primary);
+  font-weight: 600;
 }
 </style>

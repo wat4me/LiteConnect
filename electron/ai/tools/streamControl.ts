@@ -1,4 +1,4 @@
-import { AI_TOOL_APPROVAL_TIMEOUT_MS } from '../../../shared/aiToolPolicy'
+import { AI_TOOL_APPROVAL_TIMEOUT_MS, type AiApprovalRemember } from '../../../shared/aiToolPolicy'
 import { validateAiUserAnswer, type AiUserAnswer, type AiUserQuestion } from '../../../shared/aiQuestions'
 
 type ActiveAiStream = { controller: AbortController; ownerId?: number }
@@ -22,23 +22,24 @@ export function createAiStreamControl(requestId: string, ownerId?: number) {
   }
 }
 
-type PendingToolApproval = { finish: (approved: boolean) => void; ownerId?: number }
+type PendingToolApproval = { finish: (approved: boolean, remember?: AiApprovalRemember) => void; ownerId?: number }
 const pendingToolApprovals = new Map<string, PendingToolApproval>()
 
 function toolApprovalKey(requestId: string, callId: string): string {
   return `${requestId}::${callId}`
 }
 
-export function waitForToolApproval(requestId: string, callId: string, signal: AbortSignal): Promise<boolean> {
+export function waitForToolApproval(requestId: string, callId: string, signal: AbortSignal, onRemember?: (mode: true | 'directory') => void): Promise<boolean> {
   const key = toolApprovalKey(requestId, callId)
   return new Promise((resolve) => {
     let settled = false
-    const finish = (approved: boolean) => {
+    const finish = (approved: boolean, remember?: AiApprovalRemember) => {
       if (settled) return
       settled = true
       clearTimeout(timer)
       signal.removeEventListener('abort', onAbort)
       pendingToolApprovals.delete(key)
+      if (approved && (remember === true || remember === 'directory')) onRemember?.(remember)
       resolve(approved)
     }
     const onAbort = () => finish(false)
@@ -62,11 +63,12 @@ export function resolveToolApproval(
   callId: string,
   approved: boolean,
   ownerId?: number,
+  remember?: AiApprovalRemember,
 ): boolean {
   if (typeof requestId !== 'string' || typeof callId !== 'string') return false
   const pending = pendingToolApprovals.get(toolApprovalKey(requestId, callId))
   if (!pending || (ownerId !== undefined && pending.ownerId !== ownerId)) return false
-  pending.finish(approved === true)
+  pending.finish(approved === true, remember)
   return true
 }
 

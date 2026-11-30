@@ -4,6 +4,12 @@ import { aiModelId } from '@shared/aiContext'
 import type { AiSettings } from '@shared/types/ai'
 import { placePopupNearAnchor } from '@/utils/shared/popupPosition'
 
+export type AiModelMenuGroup = {
+  providerId: string
+  providerName: string
+  models: { model: string; label: string; active: boolean }[]
+}
+
 export function useAiSidebarModelMenu(deps: {
   settings: Ref<AiSettings>
   loading: () => boolean
@@ -20,13 +26,13 @@ export function useAiSidebarModelMenu(deps: {
   const modelSwitcherButtonRef = ref<HTMLButtonElement | null>(null)
   const modelSwitcherDropdownRef = ref<HTMLElement | null>(null)
   const modelSwitcherStyle = ref<Record<string, string>>({})
-  const modelSwitcherGroups = computed(() => (deps.settings.value.providers || [])
+  const modelSwitcherGroups = computed<AiModelMenuGroup[]>(() => (deps.settings.value.providers || [])
     .filter(provider => provider.models.length > 0)
     .map(provider => ({
       providerId: provider.id, providerName: provider.name,
       models: provider.models.map(model => {
         const id = aiModelId(model)
-        return { providerId: provider.id, model: id, label: model.displayName || id,
+        return { model: id, label: model.displayName || id,
           active: provider.id === deps.settings.value.activeProviderId && id === deps.settings.value.activeModel }
       }).filter(model => model.model),
     })).filter(group => group.models.length > 0))
@@ -69,7 +75,7 @@ export function useAiSidebarModelMenu(deps: {
       const index = rows.indexOf(document.activeElement as HTMLButtonElement)
       const next = event.key === 'Home' ? 0 : event.key === 'End' ? rows.length - 1
         : (index + (event.key === 'ArrowDown' ? 1 : rows.length - 1)) % rows.length
-      rows[next]?.focus({ preventScroll: true })
+      rows[next]?.focus()
     }
   }
 

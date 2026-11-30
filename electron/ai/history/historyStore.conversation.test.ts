@@ -2,7 +2,7 @@ import { afterAll, beforeAll, expect, it, vi } from 'vitest'
 import { mkdtemp, rm } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join, resolve, sep } from 'path'
-import { readAiSessionStore, saveAiConversation, writeAiSessionStore } from './historyStore'
+import { changeAiConversationHistory, readAiSessionStore, saveAiConversation, upsertAiHistoryRecord, writeAiSessionStore } from './historyStore'
 import { aiThreadCollection } from './historyRepository'
 import { AI_TOOL_RUN_CONTENT_MAX } from './historyModel'
 import { closeAppDatabase, getAppDatabase, initializeAppDatabase } from '../../store/appDatabase'
@@ -25,6 +25,59 @@ const thread = (id: string, messages: AiHistoryRecord[], extra: Record<string, u
   ({ id, title: '', createdAt: 1, updatedAt: 2, contextFiles: [], messages, ...extra })
 const user = (id: string, content: string, createdAt: number): AiHistoryRecord => ({ id, role: 'user', content, createdAt })
 const rows = (session: string, threadId: string) => getAppDatabase().getCollection<any>(aiThreadCollection(session, threadId))
+
+it('archives the active conversation, retains its messages and restores it without changing the current draft', async () => {
+  const historyId = 'archive-active'
+  const original = user('q', 'first question', 1)
+  await writeAiSessionStore(historyId, {
+    version: 1, activeThreadId: 'saved', defaultContextFiles: [],
+    threads: [thread('saved', [original], { pinned: true })],
+  })
+  const idle = () => {}
+  const archived = await changeAiConversationHistory(historyId, 'saved', 'archive', idle)
+  expect(archived.activeThreadId).not.toBe('saved')
+  expect(archived.thread).toMatchObject({ id: archived.activeThreadId, messages: [] })
+  expect(archived.threads.find(item => item.id === 'saved')).toMatchObject({ archived: true, pinned: true, active: false })
+  expect((await readAiSessionStore(historyId, { maxThreads: 1 })).threads.find(item => item.id === 'saved')?.messages).toMatchObject([original])
+  await expect(saveAiConversation(historyId, 'saved', { messages: [original] })).rejects.toThrow('no longer editable')
+  const hidden = await saveAiConversation(historyId, archived.activeThreadId, { messages: [], selectThreadId: 'saved' })
+  expect(hidden.thread).toBeUndefined()
+
+  const restored = await changeAiConversationHistory(historyId, 'saved', 'restore', idle)
+  expect(restored.activeThreadId).toBe(archived.activeThreadId)
+  expect(restored.threads.find(item => item.id === 'saved')?.archived).toBeUndefined()
+  const selected = await saveAiConversation(historyId, restored.activeThreadId, { messages: [], selectThreadId: 'saved' })
+  expect(selected.thread?.messages).toMatchObject([original])
+})
+
+it('deletes a single archived item and refuses stale saves for the deleted thread', async () => {
+  const historyId = 'delete-archived'
+  const stale = {
+    version: 1 as const, activeThreadId: 'keep', defaultContextFiles: [],
+    threads: [thread('gone', [user('q', 'delete me', 1)], { archived: true }), thread('keep', [user('p', 'keep me', 2)])],
+  }
+  await writeAiSessionStore(historyId, stale)
+  const result = await changeAiConversationHistory(historyId, 'gone', 'delete', () => {})
+  expect(result.activeThreadId).toBe('keep')
+  expect(result.threads.map(item => item.id)).toEqual(['keep'])
+  expect(rows(historyId, 'gone')).toEqual([])
+  await expect(saveAiConversation(historyId, 'gone', { messages: stale.threads[0].messages })).rejects.toThrow('no longer editable')
+  await expect(upsertAiHistoryRecord(historyId, user('stale', 'stale append', 3), 'gone')).rejects.toThrow('no longer exists')
+  await writeAiSessionStore(historyId, stale)
+  expect((await readAiSessionStore(historyId)).threads.map(item => item.id)).toEqual(['keep'])
+})
+
+it('keeps unpinned archives when the normal history is full and preserves them on a failed restore', async () => {
+  const historyId = 'archive-retention'
+  await writeAiSessionStore(historyId, {
+    version: 1, activeThreadId: 'current', defaultContextFiles: [],
+    threads: [thread('current', [user('a', 'active', 1)]), thread('archived', [user('b', 'saved', 2)], { archived: true })],
+  })
+  const limits = { maxThreads: 1 }
+  await expect(changeAiConversationHistory(historyId, 'archived', 'restore', () => {}, limits)).rejects.toThrow()
+  const retained = (await readAiSessionStore(historyId, limits)).threads.find(item => item.id === 'archived')
+  expect(retained).toMatchObject({ archived: true, messages: [user('b', 'saved', 2)] })
+})
 
 it('stores segment text and duplicated tool results once and reads them back expanded', async () => {
   const oversized = 'r'.repeat(AI_TOOL_RUN_CONTENT_MAX) + 'TAIL'

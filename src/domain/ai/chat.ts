@@ -1,10 +1,18 @@
-import type { AiHistoryRecord, AiConversationContextFile, AiContextCheckpoint, AiContextPressure, AiImageAttachment, AiThreadSummary } from '@shared/types/ai'
+import type { AiHistoryRecord, AiConversationContextFile, AiContextCheckpoint, AiContextPressure, AiImageAttachment, AiOpenAiProtocol, AiThreadSummary } from '@shared/types/ai'
 import type { AiChatActivity } from '@/utils/ai/chatActivity'
 
 export type AiTerminalConversation = { connectionId: string } & (
   | { draftId: number; sessionId?: never; threadId?: never }
   | { sessionId: string; threadId: string; draftId?: number }
 )
+
+export type AiComposerSelectionRequest = {
+  id: number
+  sessionId: string
+  text: string
+  mode: 'send' | 'insert'
+  openAiProtocol?: AiOpenAiProtocol
+}
 
 /** Display state extends the canonical history contract with renderer-only activity. */
 export interface ChatItem extends AiHistoryRecord {
@@ -24,6 +32,7 @@ export interface AiQuestionDraft {
 }
 
 export type AiSessionState = {
+  openAiProtocol?: AiOpenAiProtocol
   questionDrafts?: Map<string, AiQuestionDraft>
   toolGroups?: import('@shared/aiToolCatalog').AiToolGroup[]
   compactionCount: number
@@ -36,6 +45,7 @@ export type AiSessionState = {
   activeThreadId: string
   threads: AiThreadSummary[]
   activeRequestId: string | null
+  stoppingRequestId?: string
   loaded: boolean
   disposeAfterReply: boolean
   contextCheckpoint?: AiContextCheckpoint

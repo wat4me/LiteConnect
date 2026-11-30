@@ -13,7 +13,7 @@ import { useTheme } from '../../src/composables/app/useTheme'
 import { setAppLocale } from '../../src/i18n'
 import { WORKSPACE_TOOLS, type WorkspacePanel, type WorkspaceTool } from '../../shared/workspaceLayout'
 import type { AppSettingsChange } from '../../shared/types/settings'
-import type { AiChatResult, AiChatStreamOptions, AiSaveConversationPayload, AiSessionStore, AiSettings } from '../../shared/types/ai'
+import type { AiChatResult, AiChatStreamOptions, AiConversationHistoryAction, AiConversationHistoryTarget, AiConversationMetadataPatch, AiSaveConversationPayload, AiSessionStore, AiSettings } from '../../shared/types/ai'
 import type { AiWorkspaceScope } from '../../shared/aiWorkspace'
 import type { KnowledgeRequest } from '../../shared/aiKnowledge'
 import type { ConnectionGroup, Session } from '../../src/domain/session/types'
@@ -36,12 +36,12 @@ function listen(name: string, fn: (...args: any[]) => void) {
 const stores = new Map<string, AiSessionStore>()
 const historyKey = (id: string) => id === 'terminal-staging' ? 'ai-staging' : id
 function summarizeThreads(store: AiSessionStore | undefined) {
-  return store?.threads.map(({ id, title, createdAt, updatedAt, customTitle, pinned, messages }) => ({
-    id, title, createdAt, updatedAt, customTitle, pinned, messageCount: messages.length, active: id === store.activeThreadId,
+  return store?.threads.map(({ id, title, createdAt, updatedAt, customTitle, pinned, archived, messages }) => ({
+    id, title, createdAt, updatedAt, customTitle, pinned, archived, messageCount: messages.length, active: id === store.activeThreadId,
   })) ?? []
 }
 let nextDraftId = 0
-const stagingThreads = ['First staging conversation', 'Second staging conversation'].map((title, index) => ({
+const stagingThreads = ['First staging conversation', 'Second staging conversation', 'History action fixture'].map((title, index) => ({
   id: `staging-${index + 1}`, title, createdAt: index + 1, updatedAt: index + 1, contextFiles: [],
   messages: [{ id: `message-${index + 1}`, role: 'user' as const, content: title, createdAt: index + 1 }],
 }))
@@ -67,6 +67,13 @@ const api = {
     return structuredClone(store)
   },
   setAiSessionStore: async (id: string, store: AiSessionStore) => { stores.set(historyKey(id), store) },
+  aiUpdateConversation: async (id: string, threadId: string, patch: AiConversationMetadataPatch) => {
+    const store = stores.get(historyKey(id))!
+    const thread = store.threads.find(item => item.id === threadId)!
+    if (patch.openAiProtocol === null) delete thread.openAiProtocol
+    else if (patch.openAiProtocol) thread.openAiProtocol = patch.openAiProtocol
+    return structuredClone(store)
+  },
   setAiSettings: async (next: AiSettings) => { Object.assign(settings, next) },
   appendAiSessionHistory: async () => {},
   aiChatStream: (_request: string, _messages: unknown, target: AiChatStreamOptions) => new Promise<AiChatResult>(resolve => {
@@ -126,8 +133,18 @@ const appApi = aiTerminal ? {
   onSshConnectionProgress: (fn: () => void) => listen('ssh-progress', fn),
   onSshDecryptionFailed: (fn: () => void) => listen('decryption', fn),
   onSshKeyboardInteractive: (fn: () => void) => listen('keyboard-interactive', fn),
-  aiListWorkspaceConversations: async () => stagingThreads.map(thread => ({ connectionId: 'staging', hostLabel: 'Staging',
-    threadId: thread.id, title: thread.title, updatedAt: thread.updatedAt, messageCount: thread.messages.length })),
+  aiListWorkspaceConversations: async (_hosts: unknown, _limit: number, archived = false) =>
+    summarizeThreads(stores.get('ai-staging')).filter(thread => Boolean(thread.archived) === archived)
+      .map(thread => ({ connectionId: 'staging', hostLabel: 'Staging', threadId: thread.id, title: thread.title,
+        updatedAt: thread.updatedAt, messageCount: thread.messageCount, archived: thread.archived })),
+  aiChangeConversationHistory: async (target: AiConversationHistoryTarget, threadId: string, action: AiConversationHistoryAction) => {
+    const id = 'connectionId' in target ? `ai-${target.connectionId}` : 'sessionId' in target ? target.sessionId : target.workspaceId
+    const store = stores.get(historyKey(id))!
+    const thread = store.threads.find(item => item.id === threadId)!
+    if (action === 'delete') store.threads = store.threads.filter(item => item.id !== threadId)
+    else thread.archived = action === 'archive'
+    return { activeThreadId: store.activeThreadId, defaultContextFiles: store.defaultContextFiles, threads: summarizeThreads(store) }
+  },
   aiSaveConversation: async (id: string, threadId: string, input: AiSaveConversationPayload) => {
     if (input.selectThreadId === 'staging-2') await new Promise<void>(resolve => { finishStagingThreadSwitch = resolve })
     const store = stores.get(historyKey(id))!
@@ -216,6 +233,7 @@ onMounted(() => {
     async split(value: boolean, mode: Exclude<SplitMode, 'none'> = 'horizontal', crossHost = false) { if (value) commitSplit({ sessionId: crossHost ? 'three' : 'two', mode, side: mode === 'horizontal' ? 'bottom' : 'right' }); else closeSplit(); await nextTick() },
     async session(id: string) { selectSession(id); await nextTick() },
     setBackgroundJobs(jobs: SshMcpJobSummary[]) { backgroundJobs = jobs; callbacks.get('jobs')?.forEach(fn => fn(jobs)) },
+    terminalOutput(data: string) { callbacks.get(`data:${current.value.id}`)?.forEach(fn => fn(data)) },
     async reset() { preferences.update({ ...preferences.layout.value, locked: false }); await nextTick() },
     tools: WORKSPACE_TOOLS,
     enableCwdInputEcho() { echoCwdInput = true },

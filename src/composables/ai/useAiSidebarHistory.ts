@@ -13,6 +13,18 @@ function savedConversations(threads: AiThreadSummary[]) {
     .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.updatedAt - a.updatedAt)
 }
 
+export function confirmAiHistoryDeletion(translate: (key: string, params?: Record<string, unknown>) => string, title?: string) {
+  return appConfirm({
+    title: translate('ai.deleteHistoryTitle'),
+    message: title ? translate('ai.deleteNamedHistoryMessage', { title }) : translate('ai.deleteHistoryMessage'),
+    detail: translate('ai.deleteHistoryDetail'),
+    confirmText: translate('ai.deleteHistoryItem'),
+    cancelText: translate('common.cancel'),
+    danger: true,
+    tone: 'danger',
+  })
+}
+
 export function useAiSidebarHistory(deps: {
   sessionId: () => string
   threadSummaries: Ref<AiThreadSummary[]>
@@ -23,13 +35,16 @@ export function useAiSidebarHistory(deps: {
   syncFromState: () => void
   switchConversation: ThreadOperation
   deleteConversation: ThreadOperation
+  changeArchive: (sessionId: string, threadId: string, archived: boolean, sync: (messages: ChatItem[]) => void) => Promise<boolean>
   clearAllConversations: HistoryOperation
+  historyChanged?: () => void
   updateConversation: (sessionId: string, threadId: string, patch: { customTitle?: string | null; pinned?: boolean }) => Promise<boolean>
   t: (key: string, params?: Record<string, unknown>) => string
   closeModelSwitcher: () => void
   closeSettings: () => void
 }) {
   const showHistory = ref(false)
+  const historyArchived = ref(false)
   const historyQuery = ref('')
   const historyBody = shallowRef<Record<string, string[]>>({})
   const historyBusy = ref(false)
@@ -59,10 +74,12 @@ export function useAiSidebarHistory(deps: {
     } catch { /* Keep the loaded summaries available when the refresh fails. */ }
   }, { immediate: true })
   const recentConversations = computed(() => savedConversations(refreshedSummaries.value ?? deps.threadSummaries.value)
-    .filter(thread => thread.id !== deps.activeThreadId())
+    .filter(thread => !thread.archived && thread.id !== deps.activeThreadId())
     .slice(0, 3)
     .map(thread => ({ id: thread.id, title: thread.customTitle || thread.title || deps.t('ai.newConversationTitle'), updatedAt: thread.updatedAt || thread.createdAt })))
-  const historyItems = computed(() => savedConversations(deps.threadSummaries.value)
+  const savedHistory = computed(() => savedConversations(deps.threadSummaries.value))
+  const historyItems = computed(() => savedHistory.value
+    .filter(thread => Boolean(thread.archived) === historyArchived.value)
     .map(thread => ({
       id: thread.id,
       title: thread.title || deps.t('ai.newConversationTitle'),
@@ -92,6 +109,7 @@ export function useAiSidebarHistory(deps: {
     const target = capture()
     const request = ++indexRequest
     historyQuery.value = ''
+    historyArchived.value = false
     historyBody.value = {}
     deps.closeModelSwitcher()
     showHistory.value = true
@@ -129,21 +147,31 @@ export function useAiSidebarHistory(deps: {
     if (disposed || historyBusy.value || deps.loading.value) return
     const target = capture()
     try {
-      await appConfirm({
-        title: deps.t('ai.deleteHistoryTitle'),
-        message: deps.t('ai.deleteHistoryMessage'),
-        detail: deps.t('ai.deleteHistoryDetail'),
-        confirmText: deps.t('ai.clear'),
-        cancelText: deps.t('common.cancel'),
-        danger: true,
-        tone: 'danger',
-      })
+      await confirmAiHistoryDeletion(deps.t, historyItems.value.find(item => item.id === threadId)?.title)
     } catch { return }
     if (!target.current() || deps.loading.value || historyBusy.value) return
     historyBusy.value = true
     try {
       const ok = await deps.deleteConversation(target.sessionId, threadId, target.sync)
-      if (ok && target.visible()) ElMessage.success(deps.t('ai.historyDeleted'))
+      if (ok && target.visible()) {
+        refreshedSummaries.value = undefined
+        deps.historyChanged?.()
+        ElMessage.success(deps.t('ai.historyDeleted'))
+      }
+    } finally { if (target.visible()) historyBusy.value = false }
+  }
+
+  async function handleToggleArchive(threadId: string) {
+    if (disposed || historyBusy.value || deps.loading.value) return
+    const target = capture()
+    const archived = !historyArchived.value
+    historyBusy.value = true
+    try {
+      if (await deps.changeArchive(target.sessionId, threadId, archived, target.sync) && target.visible()) {
+        refreshedSummaries.value = undefined
+        deps.historyChanged?.()
+        ElMessage.success(deps.t(archived ? 'ai.historyArchived' : 'ai.historyRestored'))
+      }
     } finally { if (target.visible()) historyBusy.value = false }
   }
 
@@ -173,7 +201,7 @@ export function useAiSidebarHistory(deps: {
   async function handleClearAllHistory() {
     if (disposed || historyBusy.value || deps.loading.value) return
     const target = capture()
-    const count = historyItems.value.length
+    const count = savedHistory.value.length
     if (count === 0) return
     try {
       await appConfirm({
@@ -189,7 +217,11 @@ export function useAiSidebarHistory(deps: {
     historyBusy.value = true
     try {
       const ok = await deps.clearAllConversations(target.sessionId, target.sync)
-      if (ok && target.visible()) ElMessage.success(deps.t('ai.allHistoryCleared'))
+      if (ok && target.visible()) {
+        refreshedSummaries.value = undefined
+        deps.historyChanged?.()
+        ElMessage.success(deps.t('ai.allHistoryCleared'))
+      }
     } finally { if (target.visible()) historyBusy.value = false }
   }
 
@@ -199,8 +231,8 @@ export function useAiSidebarHistory(deps: {
     })
   }
 
-  return { showHistory, historyQuery, historyItems, filteredHistoryItems, historyBusy, recentConversations,
+  return { showHistory, historyArchived, savedHistory, historyQuery, historyItems, filteredHistoryItems, historyBusy, recentConversations,
     openHistoryPanel, closeHistoryPanel, handleSwitchConversation,
-    handleDeleteConversation, handleRenameConversation, handleTogglePin,
+    handleDeleteConversation, handleRenameConversation, handleTogglePin, handleToggleArchive,
     handleClearAllHistory, formatHistoryTime }
 }

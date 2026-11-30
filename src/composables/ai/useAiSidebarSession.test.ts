@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { effectScope, nextTick, reactive, ref } from 'vue'
-import type { AiSessionState, ChatItem } from '@/domain/ai/chat'
+import type { AiComposerSelectionRequest, AiSessionState, ChatItem } from '@/domain/ai/chat'
 import type { AiImageAttachment, AiSettings } from '@shared/types/ai'
 import { useAiSidebarSession } from './useAiSidebarSession'
 
@@ -30,9 +30,10 @@ function setup() {
     loadHistory: vi.fn(async (id: string) => { states.get(id)!.loaded = true; return states.get(id)!.messages }),
     sendText: vi.fn(async (_id: string, _text: string, _sync: (items: ChatItem[]) => void, _images?: AiImageAttachment[]) => true),
     stopGeneration: vi.fn(async (_id: string) => true), replaceSettings: vi.fn(),
+    updateConversation: vi.fn(async () => true),
   }
   const applySettings = vi.fn()
-  const selection = ref<{ id: number; sessionId: string; text: string; mode: 'send' | 'insert' } | null>(null)
+  const selection = ref<AiComposerSelectionRequest | null>(null)
   const consumed = vi.fn()
   const scope = effectScope(); scopes.push(scope)
   const api = scope.run(() => useAiSidebarSession({ chat, sessionId: () => sessionId.value,
@@ -120,6 +121,17 @@ it('does not apply selection text when its host changes while history loads', as
   expect(f.chat.sendText).not.toHaveBeenCalled()
   expect(f.consumed).not.toHaveBeenCalled()
   expect(f.api.input.value).toBe('draft-b')
+})
+
+it('saves the draft API override before submitting the first message', async () => {
+  const f = setup()
+  const update = deferred<boolean>()
+  f.chat.updateConversation.mockReturnValueOnce(update.promise)
+  f.selection.value = { id: 1, sessionId: 'a', text: 'first prompt', mode: 'send', openAiProtocol: 'openai-responses' }
+  await vi.waitFor(() => expect(f.chat.updateConversation).toHaveBeenCalledWith('a', 'thread-a', { openAiProtocol: 'openai-responses' }))
+  expect(f.chat.sendText).not.toHaveBeenCalled()
+  update.resolve(true)
+  await vi.waitFor(() => expect(f.chat.sendText).toHaveBeenCalledWith('a', 'first prompt', expect.any(Function), undefined, undefined))
 })
 
 it.each(['insert', 'send'] as const)('preserves the draft with a terminal selection in %s mode', async mode => {

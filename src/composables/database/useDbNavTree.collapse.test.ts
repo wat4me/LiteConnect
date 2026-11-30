@@ -182,6 +182,28 @@ describe('useDbNavTree expand/collapse state machine (DBNAV-001)', () => {
     expect(nav.tablesByKey.value['conn-1::db']).toEqual([table('fresh')])
   })
 
+  it('collapses all database branches while retaining connection rows and cached tables', async () => {
+    const nav = makeNav()
+    nav.expandConn('conn-1')
+    nav.expandConn('conn-2')
+    await nav.expandDatabase('conn-1', 'db')
+    let finishLoad!: (tables: DbTableInfo[]) => void
+    vi.mocked(window.LiteConnect.dbListTableInfos).mockImplementationOnce(
+      () => new Promise((resolve) => { finishLoad = resolve }),
+    )
+    const load = nav.expandDatabase('conn-2', 'db')
+
+    nav.collapseDatabases()
+    expect(nav.isConnExpanded('conn-1')).toBe(true)
+    expect(nav.isConnExpanded('conn-2')).toBe(true)
+    expect(nav.expandedDbKeys.value.size).toBe(0)
+    expect(nav.isTreeLoading('conn-2::db')).toBe(false)
+    expect(nav.tablesByKey.value['conn-1::db']).toEqual([table('t1')])
+    finishLoad([table('late')])
+    await load
+    expect(nav.tablesByKey.value['conn-2::db']).toBeUndefined()
+  })
+
   it('active connection toggle collapses without reconnect; second click only expands', async () => {
     const nav = makeNav()
     nav.expandConn('conn-1')

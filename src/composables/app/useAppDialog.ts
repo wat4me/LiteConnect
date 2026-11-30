@@ -36,6 +36,7 @@ export interface AppPromptOptions {
   multiline?: boolean
   /** Trim surrounding whitespace. Set false for command/script input. Defaults to true. */
   trimInput?: boolean
+  danger?: boolean
   tone?: 'warning' | 'danger' | 'info'
   /** Return true if valid, or an error string */
   validate?: (value: string) => true | string
@@ -165,7 +166,7 @@ export function appPrompt(options: AppPromptOptions): Promise<string> {
       detail: options.detail || '',
       confirmText: options.confirmText || t('common.ok'),
       cancelText: options.cancelText || t('common.cancel'),
-      danger: false,
+      danger: !!options.danger,
       tone: options.tone || 'info',
       inputValue: options.inputValue || '',
       inputPlaceholder: options.inputPlaceholder || '',

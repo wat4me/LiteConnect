@@ -26,12 +26,16 @@ export function createHostVerifier(
   port: number,
   role: HostKeyRole,
   onReject?: (info: HostKeyRejectInfo) => void,
+  onAccepted?: (fingerprint: string) => void,
 ): (key: Buffer) => boolean {
   const normalizedHost = host.trim()
   const normalizedPort = port || 22
   return (key: Buffer) => {
     const result = knownHosts.verifySync(normalizedHost, normalizedPort, key)
-    if (result.accepted) return true
+    if (result.accepted) {
+      onAccepted?.(result.fingerprint)
+      return true
+    }
     const existingFingerprint =
       knownHosts.getFingerprint(normalizedHost, normalizedPort) || ''
     const rolePart = hostKeyRoleLabel(role)

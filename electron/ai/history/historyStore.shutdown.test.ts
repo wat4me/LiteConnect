@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest'
 import { writeAiSessionStore } from './historyStore'
 import type { AiSessionStore } from '../../../shared/types/ai'
 
-const mocks = vi.hoisted(() => ({ externalize: vi.fn(), database: { isOpen: true, setSingleton: vi.fn() } }))
+const mocks = vi.hoisted(() => ({ externalize: vi.fn(), database: { isOpen: true, getSingleton: vi.fn(), setSingleton: vi.fn() } }))
 vi.mock('../../store/appDatabase', () => ({ aiSessionKey: (id: string) => `ai-session:${id}`, getAppDatabase: () => mocks.database }))
 vi.mock('./imageStore', () => ({ externalizeAiImages: mocks.externalize, pruneAiImageFiles: vi.fn() }))
 

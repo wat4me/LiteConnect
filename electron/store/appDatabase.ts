@@ -14,6 +14,7 @@ export const COLLECTIONS = {
   dbQueryHistory: 'db-query-history',
   shellCommandHistory: 'shell-command-history',
   knownHosts: 'known-hosts',
+  directoryApprovals: 'ai-directory-approvals',
 } as const
 
 export const SINGLETONS = {

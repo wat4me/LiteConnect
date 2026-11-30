@@ -54,6 +54,7 @@ export interface DbDriver {
   ): Promise<DbTableBrowseResult>
   useDatabase(sessionId: string, database: string): Promise<void>
   createDatabase(sessionId: string, name: string, options?: { charset?: string; collate?: string; encoding?: string; template?: string }): Promise<void>
+  dropDatabase?(sessionId: string, name: string): Promise<void>
   cancelQuery(sessionId: string, queryId: string): Promise<DbCancelResult>
   /** Best-effort cancel of all in-flight queries for a session (before disconnect) */
   cancelAllQueries?(sessionId: string): Promise<void>

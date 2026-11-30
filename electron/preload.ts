@@ -1,7 +1,8 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
-import type { AiChatStreamOptions, AiProviderProtocol } from '../shared/types/ai'
+import type { AiApprovalRemember, AiChatStreamOptions, AiProviderProtocol } from '../shared/types/ai'
 import type { AiUserAnswer } from '../shared/aiQuestions'
 import type { AppRuntimeSettings, AppSettingsChange } from '../shared/types/settings'
+import type { DbDropTarget } from '../shared/types/database'
 import { createSftpApi } from './preload/sftpApi'
 
 contextBridge.exposeInMainWorld('LiteConnect', {
@@ -135,8 +136,8 @@ contextBridge.exposeInMainWorld('LiteConnect', {
   aiChatStream: (requestId: string, messages: any[], opts: AiChatStreamOptions) =>
     ipcRenderer.invoke('ai:chatStream', requestId, messages, opts),
   aiAbortChatStream: (requestId: string) => ipcRenderer.invoke('ai:abortChatStream', requestId),
-  aiResolveToolApproval: (requestId: string, callId: string, approved: boolean) =>
-    ipcRenderer.invoke('ai:resolveToolApproval', requestId, callId, approved),
+  aiResolveToolApproval: (requestId: string, callId: string, approved: boolean, remember?: AiApprovalRemember) =>
+    ipcRenderer.invoke('ai:resolveToolApproval', requestId, callId, approved, remember),
   aiAnswerQuestion: (requestId: string, callId: string, answer: AiUserAnswer) =>
     ipcRenderer.invoke('ai:answerQuestion', requestId, callId, answer),
   getAiSessionHistory: (sessionId: string) => ipcRenderer.invoke('ai:getSessionHistory', sessionId),
@@ -154,7 +155,9 @@ contextBridge.exposeInMainWorld('LiteConnect', {
   aiGroupKnowledge: (groupId: string, input: import('../shared/aiKnowledge').KnowledgeRequest) => ipcRenderer.invoke('ai:groupKnowledge', groupId, input),
   aiExportGroupKnowledge: (groupId: string, documentId: string) => ipcRenderer.invoke('ai:exportGroupKnowledge', groupId, documentId),
   aiExportKnowledge: (sessionId: string, connectionId: string, documentId: string) => ipcRenderer.invoke('ai:exportKnowledge', sessionId, connectionId, documentId),
-  aiUpdateConversation: (sessionId: string, threadId: string, patch: { customTitle?: string | null; pinned?: boolean }) => ipcRenderer.invoke('ai:updateConversation', sessionId, threadId, patch),
+  aiUpdateConversation: (sessionId: string, threadId: string, patch: import('../shared/types/ai').AiConversationMetadataPatch) => ipcRenderer.invoke('ai:updateConversation', sessionId, threadId, patch),
+  aiChangeConversationHistory: (target: import('../shared/types/ai').AiConversationHistoryTarget, threadId: string, action: import('../shared/types/ai').AiConversationHistoryAction) =>
+    ipcRenderer.invoke('ai:changeConversationHistory', target, threadId, action),
   setAiSessionStore: (sessionId: string, store: any) => ipcRenderer.invoke('ai:setSessionStore', sessionId, store),
   aiSaveConversation: (sessionId: string, threadId: string, payload: import('../shared/types/ai').AiSaveConversationPayload) =>
     ipcRenderer.invoke('ai:saveConversation', sessionId, threadId, payload),
@@ -166,8 +169,8 @@ contextBridge.exposeInMainWorld('LiteConnect', {
       title?: string
     },
   ) => ipcRenderer.invoke('ai:createConversation', sessionId, payload),
-  appendAiSessionHistory: (sessionId: string, record: any, threadId?: string) =>
-    ipcRenderer.invoke('ai:appendSessionHistory', sessionId, record, threadId),
+  appendAiSessionHistory: (sessionId: string, record: any, threadId?: string, draftOpenAiProtocol?: import('../shared/types/ai').AiOpenAiProtocol) =>
+    ipcRenderer.invoke('ai:appendSessionHistory', sessionId, record, threadId, draftOpenAiProtocol),
   clearAiSessionHistory: (sessionId: string) => ipcRenderer.invoke('ai:clearSessionHistory', sessionId),
   onAiChatStream: (requestId: string, callback: (payload: any) => void) => {
     const channel = `ai:chatStream:${requestId}`
@@ -223,11 +226,12 @@ contextBridge.exposeInMainWorld('LiteConnect', {
   importConnections: () => ipcRenderer.invoke('store:importConnections'),
   importSshConfig: () => ipcRenderer.invoke('store:importSshConfig'),
 
-  sshConnect: (connectionId: string) => ipcRenderer.invoke('ssh:connect', connectionId),
+  sshConnect: (connectionId: string, reuseWorkspaceConnection?: boolean) =>
+    ipcRenderer.invoke('ssh:connect', connectionId, reuseWorkspaceConnection),
   aiOpenWorkspaceScope: (input: { connectionIds?: string[]; id?: string }) => ipcRenderer.invoke('ai:openWorkspaceScope', input),
   aiOpenWorkspaceConnection: (connectionId: string) => ipcRenderer.invoke('ai:openWorkspaceConnection', connectionId),
-  aiListWorkspaceConversations: (hosts: { id: string; name: string; host: string; port?: number }[], limit?: number) =>
-    ipcRenderer.invoke('ai:listWorkspaceConversations', hosts, limit),
+  aiListWorkspaceConversations: (hosts: { id: string; name: string; host: string; port?: number }[], limit?: number, archived?: boolean) =>
+    ipcRenderer.invoke('ai:listWorkspaceConversations', hosts, limit, archived),
   aiListSchedules: () => ipcRenderer.invoke('ai:listSchedules'),
   aiGetNotificationSettings: () => ipcRenderer.invoke('ai:getNotificationSettings'),
   aiSaveNotificationSettings: (input: import('../shared/aiNotifications').AiNotificationInput) => ipcRenderer.invoke('ai:saveNotificationSettings', input),
@@ -368,6 +372,8 @@ contextBridge.exposeInMainWorld('LiteConnect', {
   mcpSetApprovalMode: (mode: 'auto' | 'ask-destructive' | 'deny-destructive') =>
     ipcRenderer.invoke('mcp:setApprovalMode', mode),
   mcpRotateHttpToken: () => ipcRenderer.invoke('mcp:rotateHttpToken'),
+  mcpListDirectoryApprovals: () => ipcRenderer.invoke('mcp:listDirectoryApprovals'),
+  mcpRevokeDirectoryApproval: (id: string) => ipcRenderer.invoke('mcp:revokeDirectoryApproval', id),
   mcpReportConnectResult: (requestId: string, result: { sessionId?: string; error?: string }) =>
     ipcRenderer.invoke('mcp:connectResult', requestId, result),
   onMcpConnectRequest: (callback: (payload: { requestId: string; connectionId: string }) => void) => {
@@ -698,6 +704,7 @@ contextBridge.exposeInMainWorld('LiteConnect', {
     name: string,
     options?: { charset?: string; collate?: string; encoding?: string; template?: string },
   ) => ipcRenderer.invoke('db:createDatabase', sessionId, name, options),
+  dbDropObject: (sessionId: string, target: DbDropTarget) => ipcRenderer.invoke('db:dropObject', sessionId, target),
   dbQuery: (
     sessionId: string,
     sql: string,

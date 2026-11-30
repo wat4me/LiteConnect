@@ -83,6 +83,8 @@ export interface DbSessionInfo {
   sessionId: string
   connectionId: string
   connectionName: string
+  /** Saved profile revision used to establish this session. */
+  profileUpdatedAt?: number
   engine: DbEngine
   host: string
   port: number
@@ -105,7 +107,22 @@ export interface DbTableInfo {
   engine: string | null
   rows: number | null
   comment: string
+  /** Exact catalog identity when the display name encodes a schema. */
+  identity?: { schema: string; name: string }
 }
+
+export type DbDropTarget =
+  | { kind: 'database'; database: string }
+  | { kind: 'table'; database: string; table: string; schema?: string }
+
+export interface DbDropResult {
+  database: string | null
+  savedDefaultUpdateFailed?: boolean
+}
+
+export type DbDropReply =
+  | { ok: true; result: DbDropResult }
+  | { ok: false; error: DbErrorPayload }
 
 export interface DbColumnInfo {
   name: string
@@ -285,5 +302,6 @@ export type DbExportResult = {
   cancelled?: boolean
   filePath?: string
   rowsWritten: number
+  truncated?: boolean
   error?: string
 }

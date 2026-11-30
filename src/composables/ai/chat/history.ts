@@ -76,6 +76,7 @@ export function syncThreadSummaries(state: AiSessionState, store: AiSessionStore
       title: thread.title,
       customTitle: thread.customTitle,
       pinned: thread.pinned === true,
+      ...(thread.archived ? { archived: true } : {}),
       createdAt: thread.createdAt,
       updatedAt: thread.updatedAt,
       messageCount: thread.messages.length,
@@ -98,17 +99,12 @@ function resolveThreadTitle(
 export function applyThreadMessages(state: AiSessionState, thread: AiConversationThread | undefined) {
   const messages = (thread?.messages || []).map(fromHistoryRecord)
   state.messages.splice(0, state.messages.length, ...messages)
+  state.openAiProtocol = thread?.openAiProtocol
   state.contextCheckpoint = thread?.contextCheckpoint
   state.contextPressure = undefined
   state.compactionCount = normalizeAiCompactionCount(thread?.compactionCount) || normalizeAiCompactionCount(thread?.contextCheckpoint?.compactionCount)
   state.contextFiles = thread?.contextFiles || []
   state.toolGroups = thread?.toolGroups || []
-}
-
-export async function loadThreadImages(sessionId: string, thread: AiConversationThread): Promise<AiConversationThread> {
-  if (!thread.messages.some(message => message.images?.some(image => !image.dataUrl && !image.missing))) return thread
-  const refreshed = await window.LiteConnect.getAiSessionStore(sessionId)
-  return refreshed.threads.find(item => item.id === thread.id) || thread
 }
 
 export async function buildStoreFromState(
@@ -134,6 +130,7 @@ export async function buildStoreFromState(
     const local = state.threads.find((t) => t.id === threadId)
     store.threads.push({
       id: threadId,
+      ...(state.openAiProtocol ? { openAiProtocol: state.openAiProtocol } : {}),
       title: resolveThreadTitle(state.messages, local),
       createdAt: Date.now(),
       updatedAt: Date.now(),
@@ -152,6 +149,7 @@ export async function buildStoreFromState(
     active = {
       id: activeId, title: '', createdAt: Date.now(), updatedAt: Date.now(),
       messages: [], contextFiles: [...state.contextFiles],
+      ...(state.openAiProtocol ? { openAiProtocol: state.openAiProtocol } : {}),
     }
     store.threads.push(active)
   }
@@ -181,6 +179,7 @@ export function conversationPayload(
 ): AiSaveConversationPayload {
   return {
     messages: state.messages.filter((m) => !m.streaming).map(toHistoryRecord),
+    ...(state.openAiProtocol ? { draftOpenAiProtocol: state.openAiProtocol } : {}),
     ...(invalidateContextCheckpoint ? { invalidateContextCheckpoint: true } : {}),
     ...(state.toolGroups?.length ? { toolGroups: [...state.toolGroups] } : {}),
     ...(state.compactionCount ? { compactionCount: state.compactionCount } : {}),
@@ -215,13 +214,12 @@ export async function persistActiveThread(
 
 export async function persistMessage(sessionId: string, message: ChatItem, threadId?: string) {
   try {
-    const targetThreadId = threadId || getAiSessionState(sessionId).activeThreadId
-    await window.LiteConnect.appendAiSessionHistory(
-      sessionId,
-      cloneForIpc(toHistoryRecord(message)),
-      targetThreadId || undefined,
-    )
     const state = getAiSessionState(sessionId)
+    const targetThreadId = threadId || state.activeThreadId
+    const args = [sessionId, cloneForIpc(toHistoryRecord(message)), targetThreadId || undefined] as const
+    const protocol = targetThreadId === state.activeThreadId ? state.openAiProtocol : undefined
+    if (protocol) await window.LiteConnect.appendAiSessionHistory(...args, protocol)
+    else await window.LiteConnect.appendAiSessionHistory(...args)
     // Keep local thread title/meta roughly in sync without full reload
     const current = state.threads.find((t) => t.id === state.activeThreadId)
     if (current) {
@@ -252,6 +250,7 @@ export async function loadHistory(sessionId: string): Promise<ChatItem[]> {
       const active = store.threads.find((t) => t.id === store.activeThreadId) || store.threads[0]
       state.activeThreadId = active?.id || ''
       const messages = (active?.messages || []).map(fromHistoryRecord)
+      state.openAiProtocol = active?.openAiProtocol
       state.contextCheckpoint = active?.contextCheckpoint
       state.compactionCount = normalizeAiCompactionCount(active?.compactionCount) || normalizeAiCompactionCount(active?.contextCheckpoint?.compactionCount)
       state.contextFiles = active?.contextFiles || []

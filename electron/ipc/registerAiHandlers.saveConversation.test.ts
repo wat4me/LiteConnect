@@ -4,7 +4,9 @@ import type { AiExecutionService } from '../ai/execution/executionService'
 const mocks = vi.hoisted(() => ({
   handlers: new Map<string, (...args: any[]) => any>(),
   save: vi.fn(),
+  change: vi.fn(),
   select: vi.fn(),
+  busy: vi.fn(() => false),
 }))
 
 vi.mock('electron', () => ({
@@ -14,6 +16,7 @@ vi.mock('electron', () => ({
 }))
 
 vi.mock('../ai/history/historyStore', () => ({
+  changeAiConversationHistory: mocks.change,
   createNewConversationAtomic: vi.fn(),
   getActiveThread: vi.fn(() => ({ messages: [] })),
   normalizeAiContextFile: vi.fn(),
@@ -30,7 +33,7 @@ vi.mock('../ai/history/historyStore', () => ({
   writeAiSessionStore: vi.fn(),
 }))
 
-const execution = { selectConversation: mocks.select } as unknown as AiExecutionService
+const execution = { selectConversation: mocks.select, isHistoryRunning: mocks.busy } as unknown as AiExecutionService
 const settings = {
   init: async () => {},
   initMigrations: async () => {},
@@ -41,7 +44,9 @@ const event = { sender: { id: 7 } }
 beforeEach(() => {
   mocks.handlers.clear()
   mocks.save.mockReset()
+  mocks.change.mockReset()
   mocks.select.mockReset()
+  mocks.busy.mockClear()
 })
 
 it('saves one conversation under the stable host history and selects the resulting active thread', async () => {
@@ -71,4 +76,21 @@ it('rejects malformed saves before touching history', async () => {
   await expect(handler(event, '', 'draft', payload)).rejects.toThrow('Invalid AI session id')
   expect(mocks.save).not.toHaveBeenCalled()
   expect(mocks.select).not.toHaveBeenCalled()
+})
+
+it('changes saved host history without a runtime SSH session and rejects changes during a reply', async () => {
+  const { registerAiHandlers } = await import('./registerAiHandlers')
+  const live = vi.fn()
+  const saved = vi.fn((id: string) => id === 'saved-profile' ? 'host-v1:22:server.example' : undefined)
+  registerAiHandlers(settings as any, execution, live, undefined, saved)
+  const changeHistory = mocks.handlers.get('ai:changeConversationHistory')!
+  const result = { activeThreadId: 'another', threads: [], defaultContextFiles: [] }
+  mocks.change.mockImplementation(async (_id, _thread, _action, assertIdle) => { assertIdle(); return result })
+
+  await expect(changeHistory(event, { connectionId: 'saved-profile' }, 'older', 'archive')).resolves.toEqual(result)
+  expect(live).not.toHaveBeenCalled()
+  expect(mocks.change).toHaveBeenCalledWith('host-v1:22:server.example', 'older', 'archive', expect.any(Function), { maxThreads: 50, maxMessages: 200 })
+  mocks.busy.mockReturnValueOnce(true)
+  await expect(changeHistory(event, { connectionId: 'saved-profile' }, 'older', 'delete')).rejects.toThrow()
+  await expect(changeHistory(event, { connectionId: 'missing' }, 'older', 'delete')).rejects.toThrow('history is unavailable')
 })

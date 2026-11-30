@@ -20,6 +20,7 @@ function setup() {
   const sender = { id: 1, isDestroyed: () => false, send: vi.fn() }
   const manager = {
     connect: vi.fn().mockRejectedValue(new Error('Host denied')),
+    openWorkspaceTerminal: vi.fn(),
     reconnect: vi.fn().mockRejectedValue(new Error('Host denied')),
     confirmHostKey: vi.fn().mockRejectedValue(new Error('Host denied')),
     getPendingHostKey: vi.fn().mockReturnValue(pending),
@@ -47,9 +48,32 @@ describe('SSH host-key confirmation IPC', () => {
     await expect(handlers.get('ai:openWorkspaceConnection')!({ sender }, cid)).resolves.toBe(sid)
     await expect(handlers.get('ai:openWorkspaceConnection')!({ sender }, cid)).resolves.toBe(sid)
     expect(manager.connect).toHaveBeenCalledOnce()
+    expect(manager.connect).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ transportOnly: true }))
     expect(sender.send).toHaveBeenCalledWith('ai:workspaceConnection', { connectionId: cid, sessionId: sid, status: 'connected' })
     expect(sender.send).not.toHaveBeenCalledWith('mcp:connectRequest', expect.anything())
     expect(() => handlers.get('ai:closeWorkspaceConnection')!({ sender: { ...sender, id: 2 } }, sid)).toThrow('does not own')
+  })
+
+  it('borrows the workspace transport only for the same window and a requested terminal', async () => {
+    const { manager, sender } = setup()
+    manager.getPendingHostKey.mockReturnValue(undefined)
+    manager.hasSession.mockReturnValue(true)
+    manager.connect.mockResolvedValue(sid)
+    const terminalId = 'c1b2c3d4-e5f6-7890-abcd-ef1234567890'
+    manager.openWorkspaceTerminal.mockResolvedValueOnce(terminalId)
+
+    await handlers.get('ai:openWorkspaceConnection')!({ sender }, cid)
+    await expect(handlers.get('ssh:connect')!({ sender }, cid, true)).resolves.toBe(terminalId)
+    expect(manager.openWorkspaceTerminal).toHaveBeenCalledWith(sid, expect.objectContaining({ id: cid }), expect.anything())
+    expect(manager.connect).toHaveBeenCalledOnce()
+
+    await handlers.get('ssh:connect')!({ sender: { ...sender, id: 2 } }, cid, true)
+    await handlers.get('ssh:connect')!({ sender }, cid)
+    expect(manager.openWorkspaceTerminal).toHaveBeenCalledOnce()
+    expect(manager.connect).toHaveBeenCalledTimes(3)
+
+    await expect(handlers.get('ssh:connect')!({ sender }, cid, true)).resolves.toBe(sid)
+    expect(manager.connect).toHaveBeenCalledTimes(4)
   })
 
   it('marks AI trust prompts and routes confirmation into the workspace connection', async () => {

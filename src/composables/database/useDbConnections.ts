@@ -215,8 +215,16 @@ export function useDbConnections(hooks: DbConnectionsHooks) {
 
   async function openEdit(conn: DbConnection) {
     const password = await window.LiteConnect.dbGetConnectionPassword(conn.id)
+    openConnectionForm(conn, password, conn.id)
+  }
+
+  function openDuplicate(conn: DbConnection) {
+    openConnectionForm(conn, '', null)
+  }
+
+  function openConnectionForm(conn: DbConnection, password: string, id: string | null) {
     const engine = normalizeEngine(conn.engine)
-    editingId.value = conn.id
+    editingId.value = id
     const sslOptions: DbSslOptions = {
       enabled: !!(conn.sslOptions?.enabled ?? conn.ssl),
       rejectUnauthorized: conn.sslOptions?.rejectUnauthorized,
@@ -225,7 +233,7 @@ export function useDbConnections(hooks: DbConnectionsHooks) {
       key: conn.sslOptions?.key || '',
     }
     form.value = {
-      name: conn.name,
+      name: id ? conn.name : t('database.menu.duplicateName', { name: conn.name }),
       engine,
       host: conn.host,
       port: conn.port || defaultPort(engine),
@@ -512,6 +520,7 @@ export function useDbConnections(hooks: DbConnectionsHooks) {
     resetForm,
     openCreate,
     openEdit,
+    openDuplicate,
     closeForm,
     saveForm,
     testForm,

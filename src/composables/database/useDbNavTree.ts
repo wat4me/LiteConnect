@@ -34,7 +34,6 @@ export function useDbNavTree(deps: DbNavTreeDeps) {
   const tablesByKey = ref<Record<string, DbTableInfo[]>>({})
   /** Parallel per-node loading keys (not a single global key) */
   const treeLoadingKeys = ref<Set<string>>(new Set())
-  const selectedTableKey = ref('')
   /** db.table -> 列信息缓存（SQL 补全） */
   const columnsCache = ref<Record<string, DbColumnInfo[]>>({})
   /** Per-node request generations (DB-005) */
@@ -102,6 +101,13 @@ export function useDbNavTree(deps: DbNavTreeDeps) {
     }
     deps.focusConnection(conn.id)
     expandConn(conn.id)
+  }
+
+  function collapseDatabases() {
+    const expanded = expandedDbKeys.value
+    for (const key of expanded) nextRequestGen(treeLoadGen, key)
+    treeLoadingKeys.value = new Set([...treeLoadingKeys.value].filter((key) => !expanded.has(key)))
+    expandedDbKeys.value = new Set()
   }
 
   async function refreshDatabases(connectionId?: string, activeConnectionId?: string | null) {
@@ -214,7 +220,7 @@ export function useDbNavTree(deps: DbNavTreeDeps) {
       } catch {
         // 补全失败时静默，不影响写 SQL
       } finally {
-        ensureTablesInflight.delete(key)
+        if (isLiveRequest(ensureTablesGen, key, gen)) ensureTablesInflight.delete(key)
       }
     })()
     ensureTablesInflight.set(key, work)
@@ -245,11 +251,43 @@ export function useDbNavTree(deps: DbNavTreeDeps) {
       } catch {
         return []
       } finally {
-        ensureColumnsInflight.delete(key)
+        if (isLiveRequest(ensureColumnsGen, key, gen)) ensureColumnsInflight.delete(key)
       }
     })()
     ensureColumnsInflight.set(key, work)
     return work
+  }
+
+  function forgetDroppedObject(connectionId: string, database: string, table?: string) {
+    const key = treeDbKey(connectionId, database)
+    nextRequestGen(treeLoadGen, key)
+    nextRequestGen(ensureTablesGen, key)
+    ensureTablesInflight.delete(key)
+    setTreeLoading(key, false)
+    if (table === undefined) {
+      nextRequestGen(dbListGen, connectionId)
+      databasesByConn.value = {
+        ...databasesByConn.value,
+        [connectionId]: (databasesByConn.value[connectionId] ?? []).filter((name) => name !== database),
+      }
+      const expanded = new Set(expandedDbKeys.value)
+      expanded.delete(key)
+      expandedDbKeys.value = expanded
+      const { [key]: _removed, ...otherTables } = tablesByKey.value
+      tablesByKey.value = otherTables
+    } else if (tablesByKey.value[key]) {
+      tablesByKey.value = { ...tablesByKey.value, [key]: tablesByKey.value[key].filter((item) => item.name !== table) }
+    }
+    const prefix = `${connectionId}.${database}.`
+    const cached = { ...columnsCache.value }
+    for (const columnKey of new Set([...Object.keys(cached), ...ensureColumnsInflight.keys()])) {
+      if (table === undefined ? columnKey.startsWith(prefix) : columnKey === prefix + table) {
+        nextRequestGen(ensureColumnsGen, columnKey)
+        ensureColumnsInflight.delete(columnKey)
+        delete cached[columnKey]
+      }
+    }
+    columnsCache.value = cached
   }
 
   function clearConnectionTree(connectionId: string) {
@@ -301,9 +339,6 @@ export function useDbNavTree(deps: DbNavTreeDeps) {
     }
     treeLoadingKeys.value = nextLoading
     collapseConn(connectionId)
-    if (selectedTableKey.value.startsWith(`${connectionId}.`)) {
-      selectedTableKey.value = ''
-    }
   }
 
   function initDatabasesFor(connectionId: string) {
@@ -317,7 +352,6 @@ export function useDbNavTree(deps: DbNavTreeDeps) {
     tablesByKey,
     treeLoadingKeys: treeLoadingKeys as Ref<Set<string>>,
     isTreeLoading,
-    selectedTableKey,
     columnsCache,
     databasesOf,
     tablesOf,
@@ -328,7 +362,9 @@ export function useDbNavTree(deps: DbNavTreeDeps) {
     collapseConn,
     toggleConnection,
     refreshDatabases,
+    forgetDroppedObject,
     expandDatabase,
+    collapseDatabases,
     reloadTables,
     ensureTablesForDb,
     ensureColumns,

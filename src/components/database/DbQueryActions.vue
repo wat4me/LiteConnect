@@ -4,7 +4,7 @@ import { useI18n } from 'vue-i18n'
 import AppIcon from '../icons/AppIcon.vue'
 import type { RunScope } from '@/utils/database/sqlStatement'
 import { isRunMenuItemEnabled } from '@/utils/database/queryUiController'
-import { clampPopupToViewport } from '@/utils/shared/popupPosition'
+import { placePopupNearAnchor } from '@/utils/shared/popupPosition'
 import { useOutsideDismiss } from '@/composables/shared/useOutsideDismiss'
 import './dbRunMenuPortal.css'
 
@@ -19,7 +19,6 @@ const props = defineProps<{
   hasSelection: boolean
   canRunStatement: boolean
   hasSql: boolean
-  readOnly: boolean
   isSaved: boolean
 }>()
 
@@ -83,10 +82,7 @@ function positionMenu() {
   const menuEl = menuRef.value
   const menuW = Math.max(200, menuEl?.offsetWidth || 200)
   const menuH = menuEl?.offsetHeight || 160
-  const gap = 6
-  const right = rect.right + gap
-  const left = right + menuW <= window.innerWidth - 8 ? right : rect.left - menuW - gap
-  const pos = clampPopupToViewport({ x: left, y: rect.top }, { width: menuW, height: menuH })
+  const pos = placePopupNearAnchor(rect, { width: menuW, height: menuH })
   menuStyle.value = {
     top: `${pos.top}px`,
     left: `${pos.left}px`,
@@ -128,7 +124,7 @@ watch(scopeDisabled, (disabled) => {
 
 useOutsideDismiss(
   showScopeMenu,
-  () => closeScopeMenu(false),
+  (escapeEvent) => closeScopeMenu(!!escapeEvent),
   () => [runGroupRef.value, menuRef.value],
 )
 
@@ -144,7 +140,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="query-action-rail" role="group" :aria-label="t('database.query.actionRail')">
+  <div class="query-actions" role="group" :aria-label="t('database.query.actions')">
     <div ref="runGroupRef" class="run-group">
       <button
         v-if="loading && canCancel"
@@ -157,6 +153,7 @@ onBeforeUnmount(() => {
         @click="emit('cancel')"
       >
         <AppIcon name="stop" size="sm" />
+        {{ cancelLabel }}
       </button>
       <button
         v-else
@@ -169,11 +166,12 @@ onBeforeUnmount(() => {
         @contextmenu.prevent="toggleScopeMenu"
       >
         <AppIcon name="play" size="sm" />
+        {{ t('database.query.run') }}
       </button>
       <button
         ref="scopeButton"
         type="button"
-        class="run-scope"
+        class="ui-btn ui-btn-sm run-scope"
         :disabled="scopeDisabled"
         :aria-label="t('database.query.runMenu')"
         :title="`${t('database.query.runMenu')} · ${runLabel}`"
@@ -182,9 +180,9 @@ onBeforeUnmount(() => {
         @click="toggleScopeMenu"
       >
         {{ scopeLabel }}
+        <AppIcon name="chevron-down" size="xs" />
       </button>
     </div>
-    <span class="rail-divider" aria-hidden="true" />
     <button
       type="button"
       class="ui-icon-btn ui-icon-btn-sm"
@@ -206,7 +204,6 @@ onBeforeUnmount(() => {
     >
       <AppIcon :name="isSaved ? 'star-fill' : 'star'" size="sm" />
     </button>
-    <span v-if="readOnly" class="rail-ro" :title="t('database.query.readOnlyOn')">RO</span>
     <Teleport to="body">
       <div
         v-if="showScopeMenu"
@@ -255,73 +252,29 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.query-action-rail,
+.query-actions,
 .run-group {
   display: flex;
-  flex-direction: column;
   align-items: center;
   flex-shrink: 0;
 }
 
-.query-action-rail {
+.query-actions {
   gap: 4px;
-  box-sizing: border-box;
-  width: calc(var(--icon-btn-sm) + 10px);
-  padding: 6px 4px;
-  overflow-y: auto;
-  scrollbar-width: none;
-  background: var(--bg-secondary);
-  border-inline-end: 1px solid var(--border-color);
-}
-
-.run-group {
-  gap: 2px;
 }
 
 .run-main,
 .run-stop {
-  width: var(--icon-btn-sm);
-  height: var(--icon-btn-sm);
-  padding: 0;
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
 }
 
 .run-scope {
-  max-width: 100%;
-  padding: 2px 0;
-  border: 0;
-  border-radius: 3px;
-  background: transparent;
-  color: var(--accent);
-  font-size: 8px;
-  font-weight: 700;
+  border-inline-start: 0;
+  border-start-start-radius: 0;
+  border-end-start-radius: 0;
+  font-weight: 600;
   white-space: nowrap;
-  cursor: pointer;
-}
-
-.run-scope:hover:not(:disabled) {
-  text-decoration: underline;
-}
-
-.run-scope:disabled {
-  opacity: .45;
-  cursor: default;
-}
-
-.rail-divider {
-  flex: 0 0 1px;
-  width: 22px;
-  margin: 2px 0;
-  background: var(--border-color);
-}
-
-.rail-ro {
-  margin-top: 4px;
-  padding: 1px 3px;
-  border: 1px solid var(--warning);
-  border-radius: 3px;
-  color: var(--warning);
-  font-size: 9px;
-  font-weight: 800;
 }
 
 .is-saved {

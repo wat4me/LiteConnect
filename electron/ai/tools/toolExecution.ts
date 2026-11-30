@@ -1,6 +1,6 @@
 import { t } from '../../i18n'
 import type { AiChatMessage, AiFunctionToolCall, AiToolRun, AiToolRunStatus } from '../../../shared/types/ai'
-import { assessAiToolCall, formatAiRiskReclassifyContent, omitDeclaredRiskArg } from '../../../shared/aiToolPolicy'
+import { AI_TOOL_REASON_SEPARATOR, assessAiToolCall, formatAiRiskReclassifyContent, omitDeclaredRiskArg } from '../../../shared/aiToolPolicy'
 import { serializeToolRunForHistory } from '../../../shared/aiToolRunDisplay'
 import { clampToolResultForModel } from '../../../shared/mcp/toolResultClamp'
 import { routeWorkspaceTool, callWorkspaceTool } from './workspaceToolRouting'
@@ -8,6 +8,7 @@ import { bindSessionArgs, parseToolCallArguments } from './sshToolChat'
 import { applyCommandFloor, commandContentRisk } from './commandFloor'
 import { buildFileChangeDiffPreview } from './toolDiffPreview'
 import { waitForToolApproval } from './streamControl'
+import { prepareExecApproval } from './execApprovals'
 import { AI_QUESTION_TOOL } from '../../../shared/aiQuestions'
 import { executeUserQuestion } from './userQuestion'
 import { AI_LOAD_TOOLS, parseAiToolGroupRequest } from '../../../shared/aiToolCatalog'
@@ -17,6 +18,7 @@ import { classifyCommand, validateMcpCommand } from '../../../shared/mcp/classif
 import { MCP_SCHEDULE_MAX_DELAY_MS, MCP_SCHEDULE_MIN_DELAY_MS, MCP_SCHEDULE_NOTE_MAX_CHARS } from '../../../shared/mcp/limits'
 import { clampJobTimeout, parseStdin } from '../../mcp/args'
 import { formatLocalDateTime, parseLocalDateTime } from '../../../shared/localTime'
+import type { McpCallOptions } from '../../mcp/ports'
 
 const SCHEDULE_FAILURES: Record<string, string> = {
   SCHEDULE_LIMIT: 'Too many scheduled commands are pending; wait for some to run or cancel them with cancel_job.',
@@ -68,9 +70,21 @@ export async function executeAiToolCall(call: AiFunctionToolCall, opts: AiToolEx
   const executeTool = async () => {
     try {
       if (isKnowledgeTool(call.function.name)) return await opts.knowledge!.call(call.function.name, mcpArgs, signal)
+      const useDirectory = directory && (directory.active || rememberApproval === 'directory')
+      if (useDirectory && execApproval) {
+        if (opts.getToolPermission() === 'readonly') {
+          return { isError: true, content: `READONLY_MODE: ${t('notice.toolReadonlyDenied', { code: 'READONLY_MODE', risk: 'write' })}` }
+        }
+        return await sshMcpRuntime.runDirectoryApproval(execApproval.target, directory.operation, directory.rule.id, rememberApproval === 'directory', mcpArgs.timeoutMs, signal)
+      }
+      const expectedExecSession = rememberedSession ?? (rememberApproval === true ? execApproval?.target : undefined)
+      const callOptions: McpCallOptions = {
+        approvalMode: expectedExecSession ? 'deny-destructive' : 'auto', signal, transferContext: opts.transferContext,
+        ...(expectedExecSession ? { expectedExecSession } : {}),
+      }
       return await (workspaceTargets
-        ? callWorkspaceTool(sshMcpRuntime, call.function.name, mcpArgs, { approvalMode: 'auto', signal, transferContext: opts.transferContext })
-        : sshMcpRuntime.call(call.function.name, mcpArgs, { approvalMode: 'auto', signal, transferContext: opts.transferContext }))
+        ? callWorkspaceTool(sshMcpRuntime, call.function.name, mcpArgs, callOptions)
+        : sshMcpRuntime.call(call.function.name, mcpArgs, callOptions))
     } catch (error) {
       if (signal.aborted) throw error
       const message = error instanceof Error ? error.message : String(error)
@@ -131,15 +145,24 @@ export async function executeAiToolCall(call: AiFunctionToolCall, opts: AiToolEx
   // escalate-only floor on top of it, so a call labelled `read` that is
   // really a delete cannot ride through `auto` mode unexamined.
   const toolPermission = opts.getToolPermission()
+  const contentRisk = commandContentRisk(call.function.name, boundArgs)
   const assessed = applyCommandFloor(
     assessAiToolCall(call.function.name, call.function.name === 'knowledge_save' && boundArgs.risk === 'read' ? { ...boundArgs, risk: 'write' } : boundArgs, toolPermission, t),
-    commandContentRisk(call.function.name, boundArgs),
+    contentRisk,
     toolPermission,
   )
   // Per-server local knowledge writes are scoped by knowledge mode (or explicit one-shot trigger)
   // and remain locally reversible with revision history, so they execute without blocking approval in ask mode.
   // Shared group writes (groupId) affect members outside this chat and keep ask-mode approval with diff preview.
-  const gate = call.function.name === 'knowledge_save' && boundArgs.groupId === undefined && assessed.action === 'ask'
+  const execApproval = call.function.name === 'exec' && toolPermission === 'ask' && assessed.action === 'ask' && assessed.risk !== 'privileged'
+    ? await prepareExecApproval(boundArgs, contentRisk, opts)
+    : undefined
+  if (signal.aborted) return undefined
+  const directory = execApproval?.directory
+  const rememberedSession = execApproval?.isRemembered ? execApproval.target : undefined
+  const gate = rememberedSession || directory?.active
+    ? { action: 'allow' as const, risk: assessed.risk, reason: assessed.reason + AI_TOOL_REASON_SEPARATOR + t(directory?.active ? 'notice.toolDirectoryRuleUsed' : 'notice.toolApprovalRemembered') }
+    : call.function.name === 'knowledge_save' && boundArgs.groupId === undefined && assessed.action === 'ask'
     ? { action: 'allow' as const, risk: assessed.risk, reason: assessed.reason }
     : assessed
   const mcpArgs = omitDeclaredRiskArg(boundArgs)
@@ -174,14 +197,17 @@ export async function executeAiToolCall(call: AiFunctionToolCall, opts: AiToolEx
       risk: gate.risk,
       target: targetLabel,
       reason: gate.reason,
+      ...(gate.action === 'ask' && execApproval ? { canRememberApproval: true } : {}),
+      ...(gate.action === 'ask' && directory ? { directoryApproval: directory.rule } : {}),
       ...(diffPreview
         ? { diffSummary: diffPreview.summary, diffPreview: diffPreview.diff }
         : {}),
     },
   })
 
+  let rememberApproval: true | 'directory' | undefined
   const approval = gate.action === 'ask'
-    ? waitForToolApproval(requestId, call.id, signal)
+    ? waitForToolApproval(requestId, call.id, signal, execApproval ? mode => { rememberApproval = mode } : undefined)
     : undefined
   if (approval && opts.onToolApprovalRequested) {
     try {
@@ -245,6 +271,7 @@ export async function executeAiToolCall(call: AiFunctionToolCall, opts: AiToolEx
       await opts.checkpoint?.()
       if (signal.aborted) return undefined
       result = await (scheduling ? scheduleExec() : executeTool())
+      if (rememberApproval === true && !result.isError && !signal.aborted) execApproval?.remember()
     }
   } else {
     result = await (scheduling ? scheduleExec() : executeTool())

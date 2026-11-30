@@ -80,11 +80,13 @@ export async function listTableInfos(
     return (res.rows || [])
       .map((raw): DbTableInfo | null => {
         const r = raw as Record<string, unknown>
-        const name = String(rowVal(r, 'name') || '').trim()
+        const objectName = String(rowVal(r, 'name') || '')
+        const name = objectName.trim()
         if (!name) return null
         const typeRaw = String(rowVal(r, 'otype') || '').toUpperCase()
         return {
           name,
+          identity: { schema: owner, name: objectName },
           type: typeRaw.includes('VIEW') ? ('view' as const) : ('table' as const),
           engine: null,
           rows: null,

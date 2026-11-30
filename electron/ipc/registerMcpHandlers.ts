@@ -10,6 +10,11 @@ import { isValidUUID } from '../utils/validation'
 export function registerMcpHandlers(runtime: SshMcpRuntime, httpGateway?: McpHttpGateway, scope = new ServiceIpcScope()): void {
   scope.handle('mcp:listTools', async () => runtime.listTools())
   scope.handle('mcp:listJobs', () => runtime.listJobs())
+  scope.handle('mcp:listDirectoryApprovals', () => runtime.listDirectoryApprovals())
+  scope.handle('mcp:revokeDirectoryApproval', (_event, id: unknown) => {
+    if (typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id)) throw new Error('Invalid directory approval ID')
+    runtime.revokeDirectoryApproval(id)
+  })
   runtime.onJobsChanged(() => {
     const jobs = runtime.listJobs()
     for (const window of BrowserWindow.getAllWindows()) {

@@ -9,6 +9,7 @@ import {
   previewAiHistoryPrune,
   readAiSessionStore,
   readAiSessionStoreAndGc,
+  saveAiConversation,
   updateAiConversationMetadata,
   upsertAiHistoryRecord,
   writeAiContextCheckpoint,
@@ -36,6 +37,36 @@ it('persists loaded capabilities across pruning/reload and starts new conversati
   const fresh = await createNewConversationAtomic(session, {})
   expect(fresh.threads.find(thread => thread.id === fresh.activeThreadId)?.toolGroups).toBeUndefined()
   expect(fresh.threads.find(thread => thread.id === 'loaded')?.toolGroups).toEqual(['file_transfer'])
+})
+
+it('persists a conversation API override and resets it independently of other conversations', async () => {
+  const session = 'api-protocol-history'
+  const created = await createNewConversationAtomic(session, {})
+  const threadId = created.activeThreadId
+  await updateAiConversationMetadata(session, threadId, { openAiProtocol: 'openai-responses' })
+  expect((await readAiSessionStore(session)).threads[0].openAiProtocol).toBe('openai-responses')
+  await upsertAiHistoryRecord(session, { id: 'message', role: 'user', content: 'Hello', createdAt: 2 }, threadId)
+  const fresh = await createNewConversationAtomic(session, {})
+  expect(fresh.threads.find(thread => thread.id === fresh.activeThreadId)?.openAiProtocol).toBeUndefined()
+  expect(fresh.threads.find(thread => thread.id === threadId)?.openAiProtocol).toBe('openai-responses')
+  await updateAiConversationMetadata(session, threadId, { openAiProtocol: null })
+  expect((await readAiSessionStore(session)).threads.find(thread => thread.id === threadId)?.openAiProtocol).toBeUndefined()
+})
+
+it.each(['append', 'save'] as const)('restores the API choice of a pruned draft on %s', async operation => {
+  const session = `api-protocol-draft-${operation}`
+  const first = await createNewConversationAtomic(session, {})
+  const threadId = first.activeThreadId
+  await updateAiConversationMetadata(session, threadId, { openAiProtocol: 'openai-responses' })
+  const second = await createNewConversationAtomic(session, {})
+  expect(second.threads.some(thread => thread.id === threadId)).toBe(false)
+  const message = { id: 'message', role: 'user' as const, content: 'Hello', createdAt: 2 }
+  const persist = (draftOpenAiProtocol: 'openai' | 'openai-responses') => operation === 'append'
+    ? upsertAiHistoryRecord(session, message, threadId, undefined, draftOpenAiProtocol)
+    : saveAiConversation(session, threadId, { messages: [message], draftOpenAiProtocol })
+  await persist('openai-responses')
+  await persist('openai')
+  expect((await readAiSessionStore(session)).threads.find(thread => thread.id === threadId)?.openAiProtocol).toBe('openai-responses')
 })
 
 it('serializes queued mutations through failures without blocking other sessions', async () => {

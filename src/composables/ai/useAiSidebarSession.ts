@@ -1,16 +1,16 @@
 import { computed, onMounted, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { ElMessage } from 'element-plus/es/components/message/index'
-import type { ChatItem } from '@/domain/ai/chat'
+import type { AiComposerSelectionRequest, ChatItem } from '@/domain/ai/chat'
 import type { AiImageAttachment, AiSettings } from '@shared/types/ai'
 import type { useAiChat } from './useAiChat'
 
 /** Projects the public chat state and binds asynchronous composer work to its origin. */
 export function useAiSidebarSession(deps: {
-  chat: Pick<ReturnType<typeof useAiChat>, 'getSessionState' | 'saveSessionInput' | 'refreshSettings' | 'loadHistory' | 'sendText' | 'stopGeneration' | 'replaceSettings'>
+  chat: Pick<ReturnType<typeof useAiChat>, 'getSessionState' | 'saveSessionInput' | 'refreshSettings' | 'loadHistory' | 'sendText' | 'stopGeneration' | 'replaceSettings' | 'updateConversation'>
   sessionId: () => string
   active: () => boolean
   openGeneration: () => number
-  selectionRequest: () => { id: number; sessionId: string; text: string; mode: 'send' | 'insert' } | null | undefined
+  selectionRequest: () => AiComposerSelectionRequest | null | undefined
   selectionConsumed: (id: number) => void
   canSend: () => boolean
   sendBlocked: () => boolean
@@ -137,8 +137,13 @@ export function useAiSidebarSession(deps: {
   }
   async function handleStop() {
     const target = capture()
-    await chat.stopGeneration(target.sessionId)
-    if (target.current()) loading.value = target.original.loading
+    const requestId = target.original.activeRequestId
+    const stopped = await chat.stopGeneration(target.sessionId)
+    if (!target.current()) return
+    loading.value = target.original.loading
+    if (!stopped && requestId && target.original.activeRequestId === requestId) {
+      ElMessage.warning(deps.t('ai.stopFailed'))
+    }
   }
   async function onSettingsSaved(next: AiSettings) {
     chat.replaceSettings(next)
@@ -157,6 +162,11 @@ export function useAiSidebarSession(deps: {
     const insert = () => { input.value = input.value ? `${input.value}\n${request.text}` : request.text }
     if (request.mode === 'insert') { insert(); return }
     const origin = capture()
+    if (request.openAiProtocol) {
+      const saved = origin.threadId && await chat.updateConversation(origin.sessionId, origin.threadId, { openAiProtocol: request.openAiProtocol })
+      if (!origin.current()) return
+      if (!saved) { insert(); return }
+    }
     if (!await handleSendText(request.text) && origin.current()) insert()
   }, { immediate: true })
 

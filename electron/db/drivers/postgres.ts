@@ -50,6 +50,7 @@ import {
 } from './postgresTypes'
 
 import * as pgBrowse from './postgresBrowse'
+import { t } from '../../i18n'
 
 export type { PostgresControlClient } from './postgresTypes'
 
@@ -72,6 +73,7 @@ export class PostgresDriver implements DbDriver {
    * Prevents concurrent getPool miss from creating duplicate pools.
    */
   private poolCreateInflight = new Map<string, Promise<Pool>>()
+  private droppingDatabases = new Set<string>()
   private idleTimer: ReturnType<typeof setInterval> | null = null
   /** sessionId\0clientKey -> pinned client held for explicit transactions */
   private pinnedClients = new Map<string, PinnedClient>()
@@ -106,6 +108,7 @@ export class PostgresDriver implements DbDriver {
         ? database.trim()
         : session.database || 'postgres') || 'postgres'
     assertIdent(db)
+    if (this.droppingDatabases.has(this.poolCreateKey(sessionId, db))) throw new Error(t('db.dropBusy'))
     let pool = session.pools.get(db)
     if (!pool) {
       const inflightKey = this.poolCreateKey(sessionId, db)
@@ -200,7 +203,8 @@ export class PostgresDriver implements DbDriver {
         )
         if (pinBusy) continue
         // Skip while pool create is still in-flight for this key
-        if (this.poolCreateInflight.has(this.poolCreateKey(session.id, db))) continue
+        const key = this.poolCreateKey(session.id, db)
+        if (this.poolCreateInflight.has(key) || this.droppingDatabases.has(key)) continue
         session.pools.delete(db)
         session.poolLastUsed.delete(db)
         try {
@@ -239,6 +243,7 @@ export class PostgresDriver implements DbDriver {
       id: sessionId,
       connectionId: conn.id,
       connectionName: conn.name,
+      profileUpdatedAt: conn.updatedAt,
       host: conn.host,
       port: conn.port || 5432,
       username: conn.username,
@@ -606,6 +611,35 @@ export class PostgresDriver implements DbDriver {
       parts.push(`TEMPLATE ${quoteIdentPostgres(options.template)}`)
     }
     await pool.query(parts.join(' '))
+  }
+
+  async dropDatabase(sessionId: string, name: string): Promise<void> {
+    const session = this.requireSession(sessionId)
+    const key = this.poolCreateKey(sessionId, name)
+    const targetPool = session.pools.get(name)
+    if (
+      this.droppingDatabases.has(key) ||
+      this.poolCreateInflight.has(key) ||
+      (targetPool && (targetPool.totalCount > targetPool.idleCount || targetPool.waitingCount > 0))
+    ) throw new Error(t('db.dropBusy'))
+
+    const maintenance = session.database && session.database !== name ? session.database : 'postgres'
+    this.droppingDatabases.add(key)
+    try {
+      const { pool } = await this.getPool(sessionId, maintenance)
+      // Remove only this session's idle pool. Other clients stay connected and can make DROP fail.
+      if (targetPool && session.pools.get(name) === targetPool) {
+        session.pools.delete(name)
+        session.poolLastUsed.delete(name)
+        await targetPool.end()
+      }
+      if (this.sessions.get(sessionId) !== session) throw new Error(t('db.dropSessionChanged'))
+      await pool.query(`DROP DATABASE ${quoteIdentPostgres(name)}`)
+      if (session.database === name) session.database = maintenance
+      this.countCache.invalidateSession(sessionId)
+    } finally {
+      this.droppingDatabases.delete(key)
+    }
   }
 
   async cancelQuery(sessionId: string, queryId: string): Promise<DbCancelResult> {
@@ -1029,6 +1063,7 @@ export class PostgresDriver implements DbDriver {
     return {
       sessionId: s.id,
       connectionId: s.connectionId,
+      profileUpdatedAt: s.profileUpdatedAt,
       connectionName: s.connectionName,
       engine: 'postgres',
       host: s.host,

@@ -6,7 +6,7 @@ import { AI_WORKSPACE_HISTORY_LIMIT, type AiWorkspaceConversationItem } from '..
 type HostRef = { id: string; name: string; host: string; port?: number }
 
 /** Lightweight recent-thread index for LiteAI; skips schedule temps and empty drafts. */
-export function listAiWorkspaceConversations(hosts: HostRef[], limit = AI_WORKSPACE_HISTORY_LIMIT): AiWorkspaceConversationItem[] {
+export function listAiWorkspaceConversations(hosts: HostRef[], limit = AI_WORKSPACE_HISTORY_LIMIT, archived = false): AiWorkspaceConversationItem[] {
   const db = getAppDatabase()
   const items: AiWorkspaceConversationItem[] = []
   for (const host of hosts) {
@@ -19,7 +19,7 @@ export function listAiWorkspaceConversations(hosts: HostRef[], limit = AI_WORKSP
     const activeThreadId = typeof raw.activeThreadId === 'string' ? raw.activeThreadId : ''
     const label = host.name || `${host.host}:${host.port || 22}`
     for (const thread of raw.threads) {
-      if (!thread || typeof thread.id !== 'string' || !thread.id) continue
+      if (!thread || typeof thread.id !== 'string' || !thread.id || (thread.archived === true) !== archived) continue
       const messageCount = Array.isArray(thread.messages) ? thread.messages.length : 0
       if (messageCount < 1) continue
       const title = (typeof thread.customTitle === 'string' && thread.customTitle.trim())
@@ -33,6 +33,7 @@ export function listAiWorkspaceConversations(hosts: HostRef[], limit = AI_WORKSP
         updatedAt: Number(thread.updatedAt) || Number(thread.createdAt) || 0,
         messageCount,
         pinned: thread.pinned === true,
+        ...(archived ? { archived: true } : {}),
         active: thread.id === activeThreadId,
       })
     }
@@ -42,14 +43,13 @@ export function listAiWorkspaceConversations(hosts: HostRef[], limit = AI_WORKSP
     if (!Array.isArray(raw?.threads)) continue
     const hostLabel = scope.connectionIds.map(id => hosts.find(host => host.id === id)?.name || id).join('、')
     for (const thread of raw.threads) {
-      if (!thread?.id || !thread.messages?.length) continue
+      if (!thread?.id || !thread.messages?.length || (thread.archived === true) !== archived) continue
       items.push({ workspaceId: scope.id, connectionIds: scope.connectionIds, connectionId: scope.id,
         hostLabel, threadId: thread.id, title: (thread.customTitle || thread.title || hostLabel).slice(0, 80),
         updatedAt: Number(thread.updatedAt) || Number(thread.createdAt) || 0, messageCount: thread.messages.length,
-        pinned: thread.pinned === true, active: thread.id === raw.activeThreadId })
+        pinned: thread.pinned === true, active: thread.id === raw.activeThreadId, ...(archived ? { archived: true } : {}) })
     }
   }
-  return items
-    .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.updatedAt - a.updatedAt)
-    .slice(0, Math.max(1, limit))
+  items.sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.updatedAt - a.updatedAt)
+  return archived ? items : items.slice(0, Math.max(1, limit))
 }

@@ -284,13 +284,6 @@ export function useXtermInstance(deps: {
     terminal.open(deps.terminalRef.value)
     terminal.writeln(`\x1b[1;34mConnecting to ${connectionName}...\x1b[0m\r\n`)
 
-    terminal.onScroll((newPosition: number) => {
-      const bufferLength = terminal!.buffer.active.length
-      if (newPosition < bufferLength - terminal!.rows && terminal!.hasSelection()) {
-        terminal!.clearSelection()
-      }
-    })
-
     return terminal
   }
 

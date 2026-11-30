@@ -9,6 +9,7 @@ import type { SSHManager } from '../ssh/manager'
 import type { MonitorCollector } from '../ssh/monitor/monitor'
 import type { AiScheduleSnapshot } from '../../shared/aiSchedules'
 import { ServiceIpcScope } from '../ipc/serviceScope'
+import { aiHistoryIdForHost } from '../ai/history/historyScope'
 
 export interface DeferredServiceDependencies {
   settings: SettingsStore
@@ -95,7 +96,10 @@ export class DeferredServices {
     const { scheduler, notifier } = createAiScheduleServices(execution, ssh, credentials, settings, this.deps.schedulesChanged)
     this.scheduler = scheduler
     registerMcpHandlers(runtime, gateway, this.ipc)
-    registerAiHandlers(settings, execution, this.deps.historyId, this.ipc)
+    registerAiHandlers(settings, execution, this.deps.historyId, this.ipc, connectionId => {
+      const profile = credentials.getConnection(connectionId)
+      return profile && aiHistoryIdForHost(profile.host, profile.port || 22)
+    })
     registerAiScheduleHandlers(scheduler, notifier, credentials, this.ipc)
     scheduler.start()
     const deferredJobs = this.deferredJobs = createAiDeferredJobs(execution, runtime)

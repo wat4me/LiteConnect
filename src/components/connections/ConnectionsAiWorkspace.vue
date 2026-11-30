@@ -4,9 +4,11 @@ import { useI18n } from 'vue-i18n'
 import type { Connection } from '@shared/types/connection'
 import type { AiWorkspaceConversationItem } from '@shared/aiWorkspaceConversations'
 import type { AiPendingAction } from '@/utils/ai/pendingAction'
-import type { AiTerminalConversation } from '@/domain/ai/chat'
+import type { AiComposerSelectionRequest, AiTerminalConversation } from '@/domain/ai/chat'
+import type { AiOpenAiProtocol } from '@shared/types/ai'
 import AppIcon from '@/components/icons/AppIcon.vue'
 import AiWorkspaceChatPane from '@/components/ai/AiWorkspaceChatPane.vue'
+import AiConversationMenu, { type AiConversationMenuItem } from '@/components/ai/AiConversationMenu.vue'
 import AiWorkspaceHostPicker from '@/components/ai/AiWorkspaceHostPicker.vue'
 import AiSettingsPanel from '@/components/ai/AiSettingsPanel.vue'
 import AiSchedulePanel from '@/components/ai/AiSchedulePanel.vue'
@@ -50,6 +52,10 @@ const {
   currentConversations,
   pendingConversationCount,
   historyConversations,
+  listedHistory,
+  historyArchived,
+  toggleArchivedHistory,
+  changeHistoryItem,
   historySections,
   historyExpanded,
   HISTORY_PREVIEW_COUNT,
@@ -91,6 +97,17 @@ const rootRef = ref<HTMLElement | null>(null)
 const backButton = ref<HTMLButtonElement | null>(null)
 const draftRef = ref<InstanceType<typeof ConnectionsAiDraft> | null>(null)
 const hostPickerRef = ref<InstanceType<typeof AiWorkspaceHostPicker> | null>(null)
+const historyActions = computed<AiConversationMenuItem[]>(() => [
+  historyArchived.value
+    ? { id: 'restore', icon: 'refresh', label: t('ai.restoreConversation') }
+    : { id: 'archive', icon: 'file-archive', label: t('ai.archiveConversation') },
+  { id: 'delete', icon: 'delete', label: t('ai.deleteHistoryItem'), danger: true, separator: true },
+])
+function selectHistoryAction(item: AiWorkspaceConversationItem, action: string) {
+  if (action === 'archive' || action === 'restore' || action === 'delete') {
+    void changeHistoryItem(item, action)
+  }
+}
 watchEffect(() => { pickerElement.value = hostPickerRef.value?.pickerEl ?? null })
 
 /* ---------- Layout: the rail docks beside the chat, or floats on narrow windows ---------- */
@@ -107,7 +124,7 @@ watch(narrow, value => { if (!value) railOpen.value = false })
 function closeRailIfFloating() { if (narrow.value) railOpen.value = false }
 
 /* ---------- Draft: a conversation that connects when its first message is sent ---------- */
-type Draft = { id: number; connectionIds: string[]; text: string }
+type Draft = { id: number; connectionIds: string[]; text: string; openAiProtocol?: AiOpenAiProtocol }
 type DraftAction = { kind: 'send'; text: string; keepInput: boolean } | { kind: 'resume'; threadId: string }
 const draft = ref<Draft | null>(null)
 const promotedDraft = ref<{ id: number; sessionId: string; threadId: string }>()
@@ -115,7 +132,7 @@ const draftVisible = ref(false)
 const draftStatus = ref<'idle' | 'connecting' | 'error'>('idle')
 const draftError = ref('')
 const pendingDraftAction = ref<{ id: number; connectionIds: string[]; action: DraftAction }>()
-const sendRequest = ref<{ id: number; sessionId: string; text: string; mode: 'send' | 'insert' } | null>(null)
+const sendRequest = ref<AiComposerSelectionRequest | null>(null)
 let connectingDraft = false
 let requestSeq = 0
 let draftSeq = 0
@@ -131,6 +148,10 @@ const configured = computed(() => (settings.value.providers || []).some(p => (p.
 const draftText = computed({
   get: () => draft.value?.text ?? '',
   set: value => { if (draft.value) draft.value.text = value },
+})
+const draftApi = computed({
+  get: () => draft.value?.openAiProtocol,
+  set: value => { if (draft.value) draft.value.openAiProtocol = value },
 })
 
 function sameIds(a: string[], b: string[]) {
@@ -178,7 +199,7 @@ function finishDraftAction() {
       if (single) promotedDraft.value = { id: current.id, sessionId: id, threadId: state.activeThreadId }
       if (action.kind === 'send') {
         if (action.keepInput) state.input = current.text
-        sendRequest.value = { id: ++requestSeq, sessionId: id, text: action.text, mode: 'send' }
+        sendRequest.value = { id: ++requestSeq, sessionId: id, text: action.text, mode: 'send', openAiProtocol: current.openAiProtocol }
         draft.value = null
       }
       draftVisible.value = false
@@ -258,6 +279,7 @@ async function selectCurrent(item: (typeof currentConversations.value)[number]) 
 }
 
 async function selectHistory(item: AiWorkspaceConversationItem) {
+  if (item.archived) return
   if (selectionLocked.value || pendingDraftAction.value) return
   if (docked.value && view.value === 'draft' && !item.workspaceId && item.connectionId === terminalTarget.value?.connectionId) {
     await connectDraft({ kind: 'resume', threadId: item.threadId }, () => openHistory(item))
@@ -522,37 +544,45 @@ defineExpose({
 
         <section class="ai-rail-section">
           <div class="ai-rail-head">
-            <h3>{{ t('ai.workspace.recentChats') }}</h3>
-            <span v-if="historyConversations.length" class="ai-rail-count">{{ historyConversations.length }}</span>
-          </div>
-          <p v-if="!historyConversations.length" class="ai-rail-empty">{{ t('ai.workspace.noRecentChats') }}</p>
-          <div v-for="section in historySections" :key="section.label" class="ai-rail-group">
-            <h4>{{ section.label }}</h4>
-            <button
-              v-for="item in section.items"
-              :key="`${item.workspaceId || item.connectionId}:${item.threadId}`"
-              type="button"
-              class="ai-rail-item standalone"
-              :disabled="selectionLocked"
-              :title="`${item.title}\n${item.hostLabel}`"
-              @click="selectHistory(item)"
-            >
-              <span class="ai-rail-main">
-                <span class="ai-rail-title">{{ item.title || item.hostLabel }}</span>
-                <span class="ai-rail-meta">{{ item.hostLabel }}</span>
-              </span>
-              <span v-if="item.connectionIds && item.connectionIds.length > 1" class="ai-rail-badge">{{ t('ai.workspace.hostCountBadge', { count: item.connectionIds.length }) }}</span>
+            <h3>{{ t(historyArchived ? 'ai.archivedHistory' : 'ai.workspace.recentChats') }}</h3>
+            <span v-if="listedHistory.length" class="ai-rail-count">{{ listedHistory.length }}</span>
+            <button type="button" class="ui-btn ui-btn-xs ui-btn-ghost ai-rail-history-switch" :aria-pressed="historyArchived" @click="toggleArchivedHistory">
+              {{ t(historyArchived ? 'ai.unarchivedHistory' : 'ai.archivedHistory') }}
             </button>
           </div>
+          <p v-if="!listedHistory.length" class="ai-rail-empty">{{ t(historyArchived ? 'ai.emptyArchivedHistory' : 'ai.workspace.noRecentChats') }}</p>
+          <div v-for="section in historySections" :key="section.label" class="ai-rail-group">
+            <h4>{{ section.label }}</h4>
+            <div
+              v-for="item in section.items"
+              :key="`${item.workspaceId || item.connectionId}:${item.threadId}`"
+              class="ai-rail-row"
+            >
+              <component :is="historyArchived ? 'div' : 'button'" class="ai-rail-item standalone" :class="{ archived: historyArchived }"
+                :type="historyArchived ? undefined : 'button'" :disabled="!historyArchived && selectionLocked || undefined"
+                :title="`${item.title}\n${item.hostLabel}`" @click="selectHistory(item)"
+              >
+                <span class="ai-rail-main">
+                  <span class="ai-rail-title">{{ item.title || item.hostLabel }}</span>
+                  <span class="ai-rail-meta">{{ item.hostLabel }}</span>
+                </span>
+                <span v-if="item.connectionIds && item.connectionIds.length > 1" class="ai-rail-badge">{{ t('ai.workspace.hostCountBadge', { count: item.connectionIds.length }) }}</span>
+              </component>
+              <AiConversationMenu :items="historyActions" :active="aiViewVisible" :disabled="selectionLocked"
+                :label="`${t('ai.workspace.conversationActions')} · ${item.title || item.hostLabel}`"
+                @select="selectHistoryAction(item, $event)"
+              />
+            </div>
+          </div>
           <button
-            v-if="historyConversations.length > HISTORY_PREVIEW_COUNT"
+            v-if="listedHistory.length > HISTORY_PREVIEW_COUNT"
             type="button"
             class="ui-btn ui-btn-ghost ui-btn-xs ai-rail-more"
             :aria-expanded="historyExpanded"
             @click="toggleHistory"
           >
             <AppIcon :name="historyExpanded ? 'chevron-up' : 'chevron-down'" size="xs" />
-            {{ historyExpanded ? t('ai.workspace.collapseHistory') : t('ai.workspace.expandHistory', { count: historyConversations.length - HISTORY_PREVIEW_COUNT }) }}
+            {{ historyExpanded ? t('ai.workspace.collapseHistory') : t('ai.workspace.expandHistory', { count: listedHistory.length - HISTORY_PREVIEW_COUNT }) }}
           </button>
         </section>
       </div>
@@ -581,6 +611,7 @@ defineExpose({
           v-if="view === 'draft' && draft"
           ref="draftRef"
           v-model:text="draftText"
+          v-model:open-ai-protocol="draftApi"
           :hosts="draftHosts"
           :status="draftStatus"
           :resuming-history="pendingDraftAction?.action.kind === 'resume'"
@@ -645,6 +676,7 @@ defineExpose({
           @request-other-host-chat="newConversation"
           @disconnect="disconnect()"
           @conversation-cleared="refreshRecent"
+          @history-changed="refreshRecent"
           @retry-scope="id => openScope({ id })"
           @retry-connect="retryConnect"
           @cancel-connect="cancelConnect"
@@ -817,6 +849,7 @@ defineExpose({
 .ai-rail-section { display: flex; flex-direction: column; gap: 2px; }
 .ai-rail-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 6px 4px; }
 .ai-rail-head h3 { margin: 0; font-size: var(--font-caption); font-weight: 600; color: var(--text-secondary); }
+.ai-rail-history-switch { margin-inline-start: auto; white-space: nowrap; }
 .ai-rail-count { font-size: var(--font-caption); color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 .ai-rail-pending { display: inline-flex; align-items: center; gap: 3px; color: var(--warning); font-size: var(--font-caption); font-weight: 600; }
 .ai-rail-empty { margin: 0; padding: 4px 6px; font-size: var(--font-caption); color: var(--text-secondary); line-height: 1.5; }
@@ -850,6 +883,7 @@ defineExpose({
 }
 .ai-rail-item.standalone { width: 100%; }
 .ai-rail-item.standalone:hover:not(:disabled) { background: var(--tab-hover-surface); }
+.ai-rail-item.archived { cursor: default; }
 .ai-rail-item:disabled { opacity: 0.6; cursor: not-allowed; }
 .ai-rail-item:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 

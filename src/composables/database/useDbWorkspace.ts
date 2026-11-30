@@ -1,6 +1,7 @@
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useDbSettings } from '@/composables/database/useDbSettings'
 import type { DbConnection, DbSessionInfo } from '../../env.d'
+import type { DbDropTarget } from '@shared/types/database'
 import { useDbConnections } from './useDbConnections'
 import { useDbNavTree } from './useDbNavTree'
 import { useDbTabs } from './useDbTabs'
@@ -8,7 +9,9 @@ import { useDbDataEdit } from './useDbDataEdit'
 import { useDbNavMenu } from './useDbNavMenu'
 import { useTitlebarConnection } from '@/composables/app/useTitlebarConnection'
 
-export function useDbWorkspace() {
+export function useDbWorkspace(options: {
+  importSqlScript: (target: { connectionId: string; database: string }) => Promise<void>
+}) {
   const dbRootRef = ref<HTMLElement | null>(null)
   useDbSettings(() => dbRootRef.value)
   const { setDbConnectionLabel } = useTitlebarConnection()
@@ -17,6 +20,7 @@ export function useDbWorkspace() {
   let nav!: ReturnType<typeof useDbNavTree>
   let tabsApi!: ReturnType<typeof useDbTabs>
   let refreshHistory: () => void = () => {}
+  const lastTabByConnection = new Map<string, string>()
 
   const connectionsApi = useDbConnections({
     onConnectExisting: async (conn: DbConnection) => {
@@ -43,6 +47,7 @@ export function useDbWorkspace() {
       nav.collapseConn(conn.id)
     },
     cleanupAfterDisconnect: (connectionId: string) => {
+      lastTabByConnection.delete(connectionId)
       tabsApi.clearTabsForConnection(connectionId)
       nav.clearConnectionTree(connectionId)
     },
@@ -71,7 +76,6 @@ export function useDbWorkspace() {
     session: connectionsApi.session,
     connections: connectionsApi.connections,
     liveSessionCount: connectionsApi.liveSessionCount,
-    selectedTableKey: nav.selectedTableKey,
     getLiveSession: connectionsApi.getLiveSession,
     focusConnection: connectionsApi.focusConnection,
     patchLiveSession: connectionsApi.patchLiveSession,
@@ -82,6 +86,21 @@ export function useDbWorkspace() {
     databasesOf: nav.databasesOf,
     refreshDatabases,
   })
+
+  watch(tabsApi.activeTab, (tab) => {
+    if (tab) lastTabByConnection.set(tab.connectionId, tab.id)
+  }, { flush: 'sync' })
+
+  function switchLiveConnection(connectionId: string) {
+    if (!connectionsApi.isConnActive(connectionId)) return
+    nav.expandConn(connectionId)
+    const rememberedId = lastTabByConnection.get(connectionId)
+    const tabs = tabsApi.tabs.value
+    const target = tabs.find((tab) => tab.id === rememberedId)
+      ?? tabs.filter((tab) => tab.connectionId === connectionId).at(-1)
+    if (target) tabsApi.activateTab(target.id)
+    else void tabsApi.openQueryTab(undefined, undefined, connectionId)
+  }
 
   refreshHistory = () => {
     void tabsApi.refreshQueryHistory()
@@ -107,12 +126,45 @@ export function useDbWorkspace() {
     tabsApi.pruneDraftsForConnection(conn.id)
   }
 
+  function targetTabs(connectionId: string, database: string, table?: string) {
+    return tabsApi.tabs.value.filter((tab) => tab.connectionId === connectionId && tab.database === database
+      && (table === undefined || ('table' in tab && tab.table === table)))
+  }
+
+  function canDrop(connectionId: string, database: string, table?: string) {
+    return !targetTabs(connectionId, database, table).some((tab) => {
+      if (tab.kind === 'data') {
+        return tab.saving || tab.loading || tab.structureLoading || !!tab.inserting
+          || !!tab.editCell || Object.keys(tab.dirty).length > 0
+      }
+      return tab.loading || (tab.kind === 'query' && tab.inTransaction)
+    })
+  }
+
+  async function onDrop(live: DbSessionInfo, target: DbDropTarget, nextDatabase: string | null, table?: string) {
+    const { connectionId, sessionId } = live
+    const current = connectionsApi.getLiveSession(connectionId)
+    if (current?.sessionId !== sessionId) return
+    nav.forgetDroppedObject(connectionId, target.database, table)
+    if (target.kind === 'database' && current.database === target.database) {
+      connectionsApi.patchLiveSession(connectionId, { database: nextDatabase })
+    }
+    for (const tab of targetTabs(connectionId, target.database, table)) {
+      if (tab.kind === 'query') continue
+      if (!canDrop(connectionId, target.database, tab.table)) continue
+      await tabsApi.closeTab(tab.id)
+    }
+    if (target.kind === 'database') {
+      await Promise.all([refreshDatabases(connectionId), connectionsApi.loadConnections()])
+    }
+  }
+
   const menu = useDbNavMenu({
     connect: connectionsApi.connect,
     disconnectConnection: disconnectConnectionSafe,
     openEdit: connectionsApi.openEdit,
+    openDuplicate: connectionsApi.openDuplicate,
     removeConnection: removeConnectionSafe,
-    isConnActive: connectionsApi.isConnActive,
     focusConnection: connectionsApi.focusConnection,
     refreshDatabases,
     expandDatabase: nav.expandDatabase,
@@ -122,6 +174,12 @@ export function useDbWorkspace() {
     dialectOf: connectionsApi.dialectOf,
     getLiveSession: connectionsApi.getLiveSession,
     getConnectionName: tabsApi.connectionNameOf,
+    getSavedDefaultDatabase: (live) => connectionsApi.connections.value.find((conn) =>
+      conn.id === live.connectionId && conn.updatedAt === live.profileUpdatedAt)?.database,
+    exportTableCsv: tabsApi.exportTableCsv,
+    importSqlScript: options.importSqlScript,
+    canDrop,
+    onDrop,
   })
 
   watch(
@@ -157,23 +215,31 @@ export function useDbWorkspace() {
   return {
     dbRootRef,
     session: connectionsApi.session,
+    liveSessionCount: connectionsApi.liveSessionCount,
+    liveSessions: connectionsApi.liveSessions,
+    switchLiveConnection,
     engineLabel: connectionsApi.engineLabel,
     openQueryTab: tabsApi.openQueryTab,
     refreshDatabases,
-    disconnectSession: async () => {
-      await disconnectConnectionSafe(connectionsApi.activeConnectionId.value || undefined)
-    },
+    disconnectConnection: disconnectConnectionSafe,
     connections: connectionsApi.connections,
     loading: connectionsApi.loading,
     connectingId: connectionsApi.connectingId,
     isConnecting: connectionsApi.isConnecting,
-    selectedTableKey: nav.selectedTableKey,
+    selectedTableKey: computed(() => {
+      const tab = tabsApi.activeTab.value
+      return tab?.kind === 'data' && connectionsApi.isConnFocused(tab.connectionId)
+        ? `${tab.connectionId}.${tab.database}.${tab.table}`
+        : ''
+    }),
     treeLoadingKeys: nav.treeLoadingKeys,
     isTreeLoading: nav.isTreeLoading,
     isConnActive: connectionsApi.isConnActive,
     isConnFocused: connectionsApi.isConnFocused,
     isConnExpanded: nav.isConnExpanded,
     isDbExpanded: nav.isDbExpanded,
+    hasExpandedDatabases: computed(() => nav.expandedDbKeys.value.size > 0),
+    collapseDatabases: nav.collapseDatabases,
     databasesOf: nav.databasesOf,
     tablesFor: nav.tablesFor,
     treeDbKey: nav.treeDbKey,
@@ -234,11 +300,11 @@ export function useDbWorkspace() {
     cancelTableExport: tabsApi.cancelTableExport,
     copyResultCell: tabsApi.copyResultCell,
     toggleDataSort: tabsApi.toggleDataSort,
-    applyWhereFilter: tabsApi.applyWhereFilter,
+    applyTableCriteria: tabsApi.applyTableCriteria,
+    refreshDataPage: tabsApi.refreshDataPage,
     changeDataPage: tabsApi.changeDataPage,
     jumpDataPage: tabsApi.jumpDataPage,
     changeDataPageSize: tabsApi.changeDataPageSize,
-    loadDataPage: tabsApi.loadDataPage,
     openStructureTab: tabsApi.openStructureTab,
     setTablePanel: tabsApi.setTablePanel,
     startInsertRow: dataEdit.startInsertRow,
@@ -256,28 +322,14 @@ export function useDbWorkspace() {
     footerStatus: tabsApi.footerStatus,
     navMenu: menu.navMenu,
     closeContextMenu: menu.closeContextMenu,
-    menuConnConnect: menu.menuConnConnect,
-    menuConnDisconnect: menu.menuConnDisconnect,
-    menuConnRefresh: menu.menuConnRefresh,
-    menuConnCopyHost: menu.menuConnCopyHost,
-    menuConnEdit: menu.menuConnEdit,
-    menuConnDelete: menu.menuConnDelete,
-    menuConnCreateDatabase: menu.menuConnCreateDatabase,
+    runMenuAction: menu.runMenuAction,
+    dropPending: menu.dropPending,
+    dropStatus: menu.dropStatus,
+    dismissDropStatus: menu.dismissDropStatus,
     createDbTarget: menu.createDbTarget,
     createDbCreating: menu.createDbCreating,
     executeCreateDatabase: menu.executeCreateDatabase,
     closeCreateDatabaseDialog: menu.closeCreateDatabaseDialog,
-    menuDbNewQuery: menu.menuDbNewQuery,
-    menuDbRefresh: menu.menuDbRefresh,
-    menuDbCopyName: menu.menuDbCopyName,
-    menuTableViewData: menu.menuTableViewData,
-    menuTableStructure: menu.menuTableStructure,
-    menuTableSelect: menu.menuTableSelect,
-    menuTableCount: menu.menuTableCount,
-    menuTableDescribe: menu.menuTableDescribe,
-    menuTableCopyName: menu.menuTableCopyName,
-    menuTableCopyQualified: menu.menuTableCopyQualified,
-    menuTableCopySelect: menu.menuTableCopySelect,
     showForm: connectionsApi.showForm,
     form: connectionsApi.form,
     editingId: connectionsApi.editingId,

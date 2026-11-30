@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto'
 import type { AiHistoryLimits } from '../../../shared/aiHistoryLimits'
-import type { AiChatResult, AiChatStreamOptions, AiChatStreamPayload, AiContextCheckpoint, AiHistoryRecord, AiResolvedConfig, AiSessionStore } from '../../../shared/types/ai'
+import type { AiApprovalRemember, AiChatResult, AiChatStreamOptions, AiChatStreamPayload, AiContextCheckpoint, AiHistoryRecord, AiResolvedConfig, AiSessionStore } from '../../../shared/types/ai'
+import { resolveAiConversationProtocol } from '../../../shared/aiProviderProtocol'
 import { flattenConversationForApi } from '../../../shared/aiMessages'
 import type { AiWorkspaceTarget } from '../../../shared/aiWorkspace'
 import type { SshMcpRuntime } from '../../mcp/runtime'
@@ -111,7 +112,7 @@ export class AiExecutionService {
         if (!destination) return
         const store = await ports.history.read(owner.historyId, ports.settings.limits())
         if (!this.jobs.canDeliver(owner)) return false
-        if (!store.threads.some(thread => thread.id === owner.threadId)) return
+        if (!store.threads.some(thread => thread.id === owner.threadId && !thread.archived)) return
         await this.execute({
           requestId: `ai-background-${randomUUID()}`, historyId: owner.historyId, owner: destination.owner,
           target: { sessionId: owner.sessionId, threadId: owner.threadId, assistantMessageId: randomUUID(), createdAt: Date.now(), cwd: owner.cwd },
@@ -142,7 +143,7 @@ export class AiExecutionService {
     const store = await this.ports.history.read(owner.historyId, limits)
     const thread = store.threads.find(item => item.id === owner.threadId)
     // Never recreate cleared/deleted conversations or inject results into another thread.
-    if (!thread?.messages.some(message => message.toolRuns?.some(run => run.name === 'exec'
+    if (!thread || thread.archived || !thread.messages.some(message => message.toolRuns?.some(run => run.name === 'exec'
       && (run.jobIds?.includes(job.jobId) || readAiCommandResult(run.content)?.jobId === job.jobId)))) return
     if (this.disposed || this.persistenceClosed || !this.jobs.canRetainResult(owner)) return
     const now = Date.now()
@@ -285,13 +286,14 @@ export class AiExecutionService {
       const knowledge = this.ports.knowledge?.(target.sessionId, owner.id, owner.kind === 'interactive' && target.knowledgeWriteOnce === true ? { allowReadonlyWrite: true } : undefined)
       if (this.ports.runtime && !(workspaceTargets ? workspaceTargets.every(item => this.ports.runtime?.hasSession(item.sessionId)) : this.ports.runtime.hasSession(target.sessionId))) throw new Error('SSH session is unavailable for AI execution')
       const initial = await this.ports.history.read(historyId, this.ports.settings.limits())
-      if (!initial.threads.some(thread => thread.id === target.threadId)) throw new Error('AI execution conversation no longer exists')
+      if (!initial.threads.some(thread => thread.id === target.threadId && !thread.archived)) throw new Error('AI execution conversation no longer exists')
       if (target.compactOnly) {
         if (owner.kind !== 'interactive') throw new Error('Manual compaction requires an interactive owner')
-        const settings = this.ports.settings.config()
-        if (!settings.apiKey.trim()) throw new Error(t('ai.apiKeyRequired'))
+        const configured = this.ports.settings.config()
+        if (!configured.apiKey.trim()) throw new Error(t('ai.apiKeyRequired'))
         await this.ports.history.hydrate(historyId, initial, target.threadId)
         const thread = initial.threads.find(item => item.id === target.threadId)!
+        const settings = { ...configured, protocol: resolveAiConversationProtocol(configured.protocol, thread.openAiProtocol) }
         const environment = await buildAiRequestEnvironment({
           sessionId: target.sessionId, cwd: target.cwd, workspaceTargets, toolGroups: thread.toolGroups, sshMcpRuntime: this.ports.runtime, knowledge,
         })
@@ -328,7 +330,8 @@ export class AiExecutionService {
           const store = await this.ports.history.read(historyId, limits)
           if (store.activeThreadId !== target.threadId) await this.ports.history.hydrate(historyId, store, target.threadId)
           const thread = store.threads.find(item => item.id === target.threadId)
-          if (!thread) throw new Error('AI execution conversation no longer exists')
+          if (!thread || thread.archived) throw new Error('AI execution conversation no longer exists')
+          const protocol = resolveAiConversationProtocol(settings.protocol, owner.kind === 'interactive' ? thread.openAiProtocol : undefined)
           const messages = flattenConversationForApi(thread.messages)
           if (backgroundNotice) messages.push({ role: 'user', content: backgroundNotice })
           return runAiChatStream({
@@ -337,7 +340,7 @@ export class AiExecutionService {
             transferContext: owner.kind === 'interactive' && typeof owner.id === 'number'
               ? { ownerId: owner.id, conversationId: target.sessionId, threadId: target.threadId } : undefined,
             sessionId: target.sessionId, cwd: typeof target.cwd === 'string' ? target.cwd : undefined,
-            settings: { ...settings, toolPermission: permission() }, sshMcpRuntime: this.ports.runtime, foregroundOnly: request.foregroundOnly,
+            settings: { ...settings, protocol, toolPermission: permission() }, sshMcpRuntime: this.ports.runtime, foregroundOnly: request.foregroundOnly,
             allowQuestions: owner.kind === 'interactive' && !request.foregroundOnly,
             onBackgroundJobsStarted: ids => {
               if (!this.disposed && this.owners.has(owner.id)) this.jobs.bind(this.jobOwner(request, workspaceTargets), ids)
@@ -384,10 +387,14 @@ export class AiExecutionService {
     return stopped
   }
 
-  resolveApproval(ownerId: number, requestId: string, callId: string, approved: boolean) {
+  isHistoryRunning(historyId: string): boolean {
+    return this.runningHistories.has(historyId)
+  }
+
+  resolveApproval(ownerId: number, requestId: string, callId: string, approved: boolean, remember?: AiApprovalRemember) {
     const active = this.active.get(requestId)
     return active?.owner.kind === 'interactive' && active.owner.id === ownerId
-      ? resolveToolApproval(requestId, callId, approved, ownerId) : false
+      ? resolveToolApproval(requestId, callId, approved, ownerId, remember) : false
   }
 
   answerQuestion(ownerId: number, requestId: string, callId: string, answer: unknown) {

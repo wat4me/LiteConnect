@@ -3,7 +3,7 @@ import { computed, onActivated, onDeactivated, onScopeDispose, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { chatActivityDisplay, type AiChatActivity } from '@/utils/ai/chatActivity'
 
-const props = defineProps<{ activity?: AiChatActivity; createdAt: number }>()
+const props = defineProps<{ activity?: AiChatActivity; createdAt: number; stopping?: boolean }>()
 const { t } = useI18n()
 // Keep elapsed ticks local instead of rerendering every message and tool row.
 const now = ref(Date.now())
@@ -26,11 +26,11 @@ onScopeDispose(stopClock)
 <template>
   <div class="reasoning-box live activity-status" role="status" aria-busy="true">
     <div class="activity-line">
-      <span>{{ t(`ai.activity.${display.phase}`) }}</span>
-      <span class="activity-elapsed">{{ t('ai.activityElapsed', { seconds: display.elapsedSeconds }) }}</span>
+      <span>{{ t(stopping ? 'ai.stopping' : `ai.activity.${display.phase}`) }}</span>
+      <span v-if="!stopping" class="activity-elapsed">{{ t('ai.activityElapsed', { seconds: display.elapsedSeconds }) }}</span>
       <span class="thinking-dots" aria-hidden="true"><i /><i /><i /></span>
     </div>
-    <div v-if="display.delayed" class="activity-delay">
+    <div v-if="!stopping && display.delayed" class="activity-delay">
       {{ t('ai.activityDelayed', { seconds: display.quietSeconds }) }}
     </div>
   </div>

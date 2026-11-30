@@ -8,8 +8,8 @@ import { DbExportService } from '../db/export/exportService'
 import { SqlScriptImportService } from '../db/export/scriptImportService'
 import { assessSqlRisk } from '../../shared/sqlRisk'
 import { prepareDbQueryRequest } from '../db/sql/prepareDbQuery'
-import { dbErrorPayload } from '../db/dbError'
-import type { DbQueryReply, DbQueryResult } from '../../shared/types/database'
+import { dbErrorPayload, toIpcDbError } from '../db/dbError'
+import type { DbDropReply, DbDropTarget, DbQueryReply, DbQueryResult } from '../../shared/types/database'
 import { DEFAULT_DB_PORT, normalizeDbEngine } from '../db/types'
 import { normalizeExtraOptions } from '../../shared/dbConnectionUrl'
 import {
@@ -338,6 +338,28 @@ export function registerDbHandlers(
       return await dbManager.createDatabase(sessionId, trimmed, options)
     },
   )
+
+  ipcMain.handle('db:dropObject', async (_e, sessionId: string, target: DbDropTarget): Promise<DbDropReply> => {
+    if (!isValidUUID(sessionId)) throw new Error('Invalid session id')
+    if (!target || (target.kind !== 'database' && target.kind !== 'table')) {
+      throw new Error(t('db.dropInvalidTarget'))
+    }
+    const live = dbManager.getSession(sessionId)
+    const saved = live && dbStore.getConnection(live.connectionId)
+    try {
+      const result = await dbManager.dropObject(sessionId, target)
+      if (target.kind === 'database' && saved?.database === target.database && saved.updatedAt === live?.profileUpdatedAt) {
+        try {
+          await dbStore.clearDroppedDefault(saved, target.database)
+        } catch {
+          return { ok: true, result: { ...result, savedDefaultUpdateFailed: true } }
+        }
+      }
+      return { ok: true, result }
+    } catch (error) {
+      return { ok: false, error: dbErrorPayload(toIpcDbError(error, live?.engine, { viaTunnel: live?.viaTunnel })) }
+    }
+  })
 
   ipcMain.handle(
     'db:query',

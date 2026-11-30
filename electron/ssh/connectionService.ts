@@ -1,5 +1,6 @@
 import type { Client, ClientChannel } from 'ssh2'
 import * as net from 'net'
+import { createHash } from 'node:crypto'
 import { v4 as uuidv4 } from 'uuid'
 import { KnownHostsStore } from './trust/knownHosts'
 import type { HostKeyRejectInfo } from './trust/hostKeyVerify'
@@ -25,6 +26,16 @@ import { t } from '../i18n'
 import type { Connection, PendingHostKey, Session, SSHCallbacks } from './types'
 import { SSH_CONNECTION_CANCELLED } from '../../shared/sshConnectionProgress'
 import { ConnectionLimiter } from './connectionLimiter'
+
+export function sshTransportProfile(connection: Connection): string {
+  return createHash('sha256').update(JSON.stringify([
+    connection.id, connection.host, connection.port, connection.username,
+    connection.password, connection.privateKey, connection.useAgent,
+    connection.jumpHost, connection.jumpPort, connection.jumpUsername,
+    connection.jumpPassword, connection.jumpPrivateKey, connection.keepaliveInterval,
+    connection.localForwards, connection.remoteForwards, connection.dynamicForwards,
+  ])).digest('hex')
+}
 
 export type ConnectionServiceDeps = {
   sessions: Map<string, Session>
@@ -102,7 +113,9 @@ export class ConnectionService {
     if (callbacks.signal?.aborted) return Promise.reject(new Error(SSH_CONNECTION_CANCELLED))
     // Cold display startup and SSH authentication can proceed independently.
     // Consume a late rejection even if SSH fails before it needs the display.
-    const x11 = resolveConnectionX11(connection, callbacks.signal)
+    const x11 = callbacks.transportOnly
+      ? Promise.resolve({ useX11: false })
+      : resolveConnectionX11(connection, callbacks.signal)
     void x11.catch(() => {})
     return this.openConnection(sessionId, connection, callbacks, epoch, x11)
   }
@@ -200,8 +213,9 @@ export class ConnectionService {
       }
 
       const targetAuth = attachKeyboardInteractive(client, 'target', connection.password || '', sessionId, callbacks)
+      let targetFingerprint: string | undefined
       const targetConfig = (sock?: import('stream').Duplex) =>
-        targetConnectConfig(connection, knownHosts, keepalive, rememberHostKeyReject, sock)
+        targetConnectConfig(connection, knownHosts, keepalive, rememberHostKeyReject, sock, fingerprint => { targetFingerprint = fingerprint })
 
       // Mutable: may drop X11 after SSH auth if local display dies during handshake
       let activeUseX11 = false
@@ -209,7 +223,7 @@ export class ConnectionService {
 
       client.on('ready', () => {
         if (settled) return
-        callbacks.onProgress?.('shell')
+        if (!callbacks.transportOnly) callbacks.onProgress?.('shell')
         if (!this.isLiveEpoch(sessionId, epoch)) {
           try {
             client.end()
@@ -226,6 +240,25 @@ export class ConnectionService {
           ...setupDynamicForwards(client, connection, sessionId, callbacks),
         ]
         remoteForwardHandles = setupRemoteForwards(client, connection, sessionId, callbacks)
+        const session: Session = {
+          id: sessionId,
+          client,
+          connectionId: connection.id,
+          connectionName: connection.name,
+          verifiedEndpoint: targetFingerprint ? {
+            host: connection.host.trim(), port: connection.port || 22, username: connection.username, fingerprint: targetFingerprint,
+          } : undefined,
+          x11Sockets,
+          jumpClient,
+          localForwardServers,
+          remoteForwardHandles,
+        }
+        if (callbacks.transportOnly) {
+          session.transportProfile = sshTransportProfile(connection)
+          sessions.set(sessionId, session)
+          safeResolve(sessionId)
+          return
+        }
 
         const ptyOptions = {
           term: 'xterm-256color',
@@ -383,17 +416,8 @@ export class ConnectionService {
             return
           }
 
-          sessions.set(sessionId, {
-            id: sessionId,
-            client,
-            stream,
-            connectionId: connection.id,
-            connectionName: connection.name,
-            x11Sockets,
-            jumpClient,
-            localForwardServers,
-            remoteForwardHandles,
-          })
+          session.stream = stream
+          sessions.set(sessionId, session)
 
           const decoder = new TextDecoder('utf-8', { fatal: false })
           decoders.set(sessionId, decoder)

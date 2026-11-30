@@ -188,6 +188,7 @@
   bottom: 0;
   display: flex;
   justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 6px;
   padding-top: 2px;
   background: var(--bg-secondary);

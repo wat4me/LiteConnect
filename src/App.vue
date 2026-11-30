@@ -407,6 +407,7 @@ const {
   toggleSettingsPage,
   ensureSshWorkspaceMounted,
 } = useAppNavigation({ onSelectHome: selectConnectionsHome })
+const databaseTitlebar = shallowRef<HTMLElement | null>(null)
 
 watch([appMode, showSettingsPage, isHomeActive], (_value, _previous, onCleanup) => {
   onCleanup(measureRendererLayout())
@@ -476,7 +477,11 @@ const {
   disconnectedSessionIds,
   getGroup: getGroupByConnectionId,
   awaitingHostKey: connectionId => connectionStages.value[connectionId] === 'host-key',
-  connectTerminal: connectionId => onConnect(connectionId, { activateWorkspace: false, preserveActiveSession: true }),
+  connectTerminal: connectionId => onConnect(connectionId, {
+    activateWorkspace: false,
+    preserveActiveSession: true,
+    reuseWorkspaceConnection: true,
+  }),
   adoptTerminalInBackground: (connectionId, sessionId) => adoptSession(connectionId, sessionId, { activateWorkspace: false, preserveActiveSession: true }),
   selectTerminal(sessionId) {
     standaloneAiSelected.value = false
@@ -965,6 +970,9 @@ onBeforeUnmount(() => {
           @close-split="closeSplit"
         />
       </template>
+      <template #workspace>
+        <div v-show="isDatabaseMode" ref="databaseTitlebar" class="database-titlebar-slot"></div>
+      </template>
     </AppTitlebar>
     <AppWorkspaceShell :app-mode="appMode" :show-settings-page="showSettingsPage" :navigation-busy="moduleSwitching"
       :show-modules="!isDetachedWindow && !isDbWindow" @select-module="selectModule">
@@ -1002,7 +1010,11 @@ onBeforeUnmount(() => {
         </div>
 
         <div v-show="isDatabaseMode" class="home-module">
-          <DatabaseView v-if="databaseMounted" />
+          <DatabaseView
+            v-if="databaseMounted"
+            :titlebar-target="databaseTitlebar"
+            :toolbar-visible="isDatabaseMode"
+          />
         </div>
         <div v-if="isMcpMode" class="home-module">
           <McpView />
@@ -1177,6 +1189,13 @@ onBeforeUnmount(() => {
   min-height: 0;
   display: flex;
   overflow: hidden;
+}
+
+.database-titlebar-slot {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  container-type: inline-size;
 }
 
 .home-module {

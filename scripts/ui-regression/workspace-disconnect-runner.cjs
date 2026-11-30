@@ -42,7 +42,7 @@ app.whenReady().then(async () => {
     return (await rowIds()).find(id => !before.includes(id))
   }
   const openDisconnect = async () => {
-    await run(`document.querySelector('${root} .ai-conversation-menu-trigger').click()`)
+    await run(`document.querySelector('${root} .lite-ai-chat .ai-conversation-menu-trigger').click()`)
     await wait(`!!document.querySelector('.ai-conversation-menu [data-action="disconnect"]:not(:disabled)')`)
     await run(`document.querySelector('.ai-conversation-menu [data-action="disconnect"]').click()`)
     await wait(`!!document.querySelector('.app-dialog')`)
