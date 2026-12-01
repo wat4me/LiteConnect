@@ -55,7 +55,7 @@ function menu(id: WorkspaceTool | undefined, event: MouseEvent) {
   <div class="left-toolbar" :class="`toolbar-${edge}`" role="toolbar" :aria-label="t('toolbar.aria')" aria-orientation="vertical" :data-dock-edge="edge" @contextmenu.self="menu(undefined, $event)">
     <template v-for="tool in tools" :key="tool.id">
       <div v-if="tool.id === 'docker' && tools.length > 1" class="toolbar-divider" role="separator" aria-hidden="true"></div>
-      <el-tooltip :content="tool.tooltip" :placement="tooltipPlacement" :show-after="300">
+      <el-tooltip :content="tool.tooltip" :placement="tooltipPlacement" :show-after="300" :enterable="false" popper-class="workspace-tool-tooltip">
         <button class="toolbar-icon-btn" type="button" :class="{ active: tool.active }" :aria-label="tool.label" :aria-pressed="!!tool.active" :disabled="!!tool.disabled" :data-tool-id="tool.id" :data-drop-marker="dropMarker?.id === tool.id ? dropMarker.after ? 'after' : 'before' : undefined"
           :draggable="rearrange && !locked" @click="toggle(tool.id)" @contextmenu="menu(tool.id, $event)" @keydown.shift.f10.prevent="menu(tool.id, $event as unknown as MouseEvent)"
           @dragstart="emit('tool-drag', tool.id, $event)" @dragend="emit('tool-drag-end')">
@@ -72,6 +72,10 @@ function menu(id: WorkspaceTool | undefined, event: MouseEvent) {
 </template>
 
 <style scoped>
+:global(.workspace-tool-tooltip) {
+  pointer-events: none;
+}
+
 .left-toolbar {
   width: var(--left-toolbar-width, 40px);
   flex-shrink: 0;

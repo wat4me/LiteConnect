@@ -152,4 +152,12 @@ describe('terminal paste protection', () => {
     expect(ElMessage.warning).toHaveBeenCalledWith(expect.objectContaining({ message: 'terminal.pasteTooLargeChars' }))
     expect(state.terminal.paste).not.toHaveBeenCalled()
   })
+
+  it('explains when the clipboard does not contain text', async () => {
+    const state = setup()
+    vi.stubGlobal('window', { LiteConnect: { clipboardReadText: async () => '' } })
+    await state.api.pasteFromClipboard()
+    expect(ElMessage.warning).toHaveBeenCalledWith(expect.objectContaining({ message: 'terminal.pasteClipboardEmpty' }))
+    expect(state.terminal.paste).not.toHaveBeenCalled()
+  })
 })

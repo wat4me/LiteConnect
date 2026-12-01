@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import type { AiChatMessage, AiResolvedConfig } from '../../../shared/types/ai'
 import type { SshMcpRuntime } from '../../mcp/runtime'
 import { runAiChatStream } from '../execution/chatStream'
+import { runPersistedAiReply } from '../execution/streamPersistence'
 import { getAiChatCompletionsUrl, getAiModelsUrl } from '../providers/openai'
 import { responsesProvider } from '../providers/responses'
 
@@ -25,8 +26,8 @@ const message = {
 const user: AiChatMessage = { role: 'user', content: 'Check the host.' }
 const sessionId = 'ea6f5590-2dfc-404e-8af6-fc65dd9c28c7'
 
-function sse(events: unknown[]) {
-  return new Response(events.map(event => `data: ${JSON.stringify(event)}\r\n\r\n`).join(''), { headers: { 'Content-Type': 'text/event-stream' } })
+function sse(events: unknown[], tail = '') {
+  return new Response(events.map(event => `data: ${JSON.stringify(event)}\r\n\r\n`).join('') + tail, { headers: { 'Content-Type': 'text/event-stream' } })
 }
 
 const callEvents = [
@@ -53,24 +54,42 @@ it('maps the selected endpoint, images, tools and controls to the Responses wire
   })
 })
 
-it('sends tool results in a second Responses request and replays reasoning only in the originating scope', async () => {
+it.each(['eof', 'provider error'])('shares the retry budget for a 503 and a mid-stream %s after a completed tool call', async ending => {
+  const partialText = 'discarded draft 🚧'
+  const partialReasoning = 'discarded reasoning'
+  const interruption = [
+    { type: 'response.output_text.delta', delta: partialText },
+    { type: 'response.reasoning_summary_text.delta', delta: partialReasoning },
+    ...callEvents,
+  ]
+  const broken = ending === 'eof' ? sse(interruption, 'data: {"type":') : sse([
+    ...interruption, { type: 'response.failed', response: { error: { code: 'server_error', message: 'upstream failed' } } },
+  ])
   const fetcher = vi.fn().mockResolvedValueOnce(sse([
     { type: 'response.reasoning_summary_text.delta', delta: 'Check the host.' },
     ...callEvents,
     { type: 'response.completed', response: { status: 'completed', output: [reasoning, call], usage } },
-  ])).mockResolvedValueOnce(sse([
+  ])).mockResolvedValueOnce(Response.json({ error: { message: 'upstream first event timeout' } }, { status: 503, headers: { 'retry-after-ms': '0' } }))
+    .mockResolvedValueOnce(broken)
+    .mockResolvedValueOnce(sse([
     { type: 'response.output_text.delta', delta: '完成' },
     { type: 'response.completed', response: { status: 'completed', output: [message], usage } },
   ]))
   vi.stubGlobal('fetch', fetcher)
   const runtimeCall = vi.fn(async (_name: string) => ({ isError: false, content: 'fixture-host' }))
   const emit = vi.fn()
-  const result = await runAiChatStream({
-    settings, sessionId, requestId: 'responses-reply', messages: [user],
-    emit, sshMcpRuntime: { call: runtimeCall } as unknown as SshMcpRuntime,
+  const save = vi.fn()
+  const result = await runPersistedAiReply({
+    target: { sessionId, threadId: 'fixture-thread', assistantMessageId: 'fixture-reply', createdAt: 1 },
+    save, publish: emit,
+    run: (emit, checkpoint) => runAiChatStream({
+      settings, sessionId, requestId: 'responses-reply', messages: [user],
+      emit, checkpoint, sshMcpRuntime: { call: runtimeCall } as unknown as SshMcpRuntime,
+    }),
   })
   expect(runtimeCall.mock.calls.map(([name]) => name)).toEqual(['list_sessions', 'exec'])
-  expect(fetcher.mock.calls.map(([url]) => url)).toEqual(Array(2).fill('https://example.test/gateway/v1/responses'))
+  expect(fetcher.mock.calls.map(([url]) => url)).toEqual(Array(4).fill('https://example.test/gateway/v1/responses'))
+  expect(fetcher.mock.calls.slice(1).map(([, init]) => init.body)).toEqual(Array(3).fill(fetcher.mock.calls[1][1].body))
   const followUp = JSON.parse(fetcher.mock.calls[1][1].body)
   expect(followUp.input.slice(-3)).toEqual([
     reasoning,
@@ -79,7 +98,17 @@ it('sends tool results in a second Responses request and replays reasoning only 
   ])
   expect(result).toMatchObject({ content: '完成。', reasoningContent: 'Check the host.',
     usage: { promptTokens: 200, completionTokens: 30, cachedPromptTokens: 120, reasoningTokens: 10 } })
+  expect(result.segments).toEqual([
+    { kind: 'reasoning', text: 'Check the host.' },
+    { kind: 'tool', runId: 'call_fixture' },
+    { kind: 'content', text: '完成。' },
+  ])
+  expect(save.mock.lastCall?.[0]).toMatchObject({ status: 'completed', segments: result.segments })
   expect(emit).toHaveBeenCalledWith({ type: 'model-status', value: 'tool-input' })
+  expect(emit).toHaveBeenCalledWith({ type: 'model-retry', value: { attempt: 1, limit: 2 } })
+  expect(emit).toHaveBeenCalledWith({ type: 'model-retry', value: { attempt: 2, limit: 2, discard: {
+    content: partialText.length, reasoning: partialReasoning.length,
+  } } })
   const differentScope = responsesProvider.buildRequest({ ...settings, apiKey: 'different-key' }, result.apiMessages || [], { tools: [] })
   expect(JSON.parse(differentScope.body).input).not.toContainEqual(reasoning)
 })
@@ -90,7 +119,8 @@ it('does not run tools if the stream stops after the tool item or completes with
     settings, sessionId, requestId: 'truncated-reply', messages: [user],
     emit: () => {}, sshMcpRuntime: { call: async (name: string) => name === 'list_sessions' ? {} : runtimeCall(name) } as unknown as SshMcpRuntime,
   })
-  const fetcher = vi.fn().mockResolvedValueOnce(sse(callEvents)).mockResolvedValueOnce(sse([
+  const fetcher = vi.fn().mockResolvedValueOnce(sse(callEvents)).mockResolvedValueOnce(sse(callEvents))
+    .mockResolvedValueOnce(sse(callEvents)).mockResolvedValueOnce(sse([
     ...callEvents,
     { type: 'response.completed', response: { status: 'completed', output: [reasoning, { ...call, arguments: '{"command":' }] } },
   ]))
@@ -98,7 +128,7 @@ it('does not run tools if the stream stops after the tool item or completes with
   await expect(run()).rejects.toThrow()
   await expect(run()).rejects.toThrow()
   expect(runtimeCall).not.toHaveBeenCalled()
-  expect(fetcher).toHaveBeenCalledTimes(2)
+  expect(fetcher).toHaveBeenCalledTimes(4)
 })
 
 it('parses regular completions, refusals and output limits', () => {

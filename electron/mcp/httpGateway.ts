@@ -11,7 +11,7 @@ export type { McpHttpStatus }
 export type McpHttpSettingsPort = {
   getMcpHttpEnabled(): boolean
   getMcpHttpPort(): number
-  getMcpHttpToken(): string
+  getMcpHttpToken(): string | Promise<string>
   getMcpApprovalMode(): ApprovalMode
   ensureMcpHttpToken(): Promise<string>
   setMcpHttpEnabled(enabled: boolean): Promise<void>
@@ -42,9 +42,9 @@ export class McpHttpGateway {
     return this.enqueue(() => this.settings.getMcpHttpEnabled() ? this.startListening(generation) : this.closeListener())
   }
 
-  getStatus(): McpHttpStatus {
+  async getStatus(): Promise<McpHttpStatus> {
     const port = this.listeningPort ?? this.settings.getMcpHttpPort()
-    const token = this.settings.getMcpHttpToken()
+    const token = await this.settings.getMcpHttpToken()
     const url = mcpHttpUrl(port)
     return {
       enabled: this.settings.getMcpHttpEnabled(),

@@ -12,8 +12,9 @@ export function createAiExecutionService(settings: SettingsStore, runtime?: SshM
     settings: {
       ready: () => settings.init().then(() => settings.initMigrations()),
       config: () => settings.getAiResolvedConfig(),
+      toolPermission: () => settings.getAiPreferences().toolPermission,
       limits: () => {
-        const value = settings.getAiSettings()
+        const value = settings.getAiPreferences()
         return { maxThreads: value.historyMaxThreads, maxMessages: value.historyMaxMessages }
       },
     },

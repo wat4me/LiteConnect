@@ -2,7 +2,7 @@ import { AiScheduler } from '../ai/schedules/scheduler'
 import { AiScheduleNotifier, type StoredAiNotification } from '../ai/schedules/notifications'
 import { createScheduleExecutor } from '../ipc/aiScheduleExecutor'
 import { getAppDatabase } from '../store/appDatabase'
-import { encryptSettingsSecret, decryptSettingsSecret } from '../store/settingsSecrets'
+import { encryptStoredSecret, decryptStoredSecret } from '../store/storedSecrets'
 import type { AiScheduleSnapshot } from '../../shared/aiSchedules'
 import type { AiExecutionService } from '../ai/execution/executionService'
 import type { SSHManager } from '../ssh/manager'
@@ -15,7 +15,7 @@ export function createAiScheduleServices(execution: AiExecutionService, ssh: SSH
   const notifier = new AiScheduleNotifier({
     read: () => getAppDatabase().getSingleton<StoredAiNotification>('ai-inspection-notifications'),
     save: value => getAppDatabase().setSingleton('ai-inspection-notifications', value),
-    seal: encryptSettingsSecret, unseal: decryptSettingsSecret,
+    seal: encryptStoredSecret, unseal: decryptStoredSecret,
   })
   const scheduler = new AiScheduler({
     read: () => getAppDatabase().getSingleton<AiScheduleSnapshot>('ai-schedules') || { plans: [], runs: [] },

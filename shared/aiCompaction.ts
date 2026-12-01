@@ -86,9 +86,13 @@ export function projectAiHistoryForContext(
 ): AiChatMessage[] {
   const checkpointIndex = findAiCheckpointIndex(records, checkpoint)
   if (checkpointIndex < 0 || !checkpoint) return flattenConversationForApi([...records])
+  const next = records[checkpointIndex + 1]
+  const interrupted = records[checkpointIndex]
+  const continued = next?.role === 'user' && next.continuesReplyId === interrupted.id && interrupted.role === 'assistant'
+    && (interrupted.error || interrupted.status === 'error' || interrupted.status === 'aborted')
   return [
     frameAiContextCheckpoint(checkpoint.summary, translate),
-    ...flattenConversationForApi(records.slice(checkpointIndex + 1)),
+    ...flattenConversationForApi(records.slice(continued ? checkpointIndex : checkpointIndex + 1)),
   ]
 }
 
@@ -115,8 +119,10 @@ export function selectAiCompactionPlan(
   const retainTokens = retainedTokenBudget
   const turns: Array<{ start: number; tokens: number }> = []
   for (let index = firstCandidate; index < records.length; index += 1) {
-    if (records[index].role === 'user' || !turns.length) turns.push({ start: index, tokens: 0 })
-    turns[turns.length - 1].tokens += recordTokenCount(records[index])
+    const record = records[index]
+    const continuesPrevious = record.continuesReplyId && record.continuesReplyId === records[index - 1]?.id
+    if (!turns.length || (record.role === 'user' && !continuesPrevious)) turns.push({ start: index, tokens: 0 })
+    turns[turns.length - 1].tokens += recordTokenCount(record)
   }
   let retained = 0
   let keepFrom = records.length

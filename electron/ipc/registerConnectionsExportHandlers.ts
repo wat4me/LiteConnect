@@ -21,7 +21,7 @@ export function registerConnectionsExportHandlers(
       version: 1,
       exportedAt: new Date().toISOString(),
       includeSecrets: !!includeSecrets,
-      connections: credentialStore.getConnectionsForExport(!!includeSecrets),
+      connections: await credentialStore.getConnectionsForExport(!!includeSecrets),
       groups: credentialStore.getGroups(),
     }
     const mainWindow = getMainWindow()

@@ -22,7 +22,7 @@ import type { AiKnowledgeAccess, KnowledgeRequest, KnowledgeResponse } from '../
 import type { KnowledgeGroupRequest, KnowledgeGroupResponse } from '../../../shared/aiKnowledgeGroups'
 import type { AiScheduledExecInput } from '../tools/toolExecutionContext'
 import type { AiDeferredJobInput } from '../schedules/deferredJobs'
-import { withAiToolPermissionPrompt } from '../../../shared/aiToolPolicy'
+import { withAiToolPermissionPrompt, type AiToolPermissionMode } from '../../../shared/aiToolPolicy'
 
 /** The deferred-job service, attached after construction because it also calls back into execution. */
 export interface AiDeferredJobScheduler {
@@ -65,7 +65,8 @@ export interface AiExecutionObserver {
 export interface AiExecutionPorts {
   settings: {
     ready: () => Promise<unknown>
-    config: () => AiResolvedConfig
+    config: () => AiResolvedConfig | Promise<AiResolvedConfig>
+    toolPermission?: () => AiToolPermissionMode
     limits: () => Partial<AiHistoryLimits>
   }
   history: {
@@ -289,7 +290,8 @@ export class AiExecutionService {
       if (!initial.threads.some(thread => thread.id === target.threadId && !thread.archived)) throw new Error('AI execution conversation no longer exists')
       if (target.compactOnly) {
         if (owner.kind !== 'interactive') throw new Error('Manual compaction requires an interactive owner')
-        const configured = this.ports.settings.config()
+        const configured = await this.ports.settings.config()
+        control.controller.signal.throwIfAborted()
         if (!configured.apiKey.trim()) throw new Error(t('ai.apiKeyRequired'))
         await this.ports.history.hydrate(historyId, initial, target.threadId)
         const thread = initial.threads.find(item => item.id === target.threadId)!
@@ -321,11 +323,14 @@ export class AiExecutionService {
           control.controller.signal.throwIfAborted()
           await this.ports.settings.ready()
           control.controller.signal.throwIfAborted()
-          const settings = request.settings || this.ports.settings.config()
+          const settings = request.settings || await this.ports.settings.config()
+          control.controller.signal.throwIfAborted()
           if (!settings.apiKey.trim()) throw new Error(t('ai.apiKeyRequired'))
           // Unattended execution has no approval UI. Its first-stage contract is
           // strictly read-only, even if global interactive settings allow writes.
-          const permission = () => owner.kind === 'automation' ? 'readonly' as const : this.ports.settings.config().toolPermission || 'ask'
+          const permission = () => owner.kind === 'automation'
+            ? 'readonly' as const
+            : this.ports.settings.toolPermission?.() || settings.toolPermission || 'ask'
           const limits = this.ports.settings.limits()
           const store = await this.ports.history.read(historyId, limits)
           if (store.activeThreadId !== target.threadId) await this.ports.history.hydrate(historyId, store, target.threadId)

@@ -40,7 +40,7 @@ beforeEach(() => {
 
 it('normalizes retention preview limits without invoking a history write', async () => {
   const { registerAiHandlers } = await import('./registerAiHandlers')
-  registerAiHandlers({ init: async () => {}, initMigrations: async () => {}, getAiSettings: () => ({}) } as any, execution)
+  registerAiHandlers({ init: async () => {}, initMigrations: async () => {}, getAiPreferences: () => ({}) } as any, execution)
   const preview = mocks.handlers.get('ai:previewHistoryPrune')!
   await expect(preview({}, { maxThreads: -5, maxMessages: 99999 })).resolves.toEqual({ conversations: 2, messages: 12 })
   expect(mocks.previewPrune).toHaveBeenCalledWith({ maxThreads: 1, maxMessages: 2000 })
@@ -50,7 +50,7 @@ it('loads two runtime terminals from the same stable host history', async () => 
   const settingsStore = {
     init: async () => {},
     initMigrations: async () => {},
-    getAiSettings: () => ({}),
+    getAiPreferences: () => ({}),
   }
   const { registerAiHandlers } = await import('./registerAiHandlers')
   registerAiHandlers(

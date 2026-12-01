@@ -38,7 +38,7 @@ describe('MonitorAlertStore', () => {
     const store = new MonitorAlertStore()
     expect(store.getRule('host').enabled).toBe(false)
     expect(store.setRule('host', { enabled: true, cpuThreshold: 120, memoryThreshold: 10, maxNotificationsPer24h: 999 }))
-      .toEqual({ enabled: true, backgroundEnabled: false, cpuThreshold: 99, memoryThreshold: 50, maxNotificationsPer24h: 10 })
+      .toEqual({ ...DEFAULT_MONITOR_ALERT_RULE, enabled: true, cpuThreshold: 99, memoryThreshold: 50, maxNotificationsPer24h: 10 })
     expect(new MonitorAlertStore().getRule('host').enabled).toBe(true)
     expect(store.getBackgroundConnectionIds()).toEqual([])
     store.setRule('host', { enabled: true, backgroundEnabled: true })

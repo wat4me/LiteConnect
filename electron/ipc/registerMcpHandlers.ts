@@ -25,7 +25,7 @@ export function registerMcpHandlers(runtime: SshMcpRuntime, httpGateway?: McpHtt
 
   scope.handle('mcp:getHttpStatus', async () => {
     if (!httpGateway) throw new Error('MCP HTTP gateway is not configured')
-    const status = httpGateway.getStatus()
+    const status = await httpGateway.getStatus()
     if (!status.token) {
       await httpGateway.rotateToken()
       return httpGateway.getStatus()

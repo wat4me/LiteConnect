@@ -30,9 +30,8 @@ export type AiSettingsSnapshot = {
 export type AiResolvedSettings = AiResolvedConfig & { maxToolRounds: number; toolPermission: AiToolPermissionMode }
 
 type Secrets = {
-  encrypt: (value: string) => string
-  decryptOrEmpty: (value: string) => string
-  encryptionAvailable: () => boolean
+  encrypt: (value: string) => Promise<string>
+  decryptOrEmpty: (value: string) => Promise<string>
 }
 
 /** AI settings projection and persistence rules; the parent store owns the actual write. */
@@ -43,12 +42,22 @@ export class AiSettingsService {
     private readonly secrets: Secrets,
   ) {}
 
-  getAiSettings(): AiSettingsSnapshot {
+  getPreferences(): Pick<AiSettingsSnapshot, 'toolPermission' | 'approvalNotifications' | 'historyMaxThreads' | 'historyMaxMessages'> {
+    const ai = this.storedSettings().ai
+    return {
+      toolPermission: sanitizeAiToolPermission(ai?.toolPermission),
+      approvalNotifications: ai?.approvalNotifications !== false,
+      historyMaxThreads: normalizeAiHistoryMaxThreads(ai?.historyMaxThreads),
+      historyMaxMessages: normalizeAiHistoryMaxMessages(ai?.historyMaxMessages),
+    }
+  }
+
+  async getAiSettings(): Promise<AiSettingsSnapshot> {
     const ai = this.storedSettings().ai
     if (!ai || !Array.isArray(ai.providers) || ai.providers.length === 0) {
       return this.getDefaultAiSettings()
     }
-    const providers = ai.providers.map((p: any) => this.normalizeAiProvider(p))
+    const providers = await Promise.all(ai.providers.map((p: any) => this.normalizeAiProvider(p)))
     const activeProviderId = typeof ai.activeProviderId === 'string' && ai.activeProviderId
       ? ai.activeProviderId
       : (providers[0]?.id ?? null)
@@ -64,26 +73,27 @@ export class AiSettingsService {
       temperature: this.clampAiTemperature(ai.temperature),
       maxToolRounds: normalizeAiToolRounds(ai.maxToolRounds),
       contextWindowTokens: clampContextWindowTokens(ai.contextWindowTokens),
-      toolPermission: sanitizeAiToolPermission(ai.toolPermission),
-      approvalNotifications: ai.approvalNotifications !== false,
-      historyMaxThreads: normalizeAiHistoryMaxThreads(ai.historyMaxThreads),
-      historyMaxMessages: normalizeAiHistoryMaxMessages(ai.historyMaxMessages),
+      ...this.getPreferences(),
     }
   }
 
   async setAiSettings(settings: any): Promise<void> {
     const stored = this.storedSettings()
     const providers = Array.isArray(settings.providers) ? settings.providers : []
-    stored.ai = {
-      providers: providers.map((p: any) => ({
+    const sealedProviders = await Promise.all(providers.map(async (p: any) => {
+      const apiKey = typeof p.apiKey === 'string' ? p.apiKey : ''
+      return {
         id: typeof p.id === 'string' && p.id ? p.id : randomBytes(6).toString('hex'),
         name: typeof p.name === 'string' && p.name.trim() ? p.name.trim() : t('common.unnamedProvider'),
         baseUrl: typeof p.baseUrl === 'string' ? p.baseUrl.trim() : '',
         protocol: normalizeAiProviderProtocol(p.protocol),
-        apiKey: this.secrets.encrypt(typeof p.apiKey === 'string' ? p.apiKey : ''),
-        apiKeyEncrypted: this.secrets.encryptionAvailable() && !!p.apiKey,
+        apiKey: await this.secrets.encrypt(apiKey),
+        apiKeyEncrypted: !!apiKey,
         models: parseAiModels(p.models),
-      })),
+      }
+    }))
+    stored.ai = {
+      providers: sealedProviders,
       activeProviderId: typeof settings.activeProviderId === 'string' ? settings.activeProviderId : (providers[0]?.id ?? null),
       activeModel: typeof settings.activeModel === 'string' ? settings.activeModel.trim() : '',
       systemPrompt: resolveStoredAiSystemPrompt(settings.systemPrompt),
@@ -117,13 +127,13 @@ export class AiSettingsService {
     return this.getAiSettings()
   }
 
-  getAiResolvedConfig(): AiResolvedSettings {
+  getAiResolvedConfig(): Promise<AiResolvedSettings> {
     return this.resolveAiConfig()
   }
 
   /** Resolve a concrete provider/model, or fall back to the active pair. */
-  resolveAiConfig(providerId?: string | null, modelId?: string | null): AiResolvedSettings {
-    const settings = this.getAiSettings()
+  async resolveAiConfig(providerId?: string | null, modelId?: string | null): Promise<AiResolvedSettings> {
+    const settings = await this.getAiSettings()
     const requested = typeof providerId === 'string' && providerId ? settings.providers.find((p: any) => p.id === providerId) : undefined
     if (providerId && !requested) throw new Error(t('ai.missingProvider'))
     const provider = requested || settings.providers.find((p: any) => p.id === settings.activeProviderId) || settings.providers[0]
@@ -182,16 +192,13 @@ export class AiSettingsService {
       systemPrompt: getDefaultAiSystemPrompt(),
       temperature: 0.7,
       maxToolRounds: DEFAULT_AI_TOOL_ROUNDS,
-      toolPermission: sanitizeAiToolPermission(undefined),
-      approvalNotifications: true,
-      historyMaxThreads: normalizeAiHistoryMaxThreads(undefined),
-      historyMaxMessages: normalizeAiHistoryMaxMessages(undefined),
+      ...this.getPreferences(),
     }
   }
 
-  private normalizeAiProvider(p: any): any {
+  private async normalizeAiProvider(p: any) {
     const rawApiKey = typeof p.apiKey === 'string' ? p.apiKey : ''
-    const apiKey = p.apiKeyEncrypted ? this.secrets.decryptOrEmpty(rawApiKey) : rawApiKey
+    const apiKey = p.apiKeyEncrypted ? await this.secrets.decryptOrEmpty(rawApiKey) : rawApiKey
     return {
       id: typeof p.id === 'string' && p.id ? p.id : randomBytes(6).toString('hex'),
       name: typeof p.name === 'string' && p.name.trim() ? p.name.trim() : t('common.unnamedProvider'),

@@ -15,9 +15,10 @@ export function useStreamingMarkdown(content: () => string, streaming: () => boo
     blocks.value = render(content())
     lastRenderAt = Date.now()
   }
-  watch([content, streaming], ([, live]) => {
+  watch([content, streaming], ([text, live], previous) => {
     const remaining = MARKDOWN_STREAM_INTERVAL_MS - (Date.now() - lastRenderAt)
-    if (!live || remaining <= 0) flush()
+    const retracted = text.length < (previous?.[0]?.length ?? 0)
+    if (!live || retracted || remaining <= 0) flush()
     else if (timer === undefined) timer = setTimeout(flush, remaining)
   }, { immediate: true })
   onScopeDispose(() => { if (timer !== undefined) clearTimeout(timer) })

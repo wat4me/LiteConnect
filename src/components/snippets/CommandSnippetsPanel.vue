@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus/es/components/message/index'
 import { appConfirm } from '@/composables/app/useAppDialog'
 import { useCommandSnippets } from '@/composables/snippets/useCommandSnippets'
+import { copyTextWithFeedback } from '@/utils/shared/clipboard'
 
 const { t } = useI18n()
 import type { CommandSnippet, SnippetSendMode } from '@/env.d'
@@ -271,7 +272,7 @@ async function runSnippet(item: CommandSnippet) {
 async function copySnippet(item: CommandSnippet) {
   const resolved = await resolveForContext(item.command, contextForSession(props.sessionId))
   if (resolved === null) return
-  await window.LiteConnect.clipboardWriteText(resolved)
+  if (!await copyTextWithFeedback(resolved)) return
   menuOpenId.value = null
   ElMessage.success(t('snippets.copiedResolved'))
 }

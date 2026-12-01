@@ -47,7 +47,7 @@ export function registerAiHandlers(
     scope.assertOpen()
   }
   const getHistoryLimits = () => {
-    const settings = settingsStore.getAiSettings()
+    const settings = settingsStore.getAiPreferences()
     return {
       maxThreads: settings.historyMaxThreads,
       maxMessages: settings.historyMaxMessages,
@@ -292,7 +292,7 @@ export function registerAiHandlers(
 
   scope.handle('ai:chat', async (_event, messages: any) => {
     await ensureSettingsReady()
-    return runAiChatCompletion(settingsStore.getAiResolvedConfig(), messages, scope.signal)
+    return runAiChatCompletion(await settingsStore.getAiResolvedConfig(), messages, scope.signal)
   })
 
   scope.handle('ai:chatStream', async (event, requestId: string, _messages: unknown, target: AiChatStreamOptions) => {
@@ -318,7 +318,7 @@ export function registerAiHandlers(
         })
       },
       onApproval: ({ sessionId, toolName }) => {
-        if (!settingsStore.getAiSettings().approvalNotifications) return
+        if (!settingsStore.getAiPreferences().approvalNotifications) return
         return showAiApprovalNotification(ownerWindow, { sessionId, toolName })
       },
     })

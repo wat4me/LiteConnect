@@ -1,8 +1,6 @@
-import { safeStorage } from 'electron'
 import { v4 as uuidv4 } from 'uuid'
-import { DecryptionError } from '../utils/validation'
 import { COLLECTIONS, getAppDatabase } from './appDatabase'
-import { sealSecret } from '../utils/secretCrypto'
+import { decryptStoredSecret, encryptStoredSecret, secretEncryptionAvailable } from './storedSecrets'
 import { t } from '../i18n'
 import { LEGACY_DEFAULT_GROUP_NAME } from '../../shared/i18n/legacy'
 import { buildGroupTree } from '../../shared/groupTree'
@@ -28,6 +26,7 @@ export class CredentialStore {
   private initialized = false
   private initPromise: Promise<void> | null = null
   private decryptedCache: Map<string, { value: string; ts: number }> = new Map()
+  private decryptedCacheGeneration = 0
   private readonly CACHE_TTL_MS = 5 * 60 * 1000
 
   async init(): Promise<void> {
@@ -35,58 +34,36 @@ export class CredentialStore {
     if (!this.initPromise) {
       this.initPromise = this.load().then(() => {
         this.initialized = true
+      }).catch(error => {
+        this.initPromise = null
+        throw error
       })
     }
     await this.initPromise
   }
 
-  private encrypt(value: string): string {
-    if (!value) return value
-    return sealSecret(value, {
-      available: safeStorage.isEncryptionAvailable(),
-      encrypt: (plain) => safeStorage.encryptString(plain).toString('base64'),
-      unavailableMessage: t('crypto.encryptionUnavailable'),
-    }).value
-  }
-
-  private decrypt(value: string, encrypted?: boolean): string {
-    if (!value) return value
-    if (encrypted && safeStorage.isEncryptionAvailable()) {
-      try {
-        const buffer = Buffer.from(value, 'base64')
-        return safeStorage.decryptString(buffer)
-      } catch {
-        throw new DecryptionError(t('crypto.passwordDecryptFailed'), 'password')
-      }
-    }
+  private async decrypt(value: string, encrypted?: boolean): Promise<string> {
+    if (encrypted) return decryptStoredSecret(value, 'crypto.passwordDecryptFailed', 'password')
     return value
   }
 
-  private decryptOrEmpty(value: string, encrypted?: boolean): string {
+  private async decryptOrEmpty(value: string, encrypted?: boolean): Promise<string> {
     try {
-      return this.decrypt(value, encrypted)
+      return await this.decrypt(value, encrypted)
     } catch {
       return ''
     }
   }
 
-  private decryptPrivateKeyOrEmpty(value: string, encrypted?: boolean): string {
-    if (!value) return value
-    if (encrypted && safeStorage.isEncryptionAvailable()) {
-      try {
-        const buffer = Buffer.from(value, 'base64')
-        return safeStorage.decryptString(buffer)
-      } catch {
-        throw new DecryptionError(t('crypto.privateKeyDecryptFailed'), 'privateKey')
-      }
-    }
+  private async decryptPrivateKey(value: string, encrypted?: boolean): Promise<string> {
+    if (encrypted) return decryptStoredSecret(value, 'crypto.privateKeyDecryptFailed', 'privateKey')
     return value
   }
 
-  private decryptPrivateKeyOrUndefined(value: string, encrypted?: boolean): string | undefined {
+  private async decryptPrivateKeyOrUndefined(value: string, encrypted?: boolean): Promise<string | undefined> {
     if (!value) return undefined
     try {
-      return this.decryptPrivateKeyOrEmpty(value, encrypted)
+      return await this.decryptPrivateKey(value, encrypted)
     } catch {
       return undefined
     }
@@ -112,7 +89,8 @@ export class CredentialStore {
     await this.migrateGroupField()
     // Always keep a real default group; migrate legacy "ungrouped" connections into it.
     await this.ensureDefaultGroupAndReassign()
-    if (safeStorage.isEncryptionAvailable()) {
+    if ((this.needsPasswordMigration() || this.needsPrivateKeyMigration() || this.needsSavedCredentialMigration())
+      && await secretEncryptionAvailable()) {
       if (this.needsPasswordMigration()) {
         await this.migratePasswords()
       }
@@ -196,7 +174,7 @@ export class CredentialStore {
     let migrated = false
     for (const credential of this.savedCredentials) {
       if (!credential.encrypted && credential.password) {
-        credential.password = this.encrypt(credential.password)
+        credential.password = await encryptStoredSecret(credential.password)
         credential.encrypted = true
         migrated = true
       }
@@ -214,7 +192,7 @@ export class CredentialStore {
     let migrated = false
     for (const conn of this.connections) {
       if (!conn.encrypted && conn.password) {
-        conn.password = this.encrypt(conn.password)
+        conn.password = await encryptStoredSecret(conn.password)
         conn.encrypted = true
         migrated = true
       }
@@ -232,7 +210,7 @@ export class CredentialStore {
     let migrated = false
     for (const conn of this.connections) {
       if (!conn.privateKeyEncrypted && conn.privateKey) {
-        conn.privateKey = this.encrypt(conn.privateKey)
+        conn.privateKey = await encryptStoredSecret(conn.privateKey)
         conn.privateKeyEncrypted = true
         migrated = true
       }
@@ -381,8 +359,8 @@ export class CredentialStore {
     return this.stripPassword(this.connections[idx])
   }
 
-  getConnectionsForExport(includeSecrets = false): Connection[] {
-    return this.connections.map((conn) => {
+  async getConnectionsForExport(includeSecrets = false): Promise<Connection[]> {
+    return Promise.all(this.connections.map(async (conn) => {
       const base = {
         ...this.toPublic(conn),
         hasPrivateKey: undefined,
@@ -397,43 +375,43 @@ export class CredentialStore {
       }
       return {
         ...base,
-        password: this.decryptCachedOrEmpty(conn.id),
+        password: await this.decryptCachedOrEmpty(conn.id),
         privateKey: conn.privateKey
-          ? this.decryptPrivateKeyOrUndefined(conn.privateKey, conn.privateKeyEncrypted)
+          ? await this.decryptPrivateKeyOrUndefined(conn.privateKey, conn.privateKeyEncrypted)
           : undefined,
         jumpPassword: conn.jumpPassword
-          ? this.decryptOrEmpty(conn.jumpPassword, conn.jumpPasswordEncrypted)
+          ? await this.decryptOrEmpty(conn.jumpPassword, conn.jumpPasswordEncrypted)
           : undefined,
         jumpPrivateKey: conn.jumpPrivateKey
-          ? this.decryptPrivateKeyOrUndefined(conn.jumpPrivateKey, conn.jumpPrivateKeyEncrypted)
+          ? await this.decryptPrivateKeyOrUndefined(conn.jumpPrivateKey, conn.jumpPrivateKeyEncrypted)
           : undefined,
         encrypted: false,
         privateKeyEncrypted: false,
         jumpPasswordEncrypted: false,
         jumpPrivateKeyEncrypted: false,
       }
-    })
+    }))
   }
 
-  getConnectionSecrets(id: string): {
+  async getConnectionSecrets(id: string): Promise<{
     password: string
     privateKey: string
     jumpPassword: string
     jumpPrivateKey: string
-  } {
+  }> {
     const empty = { password: '', privateKey: '', jumpPassword: '', jumpPrivateKey: '' }
     const conn = this.connections.find((c) => c.id === id)
     if (!conn) return empty
     return {
-      password: this.decryptCachedOrEmpty(id),
+      password: await this.decryptCachedOrEmpty(id),
       privateKey: conn.privateKey
-        ? this.decryptPrivateKeyOrUndefined(conn.privateKey, conn.privateKeyEncrypted) || ''
+        ? await this.decryptPrivateKeyOrUndefined(conn.privateKey, conn.privateKeyEncrypted) || ''
         : '',
       jumpPassword: conn.jumpPassword
-        ? this.decryptOrEmpty(conn.jumpPassword, conn.jumpPasswordEncrypted)
+        ? await this.decryptOrEmpty(conn.jumpPassword, conn.jumpPasswordEncrypted)
         : '',
       jumpPrivateKey: conn.jumpPrivateKey
-        ? this.decryptPrivateKeyOrUndefined(conn.jumpPrivateKey, conn.jumpPrivateKeyEncrypted) || ''
+        ? await this.decryptPrivateKeyOrUndefined(conn.jumpPrivateKey, conn.jumpPrivateKeyEncrypted) || ''
         : '',
     }
   }
@@ -492,18 +470,18 @@ export class CredentialStore {
     return this.stripPassword(conn)
   }
 
-  getConnectionForAuth(id: string): Connection | undefined {
+  async getConnectionForAuth(id: string): Promise<Connection | undefined> {
     const conn = this.connections.find((c) => c.id === id)
     if (!conn) return undefined
-    const password = this.decryptCached(conn.id)
+    const password = await this.decryptCached(conn.id)
     const privateKey = conn.privateKey
-      ? this.decryptPrivateKeyOrEmpty(conn.privateKey, conn.privateKeyEncrypted)
+      ? await this.decryptPrivateKey(conn.privateKey, conn.privateKeyEncrypted)
       : undefined
     const jumpPassword = conn.jumpPassword
-      ? this.decryptOrEmpty(conn.jumpPassword, conn.jumpPasswordEncrypted)
+      ? await this.decryptOrEmpty(conn.jumpPassword, conn.jumpPasswordEncrypted)
       : undefined
     const jumpPrivateKey = conn.jumpPrivateKey
-      ? this.decryptPrivateKeyOrEmpty(conn.jumpPrivateKey, conn.jumpPrivateKeyEncrypted)
+      ? await this.decryptPrivateKey(conn.jumpPrivateKey, conn.jumpPrivateKeyEncrypted)
       : undefined
     return {
       ...conn,
@@ -514,17 +492,18 @@ export class CredentialStore {
     }
   }
 
-  getConnectionPassword(id: string): string | undefined {
+  async getConnectionPassword(id: string): Promise<string | undefined> {
     const conn = this.connections.find((c) => c.id === id)
     if (!conn) return undefined
     return this.decryptCachedOrEmpty(id)
   }
 
   clearDecryptedCache(): void {
+    this.decryptedCacheGeneration++
     this.decryptedCache.clear()
   }
 
-  private decryptCached(connectionId: string): string {
+  private async decryptCached(connectionId: string): Promise<string> {
     const conn = this.connections.find((c) => c.id === connectionId)
     if (!conn) return ''
     const entry = this.decryptedCache.get(connectionId)
@@ -534,14 +513,17 @@ export class CredentialStore {
     if (entry) {
       this.decryptedCache.delete(connectionId)
     }
-    const decrypted = this.decrypt(conn.password, conn.encrypted)
-    this.decryptedCache.set(connectionId, { value: decrypted, ts: Date.now() })
+    const generation = this.decryptedCacheGeneration
+    const decrypted = await this.decrypt(conn.password, conn.encrypted)
+    if (generation === this.decryptedCacheGeneration && this.connections.some(current => current === conn)) {
+      this.decryptedCache.set(connectionId, { value: decrypted, ts: Date.now() })
+    }
     return decrypted
   }
 
-  private decryptCachedOrEmpty(connectionId: string): string {
+  private async decryptCachedOrEmpty(connectionId: string): Promise<string> {
     try {
-      return this.decryptCached(connectionId)
+      return await this.decryptCached(connectionId)
     } catch {
       return ''
     }
@@ -549,11 +531,18 @@ export class CredentialStore {
 
   async saveConnection(conn: Partial<Connection> & { name: string; host: string; username: string; password: string }): Promise<Connection> {
     const now = Date.now()
+    const cacheGeneration = this.decryptedCacheGeneration
     let saved: Connection
 
+    const [password, privateKey, jumpPassword, jumpPrivateKey] = await Promise.all([
+      encryptStoredSecret(conn.password),
+      conn.privateKey ? encryptStoredSecret(conn.privateKey) : conn.privateKey,
+      conn.jumpHost && conn.jumpPassword ? encryptStoredSecret(conn.jumpPassword) : conn.jumpPassword,
+      conn.jumpHost && conn.jumpPrivateKey ? encryptStoredSecret(conn.jumpPrivateKey) : conn.jumpPrivateKey,
+    ])
     const passwordSealed =
       conn.password
-        ? { password: this.encrypt(conn.password), encrypted: true as const }
+        ? { password, encrypted: true as const }
         : conn.id
           ? {}
           : { password: '', encrypted: false as const }
@@ -568,11 +557,11 @@ export class CredentialStore {
       if (!incoming) {
         return { ...next, [valueKey]: undefined, [flagKey]: false }
       }
-      return { ...next, [valueKey]: this.encrypt(incoming), [flagKey]: true }
+      return { ...next, [valueKey]: incoming, [flagKey]: true }
     }
 
     const {
-      privateKey: incomingPrivateKey,
+      privateKey: _pk,
       jumpPassword: _jp,
       jumpPrivateKey: _jpk,
       password: _pw,
@@ -616,8 +605,8 @@ export class CredentialStore {
         next.jumpUsername = undefined
         return next
       }
-      next = applyOptionalSecret(next, conn.jumpPassword, 'jumpPassword', 'jumpPasswordEncrypted')
-      next = applyOptionalSecret(next, conn.jumpPrivateKey, 'jumpPrivateKey', 'jumpPrivateKeyEncrypted')
+      next = applyOptionalSecret(next, jumpPassword, 'jumpPassword', 'jumpPasswordEncrypted')
+      next = applyOptionalSecret(next, jumpPrivateKey, 'jumpPrivateKey', 'jumpPrivateKeyEncrypted')
       return next
     }
 
@@ -639,7 +628,7 @@ export class CredentialStore {
           group: resolvedGroup,
           updatedAt: now,
         } as Connection),
-        incomingPrivateKey,
+        privateKey,
         'privateKey',
         'privateKeyEncrypted',
       )
@@ -659,15 +648,16 @@ export class CredentialStore {
           createdAt: now,
           updatedAt: now,
         } as Connection),
-        incomingPrivateKey,
+        privateKey,
         'privateKey',
         'privateKeyEncrypted',
       )
       this.connections.push(saved)
     }
 
+    if (conn.password) this.decryptedCache.delete(saved.id)
     await this.saveConnections()
-    if (conn.password) {
+    if (conn.password && cacheGeneration === this.decryptedCacheGeneration && this.connections.includes(saved)) {
       this.decryptedCache.set(saved.id, { value: conn.password, ts: Date.now() })
     }
     return this.toPublic(saved)
@@ -725,7 +715,7 @@ export class CredentialStore {
       .sort((a, b) => b.updatedAt - a.updatedAt)
   }
 
-  getSavedCredentialPassword(id: string): string | undefined {
+  async getSavedCredentialPassword(id: string): Promise<string | undefined> {
     const credential = this.savedCredentials.find((c) => c.id === id)
     if (!credential) return undefined
     return this.decryptOrEmpty(credential.password, credential.encrypted)
@@ -735,7 +725,7 @@ export class CredentialStore {
     const now = Date.now()
     const encryptedCredential = {
       ...credential,
-      password: this.encrypt(credential.password),
+      password: await encryptStoredSecret(credential.password),
       encrypted: true,
     }
     let saved: SavedCredential

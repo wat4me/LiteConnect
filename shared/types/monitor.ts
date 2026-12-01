@@ -23,7 +23,10 @@ export interface MonitorData {
     used: number
     available: number
     mountPoint: string
+    usagePercent: number
+    inodeUsagePercent?: number
   }[]
+  diskSampleFailed?: boolean
   processes: {
     pid: number
     user: string

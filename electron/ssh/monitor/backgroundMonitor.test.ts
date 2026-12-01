@@ -18,7 +18,7 @@ function harness(connect: (connection: unknown) => Promise<string> = async () =>
   }
   const credentials = {
     getConnection: () => ({ id: 'host' }),
-    getConnectionForAuth: () => ({ id: 'host', name: 'web', host: 'example.test', port: 22, username: 'user', password: 'secret', x11Forwarding: true }),
+    getConnectionForAuth: vi.fn(async () => ({ id: 'host', name: 'web', host: 'example.test', port: 22, username: 'user', password: 'secret', x11Forwarding: true })),
   }
   let monitor: BackgroundMonitor
   const ssh = {
@@ -30,7 +30,7 @@ function harness(connect: (connection: unknown) => Promise<string> = async () =>
     }),
   }
   monitor = new BackgroundMonitor(ssh as never, credentials as never, alerts as never)
-  return { monitor, ssh, rule, alerts, sessions }
+  return { monitor, ssh, rule, alerts, sessions, credentials }
 }
 
 afterEach(() => vi.useRealTimers())
@@ -65,8 +65,7 @@ describe('BackgroundMonitor', () => {
       .mockResolvedValueOnce('background-2')
     const { monitor } = harness(connect)
     monitor.start()
-    await Promise.resolve()
-    await Promise.resolve()
+    await vi.advanceTimersByTimeAsync(0)
     expect(monitor.getStatus('host').state).toBe('retrying')
     await vi.advanceTimersByTimeAsync(5000)
     expect(monitor.getStatus('host').state).toBe('sampling')
@@ -74,8 +73,7 @@ describe('BackgroundMonitor', () => {
 
     const blocked = harness(async () => { throw new Error('All configured authentication methods failed') })
     blocked.monitor.start()
-    await Promise.resolve()
-    await Promise.resolve()
+    await vi.advanceTimersByTimeAsync(0)
     expect(blocked.monitor.getStatus('host').state).toBe('needs-attention')
     expect(vi.getTimerCount()).toBe(0)
     blocked.monitor.sessionTeardown('unrelated-terminal')
@@ -87,11 +85,26 @@ describe('BackgroundMonitor', () => {
     let resolve!: (sessionId: string) => void
     const { monitor, ssh, rule } = harness(() => new Promise<string>(done => { resolve = done }))
     monitor.start()
+    await vi.waitFor(() => expect(ssh.connect).toHaveBeenCalledOnce())
     rule.backgroundEnabled = false
     monitor.refresh('host')
     resolve('late-session')
     await vi.waitFor(() => expect(ssh.disconnect).toHaveBeenCalledWith('late-session'))
     expect(monitor.getStatus('host').state).toBe('terminal-only')
+    monitor.stop()
+  })
+
+  it('does not start SSH if monitoring is disabled while credentials are being decrypted', async () => {
+    const { monitor, ssh, rule, credentials } = harness()
+    const connection = await credentials.getConnectionForAuth()
+    let finish!: (value: typeof connection) => void
+    credentials.getConnectionForAuth.mockImplementationOnce(() => new Promise(done => { finish = done }))
+    monitor.start()
+    rule.backgroundEnabled = false
+    monitor.refresh('host')
+    finish(connection)
+    await vi.waitFor(() => expect(monitor.getStatus('host').state).toBe('terminal-only'))
+    expect(ssh.connect).not.toHaveBeenCalled()
     monitor.stop()
   })
 
@@ -108,14 +121,14 @@ describe('BackgroundMonitor', () => {
     let count = 0
     const { monitor, ssh } = harness(async () => `background-${++count}`)
     monitor.start()
-    await Promise.resolve()
+    await vi.advanceTimersByTimeAsync(0)
     expect(monitor.getStatus('host').state).toBe('sampling')
     monitor.onSample('host', { ...validSample, cpu: { ...validSample.cpu, usage: -1 }, memory: { ...validSample.memory, total: 0 } }, ['cpu', 'memory'])
     expect(monitor.getStatus('host').state).toBe('sampling')
     await vi.advanceTimersByTimeAsync(30_000)
     expect(monitor.getStatus('host').state).toBe('unavailable')
     monitor.connectionChanged('host')
-    await Promise.resolve()
+    await vi.advanceTimersByTimeAsync(0)
     expect(ssh.disconnect).toHaveBeenCalledWith('background-1')
     expect(ssh.connect).toHaveBeenCalledTimes(2)
     expect(monitor.getStatus('host').state).toBe('sampling')

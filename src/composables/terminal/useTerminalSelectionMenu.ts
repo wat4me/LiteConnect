@@ -2,6 +2,7 @@ import { nextTick, ref } from 'vue'
 import type { Terminal } from '@xterm/xterm'
 import { useOutsideDismiss } from '@/composables/shared/useOutsideDismiss'
 import { fitFixedElement } from '@/utils/shared/popupPosition'
+import { copyTextWithFeedback } from '@/utils/shared/clipboard'
 
 export function useTerminalSelectionMenu(deps: {
   getTerminal: () => Terminal | null
@@ -58,7 +59,7 @@ export function useTerminalSelectionMenu(deps: {
     const terminal = deps.getTerminal()
     const text = selectedText.value || (terminal?.hasSelection() ? terminal?.getSelection() : '') || ''
     if (!text) return
-    window.LiteConnect.clipboardWriteText(text).catch(() => {})
+    void copyTextWithFeedback(text)
     hideSelectionMenu()
   }
 

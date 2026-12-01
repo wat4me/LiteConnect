@@ -1,12 +1,11 @@
-import { safeStorage } from 'electron'
 import { COLLECTIONS, getAppDatabase } from './appDatabase'
-import { sealSecret } from '../utils/secretCrypto'
+import { decryptStoredSecret, encryptStoredSecret } from './storedSecrets'
 import { v4 as uuidv4 } from 'uuid'
 import type { DbConnection, DbEngine, DbSslOptions } from '../db/types'
 import { DEFAULT_DB_PORT, normalizeDbEngine } from '../db/types'
 import { normalizeExtraOptions } from '../../shared/dbConnectionUrl'
-import { DecryptionError, isValidHost, isValidPort, isValidUsername } from '../utils/validation'
-import { getMainLocale, t } from '../i18n'
+import { isValidHost, isValidPort, isValidUsername } from '../utils/validation'
+import { getMainLocale } from '../i18n'
 
 export type SaveDbConnectionInput = {
   id?: string
@@ -46,30 +45,14 @@ export class DbConnectionStore {
     await this.initPromise
   }
 
-  private encrypt(value: string): string {
-    if (!value) return value
-    return sealSecret(value, {
-      available: safeStorage.isEncryptionAvailable(),
-      encrypt: (plain) => safeStorage.encryptString(plain).toString('base64'),
-      unavailableMessage: t('crypto.encryptionUnavailable'),
-    }).value
-  }
-
-  private decrypt(value: string, encrypted?: boolean): string {
-    if (!value) return value
-    if (encrypted && safeStorage.isEncryptionAvailable()) {
-      try {
-        return safeStorage.decryptString(Buffer.from(value, 'base64'))
-      } catch {
-        throw new DecryptionError(t('crypto.dbPasswordDecryptFailed'), 'password')
-      }
-    }
+  private async decrypt(value: string, encrypted?: boolean): Promise<string> {
+    if (encrypted) return decryptStoredSecret(value, 'crypto.dbPasswordDecryptFailed', 'password')
     return value
   }
 
-  private decryptOrEmpty(value: string, encrypted?: boolean): string {
+  private async decryptOrEmpty(value: string, encrypted?: boolean): Promise<string> {
     try {
-      return this.decrypt(value, encrypted)
+      return await this.decrypt(value, encrypted)
     } catch {
       return ''
     }
@@ -143,19 +126,19 @@ export class DbConnectionStore {
     }
   }
 
-  getConnectionPassword(id: string): string {
+  async getConnectionPassword(id: string): Promise<string> {
     const conn = this.connections.find((c) => c.id === id)
     if (!conn) return ''
     return this.decryptOrEmpty(conn.password, conn.encrypted)
   }
 
   /** Full credentials for main-process connect only */
-  getConnectionForAuth(id: string): DbConnection | undefined {
+  async getConnectionForAuth(id: string): Promise<DbConnection | undefined> {
     const conn = this.connections.find((c) => c.id === id)
     if (!conn) return undefined
     return {
       ...conn,
-      password: this.decrypt(conn.password, conn.encrypted),
+      password: await this.decrypt(conn.password, conn.encrypted),
     }
   }
 
@@ -200,6 +183,7 @@ export class DbConnectionStore {
         ? input.sshConnectionId.trim()
         : undefined
 
+    const password = await encryptStoredSecret(input.password)
     const now = Date.now()
 
     if (input.id) {
@@ -213,7 +197,7 @@ export class DbConnectionStore {
         host: input.host.trim(),
         port,
         username: input.username.trim(),
-        password: this.encrypt(input.password),
+        password,
         encrypted: true,
         database: input.database?.trim() || undefined,
         ssl: !!(sslOptions?.enabled),
@@ -238,7 +222,7 @@ export class DbConnectionStore {
       host: input.host.trim(),
       port,
       username: input.username.trim(),
-      password: this.encrypt(input.password),
+      password,
       encrypted: true,
       database: input.database?.trim() || undefined,
       ssl: !!(sslOptions?.enabled),
@@ -264,11 +248,11 @@ export class DbConnectionStore {
   }
 
   /** Export without encrypted password by default; includePassword only for local backup UX */
-  getConnectionsForExport(includePassword = false): DbConnectionExportPayload {
+  async getConnectionsForExport(includePassword = false): Promise<DbConnectionExportPayload> {
     return {
       version: 1,
       exportedAt: new Date().toISOString(),
-      connections: this.connections.map((c) => {
+      connections: await Promise.all(this.connections.map(async (c) => {
         const base = {
           id: c.id,
           name: c.name,
@@ -296,11 +280,11 @@ export class DbConnectionStore {
         if (includePassword) {
           return {
             ...base,
-            password: this.decryptOrEmpty(c.password, c.encrypted),
+            password: await this.decryptOrEmpty(c.password, c.encrypted),
           }
         }
         return base
-      }),
+      })),
     }
   }
 

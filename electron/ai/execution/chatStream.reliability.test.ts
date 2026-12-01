@@ -23,11 +23,12 @@ afterEach(() => vi.unstubAllGlobals())
 it.each([
   { failure: { kind: 'request', detail: 'fetch failed', code: 'ECONNRESET' }, next: () => Promise.reject(new TypeError('fetch failed', { cause: { code: 'ECONNRESET' } })) },
   { failure: { kind: 'response', detail: 'stream interrupted' }, next: async () => interruptedBody() },
-  { failure: { kind: 'http', detail: 'Bad gateway', status: 502 }, next: async () => Response.json({ error: { message: 'Bad gateway' } }, { status: 502 }) },
+  { failure: { kind: 'http', detail: 'Bad gateway', status: 502 }, next: async () => Response.json({ error: { message: 'Bad gateway' } }, { status: 502, headers: { 'retry-after-ms': '0' } }) },
 ])('retains a completed modification after a $failure.kind failure without repeating the command', async ({ failure, next: nextRequest }) => {
+  const failedAttempts = 3
   const fetcher = vi.fn().mockResolvedValueOnce(sse({ tool_calls: [tool(0, 'mkdir /tmp/application', { risk: 'write' })] }))
-    .mockImplementationOnce(nextRequest)
-    .mockResolvedValueOnce(Response.json({ choices: [{ message: { content: 'unverified success' } }] }))
+  for (let i = 0; i < failedAttempts; i++) fetcher.mockImplementationOnce(nextRequest)
+  fetcher.mockResolvedValueOnce(Response.json({ choices: [{ message: { content: 'unverified success' } }] }))
   vi.stubGlobal('fetch', fetcher)
   const call = vi.fn(async (name: string) => name === 'list_sessions' ? metadata : { isError: false, content: '{"exitCode":0}' })
   const records: AiHistoryRecord[] = []
@@ -40,7 +41,7 @@ it.each([
   expect(result.failure).toMatchObject(failure)
   expect(normalizeAiHistoryRecord(compactAiHistoryRecordForStorage(records.at(-1)!)).failure).toMatchObject(failure)
   expect(result.toolRuns?.[0]).toMatchObject({ status: 'done', isError: false })
-  expect(fetcher).toHaveBeenCalledTimes(2)
+  expect(fetcher).toHaveBeenCalledTimes(1 + failedAttempts)
   expect(call.mock.calls.filter(([name]) => name === 'exec')).toHaveLength(1)
   expect(result.content).not.toContain('unverified success')
   const next = flattenConversationForApi([{ role: 'user', content: 'repair' }, records.at(-1)!, { role: 'user', content: '继续，先检查实际状态' }])
@@ -127,15 +128,15 @@ it('stops remaining tool calls after cancellation and preserves earlier complete
 
 it.each(['eof', 'length', 'content_filter'])('never executes complete-looking tool arguments from a truncated %s response', async ending => {
   const delta = { tool_calls: [tool(0, 'mkdir /tmp/never', { risk: 'write' })] }
-  const response = ending === 'eof'
+  const response = () => ending === 'eof'
     ? new Response(`data: ${JSON.stringify({ choices: [{ delta }] })}\n\n`)
     : sse(delta, ending)
-  const fetcher = vi.fn().mockResolvedValueOnce(response)
+  const fetcher = vi.fn(async () => response())
   vi.stubGlobal('fetch', fetcher)
   const call = vi.fn(async () => metadata)
   await expect(runAiChatStream({ settings, messages, sessionId, requestId: `truncated-${ending}`, sshMcpRuntime: runtime(call), emit: () => {} })).rejects.toThrow(/未确认回复完整|输出上限|服务商拦截/)
   expect(call).toHaveBeenCalledTimes(1) // Only session metadata, no exec.
-  expect(fetcher).toHaveBeenCalledOnce()
+  expect(fetcher).toHaveBeenCalledTimes(ending === 'eof' ? 3 : 1)
 })
 
 it('accepts a compatible stream with an explicit finish reason even without the DONE sentinel', async () => {
@@ -144,8 +145,10 @@ it('accepts a compatible stream with an explicit finish reason even without the 
   expect(result.content).toBe('done')
 })
 
-it('marks partial text as an error instead of a completed answer when the stream ends unexpectedly', async () => {
-  const fetcher = vi.fn().mockResolvedValueOnce(new Response('data: {"choices":[{"delta":{"content":"partial finding"}}]}\n\n'))
+it('keeps the last partial text as an error when all stream attempts end unexpectedly', async () => {
+  const partial = (content: string) => new Response(`data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\n`)
+  const fetcher = vi.fn().mockResolvedValueOnce(partial('first discarded'))
+    .mockResolvedValueOnce(partial('second discarded')).mockResolvedValueOnce(partial('last partial finding'))
   vi.stubGlobal('fetch', fetcher)
   const records: AiHistoryRecord[] = []
   const result = await runPersistedAiReply({
@@ -154,9 +157,36 @@ it('marks partial text as an error instead of a completed answer when the stream
     run: emit => runAiChatStream({ settings, messages, requestId: 'truncated-text', emit }),
   })
   expect(result.error).toBe(true)
-  expect(result.content).toContain('partial finding')
+  expect(result.content).toBe('last partial finding')
   expect(records.at(-1)?.status).toBe('error')
+  expect(fetcher).toHaveBeenCalledTimes(3)
+})
+
+it('stops during a mid-stream retry without submitting another model request', async () => {
+  const controller = new AbortController()
+  const fetcher = vi.fn().mockResolvedValueOnce(new Response('data: {"choices":[{"delta":{"content":"partial"}}]}\n\n'))
+  vi.stubGlobal('fetch', fetcher)
+  const result = await runAiChatStream({
+    settings, messages, requestId: 'stop-during-stream-retry', abortController: controller,
+    emit: event => { if (event.type === 'model-retry') queueMicrotask(() => controller.abort()) },
+  })
+  expect(result.aborted).toBe(true)
   expect(fetcher).toHaveBeenCalledOnce()
+})
+
+it('counts a non-streaming fallback against the same model-step retry budget', async () => {
+  const temporary = () => Response.json({ error: { message: 'upstream unavailable' } }, {
+    status: 503, headers: { 'retry-after-ms': '0' },
+  })
+  const fetcher = vi.fn().mockResolvedValueOnce(temporary()).mockResolvedValueOnce(sse({})).mockResolvedValueOnce(temporary())
+  const emit = vi.fn()
+  vi.stubGlobal('fetch', fetcher)
+  await expect(runAiChatStream({ settings, messages, requestId: 'fallback-budget', emit })).rejects.toMatchObject({
+    failure: { status: 503, detail: 'upstream unavailable' },
+  })
+  expect(fetcher).toHaveBeenCalledTimes(3)
+  expect(fetcher.mock.calls.map(([, init]) => JSON.parse(init.body).stream)).toEqual([true, true, undefined])
+  expect(emit.mock.calls.filter(([event]) => event.type === 'model-retry').map(([event]) => event.value.attempt)).toEqual([1, 2])
 })
 
 it('does not mark an empty final response as task completion after a remote operation', async () => {

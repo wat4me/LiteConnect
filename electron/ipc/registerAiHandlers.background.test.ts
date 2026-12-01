@@ -38,7 +38,7 @@ it('resumes the original conversation from a main-process completion without ren
   })
   const { registerAiHandlers } = await import('./registerAiHandlers')
   const { createAiExecutionService } = await import('../application/aiExecution')
-  const settings = { init: async () => {}, initMigrations: async () => {}, getAiSettings: () => ({}), getAiResolvedConfig: () => ({ apiKey: 'test-only', toolPermission: 'ask' }) } as any
+  const settings = { init: async () => {}, initMigrations: async () => {}, getAiPreferences: () => ({ toolPermission: 'ask' }), getAiResolvedConfig: () => ({ apiKey: 'test-only', toolPermission: 'ask' }) } as any
   const service = createAiExecutionService(settings, runtime)
   registerAiHandlers(settings, service, () => 'host-a')
   const initial = mocks.handlers.get('ai:chatStream')!({ sender }, 'manual-request', [], { sessionId: 'ssh-a', threadId: 'thread-a', assistantMessageId: 'initial-assistant', createdAt: 2 })

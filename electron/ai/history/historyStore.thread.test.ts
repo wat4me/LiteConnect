@@ -17,6 +17,19 @@ import {
 } from './historyStore'
 import { closeAppDatabase, initializeAppDatabase } from '../../store/appDatabase'
 import type { AiChatMessage, AiChatSegment, AiToolRun } from '../../../shared/types/ai'
+import { flattenConversationForApi } from '../../../shared/aiMessages'
+
+it('retains a continuation link when saving and reloading an interrupted conversation', async () => {
+  const session = 'continue-interruption-history'
+  const draft = await createNewConversationAtomic(session, {})
+  const threadId = draft.activeThreadId
+  await upsertAiHistoryRecord(session, { id: 'prompt', role: 'user', content: 'Start work', createdAt: 1 }, threadId)
+  await upsertAiHistoryRecord(session, { id: 'interrupted', role: 'assistant', content: 'Half of the reply', status: 'error', createdAt: 2 }, threadId)
+  await upsertAiHistoryRecord(session, { id: 'continue', role: 'user', content: 'Continue', continuesReplyId: 'interrupted', createdAt: 3 }, threadId)
+  const records = (await readAiSessionStore(session)).threads[0].messages
+  expect(records.at(-1)?.continuesReplyId).toBe('interrupted')
+  expect(flattenConversationForApi(records).map(message => message.content).join('\n')).toContain('Half of the reply')
+})
 
 it('persists loaded capabilities across pruning/reload and starts new conversations without them', async () => {
   const session = 'loaded-tool-history'

@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const db = vi.hoisted(() => ({ collections: new Map<string, unknown[]>() }))
-vi.mock('electron', () => ({ safeStorage: { isEncryptionAvailable: () => false } }))
+vi.mock('electron', () => ({ safeStorage: { isAsyncEncryptionAvailable: async () => false } }))
 vi.mock('../i18n', () => ({ t: (key: string) => key }))
 vi.mock('./appDatabase', () => ({
   COLLECTIONS: { sshGroups: 'groups', sshConnections: 'connections', savedCredentials: 'credentials' },
@@ -108,7 +108,7 @@ describe('nested connection groups', () => {
     await source.saveConnection(connection('one', leaf.id))
     await source.saveConnection(connection('two', sameName.id))
     const exportedGroups = source.getGroups()
-    const exportedConnections = source.getConnectionsForExport(false)
+    const exportedConnections = await source.getConnectionsForExport(false)
     db.collections.clear()
     const target = await setup()
     expect(await target.importConnections(exportedConnections, exportedGroups)).toEqual({ imported: 2, skipped: 0, total: 2 })

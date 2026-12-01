@@ -74,9 +74,7 @@ it('never sends legacy attachment payloads as fixed context', async () => {
 
 it('does not restore legacy fixed context in completion fallback', async () => {
   const fetcher = vi.fn()
-    .mockResolvedValueOnce(new Response(new ReadableStream({
-      start(controller) { controller.error(new Error('stream interrupted')) },
-    })))
+    .mockResolvedValueOnce(new Response('data: [DONE]\n\n'))
     .mockResolvedValueOnce(new Response(JSON.stringify({ choices: [{ message: { content: 'fallback' } }] })))
   vi.stubGlobal('fetch', fetcher)
   const file = { source: 'ssh' as const, path: '/home/user/rules.txt', content: 'Reply in steps.' }

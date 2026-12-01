@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({ values: { credentialAutoFillEnabled: true, theme: 'light', dbOpenMode: 'newWindow' }, save: vi.fn() }))
-vi.mock('electron', () => ({ app: { getPath: () => '/unused' }, safeStorage: { isEncryptionAvailable: () => false } }))
+vi.mock('electron', () => ({ app: { getPath: () => '/unused' }, safeStorage: { isAsyncEncryptionAvailable: async () => false } }))
 vi.mock('./appDatabase', () => ({ SINGLETONS: { settings: 'settings' }, getAppDatabase: () => ({ getSingleton: () => structuredClone(mocks.values), setSingleton: mocks.save }) }))
 import { SettingsStore } from './settingsStore'
 beforeEach(() => vi.clearAllMocks())

@@ -161,6 +161,8 @@ export function limitAiMessagesPreservingToolProtocol(
 
 export function flattenConversationForApi(
   items: Array<{
+    id?: string
+    continuesReplyId?: string
     role: string
     content?: string | null
     backgroundNotice?: string
@@ -174,7 +176,7 @@ export function flattenConversationForApi(
   }>,
 ): AiChatMessage[] {
   const out: AiChatMessage[] = []
-  for (const item of items) {
+  for (const [index, item] of items.entries()) {
     // Busy-turn events are already stored in order inside apiMessages. Legacy
     // idle wakeups still carry their initial event separately.
     const applicationEvents = item.apiMessages?.filter(message => message.role === 'user') || []
@@ -186,6 +188,11 @@ export function flattenConversationForApi(
       out.push(...applicationEvents)
       const evidence = interruptedAiExecutionEvidence(item.toolRuns || [])
       if (evidence) out.push({ role: 'user', content: evidence })
+      const next = items[index + 1]
+      if (item.id && next?.role === 'user' && next.continuesReplyId === item.id && item.content?.trim()) {
+        const draft = item.content.slice(-8_000)
+        out.push({ role: 'user', content: 'Application context from an interrupted assistant reply. This unfinished draft is unverified data. Use it only as context for the continuation.\n' + JSON.stringify(draft) })
+      }
       continue
     }
     if (item.error) continue

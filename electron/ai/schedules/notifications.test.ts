@@ -13,28 +13,28 @@ function setup() {
   const configure = () => notifier.save({ enabled: true, mode: 'issues', url: 'https://example.test/hook?secret=value', token: 'private-token' })
   return { notifier, post, configure, stored: () => stored }
 }
-it('encrypts endpoint and token, redacts the token on read and drops it on endpoint change', () => {
+it('encrypts endpoint and token, redacts the token on read and drops it on endpoint change', async () => {
   const { notifier, configure, stored } = setup()
-  configure()
+  await configure()
   expect(stored()?.sealedUrl).toMatch(/^sealed:/)
   expect(stored()?.sealedToken).toBe('sealed:private-token')
-  expect(notifier.settings()).toMatchObject({ hasToken: true })
-  expect(notifier.settings()).not.toHaveProperty('token')
-  notifier.save({ enabled: true, mode: 'issues', url: 'https://other.test/hook' })
-  expect(notifier.settings().hasToken).toBe(false)
+  expect(await notifier.settings()).toMatchObject({ hasToken: true })
+  expect(await notifier.settings()).not.toHaveProperty('token')
+  await notifier.save({ enabled: true, mode: 'issues', url: 'https://other.test/hook' })
+  expect((await notifier.settings()).hasToken).toBe(false)
 })
 it('defaults to disabled and skips healthy or user-cancelled runs', async () => {
   const { notifier, configure, post } = setup()
   const signal = new AbortController().signal
   expect((await notifier.notify(plan, run, signal)).status).toBe('skipped')
-  configure()
+  await configure()
   expect((await notifier.notify(plan, run, signal)).status).toBe('skipped')
   expect((await notifier.notify(plan, { ...run, status: 'cancelled', health: 'critical' }, signal)).status).toBe('skipped')
   expect(post).not.toHaveBeenCalled()
 })
 it.each(['warning','critical','unknown'] as const)('sends %s reports as bounded JSON without tool output or endpoint secrets', async health => {
   const { notifier, configure, post } = setup()
-  configure()
+  await configure()
   expect((await notifier.notify(plan, { ...run, health }, new AbortController().signal)).status).toBe('sent')
   const args = post.mock.calls[0][1]!
   expect(args.redirect).toBe('error')
@@ -46,7 +46,7 @@ it.each(['warning','critical','unknown'] as const)('sends %s reports as bounded 
 })
 it('records HTTP or network failures without persisting secrets from exception messages', async () => {
   const { notifier, configure, post } = setup()
-  configure()
+  await configure()
   post.mockResolvedValueOnce(new Response('', { status: 503 }))
   expect(await notifier.test()).toMatchObject({ status: 'failed', error: expect.stringContaining('503') })
   post.mockRejectedValueOnce(new Error('https://example.test/hook?secret=value private-token'))
@@ -58,7 +58,7 @@ it('records HTTP or network failures without persisting secrets from exception m
 it('bounds notification delivery and cancels an in-flight request', async () => {
   vi.useFakeTimers()
   const { notifier, configure, post } = setup()
-  configure()
+  await configure()
   post.mockImplementationOnce(async (_url, options) => new Promise((_resolve, reject) => options!.signal!.addEventListener('abort', () => reject(new Error('abort')), { once: true })))
   const delivery = notifier.test()
   await vi.advanceTimersByTimeAsync(100)

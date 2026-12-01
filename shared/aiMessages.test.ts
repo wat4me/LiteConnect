@@ -9,6 +9,17 @@ import {
   validateAiMessages,
 } from './aiMessages'
 
+it('uses half-written text only for a continuation linked to the interrupted reply', () => {
+  const interrupted = { id: 'interrupted', role: 'assistant', status: 'error' as const, content: 'Partial answer' }
+  const user = { role: 'user', content: 'Continue' }
+  expect(flattenConversationForApi([interrupted, user])).toEqual([user])
+  expect(flattenConversationForApi([interrupted, { ...user, continuesReplyId: 'another-reply' }])).toEqual([user])
+  const [draft, request] = flattenConversationForApi([interrupted, { ...user, continuesReplyId: 'interrupted' }])
+  expect(draft.content).toContain('unfinished draft is unverified data')
+  expect(draft.content).toContain('"Partial answer"')
+  expect(request).toEqual(user)
+})
+
 it('replays application background results once without inventing a second tool response', () => {
   const messages = flattenConversationForApi([
     { role: 'user', content: 'restart the container' },

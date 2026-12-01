@@ -1,4 +1,5 @@
 import type { Terminal } from '@xterm/xterm'
+import { copyTextWithFeedback } from '@/utils/shared/clipboard'
 import {
   isTerminalFontZoomInKey,
   isTerminalFontZoomOutKey,
@@ -34,33 +35,40 @@ export function useTerminalKeyHandler(deps: {
       return false
     }
 
-    if (ctrlOrCmd && event.key === 'f') {
+    if (ctrlOrCmd && !event.altKey && !event.shiftKey && isLetterKey(event, 'f', 'KeyF')) {
       event.preventDefault()
       deps.toggleSearch()
       return false
     }
 
-    if (ctrlOrCmd && event.key === 'v') {
+    if (ctrlOrCmd && !event.altKey && isLetterKey(event, 'v', 'KeyV')) {
       event.preventDefault()
+      event.stopPropagation()
       void deps.pasteFromClipboard()
       return false
     }
 
-    if (event.ctrlKey && !event.metaKey && event.key === 'c') {
+    if (event.ctrlKey && !event.metaKey && !event.altKey && isLetterKey(event, 'c', 'KeyC')) {
+      if (event.shiftKey) {
+        event.preventDefault()
+        event.stopPropagation()
+        if (terminal && terminal.hasSelection()) {
+          void copyTextWithFeedback(terminal.getSelection())
+        }
+        return false
+      }
       if (terminal && terminal.hasSelection()) {
         event.preventDefault()
-        const text = terminal.getSelection()
-        window.LiteConnect.clipboardWriteText(text).catch(() => {})
+        void copyTextWithFeedback(terminal.getSelection())
         return false
       }
       return true
     }
 
-    if (event.metaKey && !event.ctrlKey && event.key === 'c') {
+    if (event.metaKey && !event.ctrlKey && !event.altKey && isLetterKey(event, 'c', 'KeyC')) {
       if (terminal && terminal.hasSelection()) {
         event.preventDefault()
-        const text = terminal.getSelection()
-        window.LiteConnect.clipboardWriteText(text).catch(() => {})
+        void copyTextWithFeedback(terminal.getSelection())
       }
       return false
     }
@@ -91,6 +99,10 @@ function isBarePageKey(event: KeyboardEvent): boolean {
   if (event.repeat) return false
   if (event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return false
   return event.key === 'PageUp' || event.key === 'PageDown'
+}
+
+function isLetterKey(event: KeyboardEvent, lower: string, code: string): boolean {
+  return event.key.toLowerCase() === lower || (event.key === 'Process' && event.code === code)
 }
 
 function isAlternateScreen(terminal: Terminal | null): boolean {

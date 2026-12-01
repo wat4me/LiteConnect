@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MonitorData } from '../../../shared/types/monitor'
+import { DEFAULT_MONITOR_ALERT_RULE } from '../../../shared/monitorAlerts'
 
 const fixtures = vi.hoisted(() => ({
   rules: new Map<string, unknown>(),
@@ -83,5 +84,29 @@ describe('MonitorAlerts', () => {
     alerts.detach('second')
     expect(collector.stop).toHaveBeenCalledOnce()
     expect(collector.start).toHaveBeenLastCalledWith('host', 'first', 5000)
+  })
+
+  it('samples and reports enabled disk alerts on a background SSH session', () => {
+    const collector = { start: vi.fn(), stop: vi.fn() }
+    const alerts = new MonitorAlerts(collector as never, () => 5000, () => 'web', () => null)
+    const rule = { ...DEFAULT_MONITOR_ALERT_RULE, enabled: true, backgroundEnabled: true, diskEnabled: true }
+    alerts.setRule('host', rule)
+    alerts.attach('host', 'background', true)
+    expect(collector.start).toHaveBeenLastCalledWith('host', 'background', 5000, true, 'space')
+    alerts.startPanel('host', 'terminal')
+    alerts.stopPanel('host')
+    alerts.detach('terminal')
+    expect(collector.start).toHaveBeenLastCalledWith('host', 'background', 5000, true, 'space')
+    alerts.setRule('host', { ...rule, inodeEnabled: true })
+    expect(collector.start).toHaveBeenLastCalledWith('host', 'background', 5000, true, 'space-and-inodes')
+    const data: MonitorData = { ...highCpu, disk: [
+      { filesystem: '/dev/sda', mountPoint: '/', total: 100, used: 87, available: 8, usagePercent: 92 },
+      { filesystem: '/dev/sdb', mountPoint: '/data', total: 200, used: 50, available: 150, usagePercent: 25, inodeUsagePercent: 99 },
+    ] }
+    for (let i = 0; i < 3; i++) alerts.onData('host', data, ['disk'])
+    expect(fixtures.notifications).toHaveLength(1)
+    expect(fixtures.notifications[0].body).toContain('92%')
+    expect(fixtures.notifications[0].body).toContain('/data')
+    expect(fixtures.notifications[0].body).toContain('99%')
   })
 })

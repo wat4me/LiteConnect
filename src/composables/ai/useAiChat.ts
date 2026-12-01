@@ -15,6 +15,7 @@ import { aiToolGroupsFromHistory, normalizeAiToolGroups } from '@shared/aiToolCa
 import { notifyAiReplyComplete, onAiReplyComplete } from './aiReplyEvents'
 import { syncAiApprovalPending } from './useAiApprovalHint'
 import { appendTextSegment, ensureToolSegments } from '@/utils/ai/chatSegments'
+import { discardAiStreamText } from '@shared/aiStreamText'
 import { getSftpListedCwd } from '@/utils/sftp/sftpListedCwd'
 import { advanceChatActivity } from '@/utils/ai/chatActivity'
 import { getAiPendingAction } from '@/utils/ai/pendingAction'
@@ -276,6 +277,8 @@ export function useAiChat(options?: { cwd?: (sessionId: string) => string | unde
         const current = getAssistantMessage()
         if (payload.type === 'usage') {
           current.usage = plainUsage(payload.value)
+        } else if (payload.type === 'model-retry' && payload.value.discard) {
+          discardAiStreamText(current, payload.value.discard)
         } else if (payload.type === 'context-pressure') {
           state.contextPressure = payload.value
         } else if (payload.type === 'compaction') {
@@ -399,7 +402,7 @@ export function useAiChat(options?: { cwd?: (sessionId: string) => string | unde
     text: string,
     onUpdate: (messages: ChatItem[]) => void,
     attachments?: AiImageAttachment[],
-    requestOptions?: { knowledgeWriteOnce?: boolean },
+    requestOptions?: { knowledgeWriteOnce?: boolean; continuesReplyId?: string },
   ): Promise<boolean> {
     const state = getAiSessionState(sessionId)
     const cwd = cwdForSession(sessionId)
@@ -421,6 +424,7 @@ export function useAiChat(options?: { cwd?: (sessionId: string) => string | unde
     }
 
     const userMessage = createMessage('user', content)
+    if (requestOptions?.continuesReplyId) userMessage.continuesReplyId = requestOptions.continuesReplyId
     if (images) userMessage.images = JSON.parse(JSON.stringify(images))
     state.messages.push(userMessage)
     onUpdate(state.messages)
@@ -479,6 +483,11 @@ export function useAiChat(options?: { cwd?: (sessionId: string) => string | unde
     messageId: string,
     onUpdate: (messages: ChatItem[]) => void
   ): Promise<boolean> {
+    const last = getAiSessionState(sessionId).messages.at(-1)
+    if (last?.id === messageId && last.role === 'assistant' && (last.error || last.status === 'error' || last.status === 'aborted')
+      && (last.content.trim() || last.toolRuns?.length)) {
+      return sendText(sessionId, t('ai.continueInterruptedPrompt'), onUpdate, undefined, { continuesReplyId: messageId })
+    }
     return regenerateMessage(sessionId, messageId, onUpdate)
   }
 

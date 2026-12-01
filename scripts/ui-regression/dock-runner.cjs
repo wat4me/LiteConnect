@@ -160,6 +160,20 @@ app.whenReady().then(async () => {
       await fill(draftInput, 'Check server status')
       await domClick('.ai-draft-send')
       await wait('window.__dock.hasAiReply() && document.querySelector(".lite-ai-chat .ai-model-switcher")?.title.endsWith("Responses")')
+      await run('window.__dock.emitAiStream({type:"content",value:"Completed text."})')
+      await run('window.__dock.emitAiStream({type:"content",value:"Discarded attempt."})')
+      await wait('document.querySelector(".lite-ai-chat")?.textContent.includes("Discarded attempt.")')
+      await run('window.__dock.emitAiStream({type:"model-retry",value:{attempt:1,limit:2,discard:{content:"Discarded attempt.".length,reasoning:0}}})')
+      await wait('document.querySelector(".lite-ai-chat .activity-line")?.textContent.includes("正在重试模型请求（1/2）")')
+      assert.equal(await run('document.querySelector(".lite-ai-chat")?.textContent.includes("Discarded attempt.")'), false)
+      assert.equal(await run('document.querySelector(".lite-ai-chat")?.textContent.includes("Completed text.")'), true)
+      await run('window.__dock.emitAiStream({type:"model-status",value:"waiting"})')
+      await wait('document.querySelector(".lite-ai-chat .activity-line")?.textContent.includes("等待模型继续回复")')
+      await run('window.__dock.finishAiReply({content:"Completed text.",error:true,failure:{kind:"http",status:503,detail:"Upstream timeout"}})')
+      const continueReply = '.lite-ai-chat .chat-failure button'
+      await wait(`document.querySelector('${continueReply}')?.textContent.includes('从中断处继续')`)
+      await domClick(continueReply)
+      await wait('window.__dock.hasAiReply() && document.querySelector(".lite-ai-chat .chat-failure")?.textContent.includes("Upstream timeout")')
       await run('window.__dock.finishAiReply()')
       await wait('document.querySelector(".lite-ai-chat .send-btn")?.checkVisibility()')
       assert.equal(await run('window.__dockError || null'), null)
@@ -741,6 +755,47 @@ app.whenReady().then(async () => {
     assert.ok(await run('window.__dock.calls.fileLoads.every(path => !/\\/(tab|bcdd)(\\/|$)/.test(path))'), 'Invalid cwd candidates must not be listed')
     console.log(JSON.stringify({ passed: true, flows: ['cd ..', 'consecutive failed cd commands', 'SFTP locate without terminal input'], artifacts }))
     clearTimeout(timeout); window.destroy(); runtime.closeAppDatabase(); app.quit(); return
+  }
+  const monitorOnly = process.env.LITECONNECT_DOCK_MONITOR_ONLY === '1'
+  if (monitorOnly || !process.env.LITECONNECT_DOCK_MATRIX_ONLY) {
+    await move('monitor', 'right')
+    await click(tool('monitor'))
+    await wait('document.querySelector(".dock-right .monitor-header")?.checkVisibility()')
+    stage = 'disk monitoring and alert settings'
+    await wait(`Array.from(document.querySelectorAll('.monitor-panel .section-header')).some(el => el.textContent.includes('75%'))`)
+    await run(`Array.from(document.querySelectorAll('.monitor-panel .section-header')).find(el => el.textContent.includes('75%')).click()`)
+    await wait(`document.querySelector('.disk-item')?.textContent.includes('/data') && document.querySelector('.disk-inodes')?.textContent.includes('96%')`)
+    const alertButton = '.dock-right .monitor-alert-btn'
+    await run(`document.querySelector('${alertButton}').scrollIntoView({ block: 'nearest' })`)
+    const hit = await run(`(() => {
+      const button = document.querySelector('${alertButton}');
+      const r = button.getBoundingClientRect();
+      const target = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return { clickable: button.contains(target), bounds: r.toJSON(), hit: target?.outerHTML.slice(0, 240) };
+    })()`)
+    assert.ok(hit.clickable, JSON.stringify(hit))
+    await click(alertButton)
+    await wait(`document.querySelectorAll('.alert-metric-toggle input:disabled').length === 2`)
+    await click('.alert-toggle input')
+    await click('.alert-metric-toggle input')
+    await click('.alert-field:nth-child(4) .alert-metric-toggle input')
+    await wait(`Array.from(document.querySelectorAll('.alert-field:not(.alert-count) input[type=number]')).filter(el => !el.disabled).map(el => el.value).join(',') === '90,90,85,90'`)
+    await run(`(() => {
+      const threshold = document.querySelector('.alert-field:nth-child(3) input[type=number]');
+      threshold.value = '88';
+      threshold.dispatchEvent(new Event('input', { bubbles: true }));
+    })()`)
+    await click('.alert-dialog button[type=submit]')
+    await wait(`!document.querySelector('.alert-dialog') && document.querySelector('${alertButton}')?.getAttribute('aria-pressed') === 'true'`)
+    await click(alertButton)
+    await wait(`document.querySelectorAll('.alert-metric-toggle input:checked').length === 2 && document.querySelector('.alert-field:nth-child(3) input[type=number]')?.value === '88'`)
+    await click('.alert-close')
+    await click(tool('monitor'))
+    await move('monitor', 'left')
+    if (monitorOnly) {
+      console.log(JSON.stringify({ passed: true, flows: ['disk monitoring and alert settings'], artifacts }))
+      clearTimeout(timeout); window.destroy(); runtime.closeAppDatabase(); app.quit(); return
+    }
   }
   const subscriptions = await run('window.__dock.calls.dataSubscriptions')
   if (!process.env.LITECONNECT_DOCK_MATRIX_ONLY) {

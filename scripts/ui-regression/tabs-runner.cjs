@@ -106,6 +106,22 @@ app.whenReady().then(async () => {
   const hostWidth = () => run(`document.querySelector('[data-host-drop-id=host-14]').getBoundingClientRect().width`)
   const singleHostWidth = await hostWidth()
 
+  stage = 'terminal paste menu on writable and read-only sessions'
+  const openTerminalMenu = () => run(`document.querySelector('.terminal-pane:not(.is-hidden-session) .xterm').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 130, clientY: 180 }))`)
+  const pasteAction = '[data-terminal-menu-action="paste"]'
+  const readOnlyAction = '[data-terminal-menu-action="toggle-read-only"]'
+  await openTerminalMenu()
+  await wait(`document.querySelector('${pasteAction}')?.disabled === false`)
+  await run(`document.querySelector('${pasteAction}').click()`)
+  await wait(`window.__tabs.terminalWrites.some(write => write.id === 'host-14-new-1' && write.text === 'clipboard-text')`)
+  await openTerminalMenu()
+  await wait(`!!document.querySelector('${readOnlyAction}')`)
+  await run(`document.querySelector('${readOnlyAction}').click()`)
+  await wait(`document.querySelector('${pasteAction}')?.disabled === true`)
+  await run(`document.querySelector('${readOnlyAction}').click()`)
+  await wait(`document.querySelector('${pasteAction}')?.disabled === false`)
+  await run(`document.querySelector('.terminal-wrapper').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))`)
+
   stage = 'adding a terminal on a host with many existing sessions'
   await run(`window.__tabs.setActive('host-13')`)
   await wait(`document.querySelectorAll('.sub-tabs-wrap .sub-tab').length === 14`)

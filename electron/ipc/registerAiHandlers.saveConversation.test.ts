@@ -37,7 +37,7 @@ const execution = { selectConversation: mocks.select, isHistoryRunning: mocks.bu
 const settings = {
   init: async () => {},
   initMigrations: async () => {},
-  getAiSettings: () => ({ historyMaxThreads: 50, historyMaxMessages: 200 }),
+  getAiPreferences: () => ({ historyMaxThreads: 50, historyMaxMessages: 200 }),
 }
 const event = { sender: { id: 7 } }
 

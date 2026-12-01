@@ -65,7 +65,8 @@ export class BackgroundMonitor {
     if (!this.sessions.has(connectionId)) return
     const validCpu = updated.includes('cpu') && Number.isFinite(data.cpu.usage) && data.cpu.usage >= 0
     const validMemory = updated.includes('memory') && data.memory.total > 0
-    if (!validCpu && !validMemory) return
+    const validDisk = updated.includes('disk') && data.disk.length > 0
+    if (!validCpu && !validMemory && !validDisk) return
     this.clearSampleTimer(connectionId)
     this.statuses.set(connectionId, { state: 'monitoring' })
   }
@@ -165,7 +166,10 @@ export class BackgroundMonitor {
     let stale = false
     let connectedSessionId: string | undefined
     try {
-      const connection = this.credentials.getConnectionForAuth(connectionId)
+      const connection = await this.credentials.getConnectionForAuth(connectionId)
+      stale = generation !== this.generations.get(connectionId)
+        || !this.shouldRun(connectionId) || this.alerts.hasSession(connectionId)
+      if (stale) return
       if (!connection) throw new Error(t('notice.monitorConnectionDeleted'))
       const sessionId = await this.ssh.connect({
         ...connection,

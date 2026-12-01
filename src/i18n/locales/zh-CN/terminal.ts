@@ -31,6 +31,7 @@ export default {
     pasteTooLargeChars: '粘贴内容超过 {max} 字符上限，已取消，未发送任何内容。请拆分内容或通过 SFTP 上传文件。',
     pasteTooLargeBytes: '内容超过容器终端单次 {max} KiB 的写入上限，已取消，未发送任何内容。请拆分内容或上传文件。',
     pasteClipboardFailed: '读取剪贴板失败，未粘贴任何内容。请重试。',
+    pasteClipboardEmpty: '剪贴板中没有可粘贴的文本。',
     syncPasteUnsupported: '部分目标终端未启用粘贴保护，已暂停同步输入。本次粘贴仅发送到当前终端。',
     clearedBuffer: '已清除终端缓冲',
     reconnectLimit: '「{name}」自动重连已达上限，请手动重连',

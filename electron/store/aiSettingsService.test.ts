@@ -4,9 +4,8 @@ import { AiSettingsService } from './aiSettingsService'
 function createService(stored: Record<string, any>) {
   const save = vi.fn(async () => {})
   const service = new AiSettingsService(() => stored, save, {
-    encrypt: (value) => value ? `encrypted:${value}` : value,
-    decryptOrEmpty: (value) => value.replace(/^encrypted:/, ''),
-    encryptionAvailable: () => true,
+    encrypt: async (value) => value ? `encrypted:${value}` : value,
+    decryptOrEmpty: async (value) => value.replace(/^encrypted:/, ''),
   })
   return { service, save }
 }
@@ -19,20 +18,20 @@ describe('AiSettingsService', () => {
       { id: 'old', name: 'Old', baseUrl: 'https://old.example/v1', apiKey: 'old-key', models: ['old'] },
       { id: 'claude', name: 'Claude', protocol: 'anthropic', baseUrl: 'https://api.anthropic.com/v1', apiKey: 'claude-key', models: ['claude-fixture'] },
     ], activeProviderId: 'old', activeModel: 'old' })
-    expect(service.getAiResolvedConfig().protocol).toBe('openai')
-    expect(service.resolveAiConfig('claude', 'claude-fixture')).toMatchObject({ protocol: 'anthropic', apiKey: 'claude-key' })
+    expect((await service.getAiResolvedConfig()).protocol).toBe('openai')
+    await expect(service.resolveAiConfig('claude', 'claude-fixture')).resolves.toMatchObject({ protocol: 'anthropic', apiKey: 'claude-key' })
     expect(stored.ai.providers[1]).toMatchObject({ protocol: 'anthropic', apiKey: 'encrypted:claude-key' })
     await service.switchAiModel('claude', 'claude-fixture')
-    expect(service.getAiResolvedConfig().protocol).toBe('anthropic')
+    expect((await service.getAiResolvedConfig()).protocol).toBe('anthropic')
   })
   it('persists explicit image capability per model and resolves it after a model switch', async () => {
     const stored: Record<string, any> = {}
     const { service } = createService(stored)
     await service.setAiSettings({ providers: [{ id: 'p', name: 'Custom', baseUrl: 'https://example.test/v1', apiKey: '', models: [{ id: 'vision', supportsImages: true }, { id: 'text', supportsImages: false }] }], activeProviderId: 'p', activeModel: 'vision' })
-    expect(service.getAiSettings().providers[0].models[0].supportsImages).toBe(true)
-    expect(service.getAiResolvedConfig().supportsImages).toBe(true)
+    expect((await service.getAiSettings()).providers[0].models[0].supportsImages).toBe(true)
+    expect((await service.getAiResolvedConfig()).supportsImages).toBe(true)
     await service.switchAiModel('p', 'text')
-    expect(service.getAiResolvedConfig().supportsImages).toBe(false)
+    expect((await service.getAiResolvedConfig()).supportsImages).toBe(false)
   })
   it('keeps API keys encrypted at rest and exposes plaintext to the AI runtime', async () => {
     const stored: Record<string, any> = {}
@@ -46,8 +45,8 @@ describe('AiSettingsService', () => {
     expect(save).toHaveBeenCalledTimes(1)
     expect(stored.ai.providers[0].apiKey).toBe('encrypted:secret')
     expect(stored.ai.providers[0].apiKeyEncrypted).toBe(true)
-    expect(service.getAiSettings().providers[0].apiKey).toBe('secret')
-    expect(service.getAiResolvedConfig()).toMatchObject({
+    expect((await service.getAiSettings()).providers[0].apiKey).toBe('secret')
+    await expect(service.getAiResolvedConfig()).resolves.toMatchObject({
       baseUrl: 'https://api.example.test', model: 'model-a', apiKey: 'secret',
     })
   })
@@ -62,10 +61,10 @@ describe('AiSettingsService', () => {
       ],
       activeProviderId: 'a', activeModel: 'a1',
     })
-    expect(service.resolveAiConfig('b', 'b2')).toMatchObject({ baseUrl: 'https://b.example', model: 'b2', apiKey: 'beta' })
-    expect(service.getAiResolvedConfig()).toMatchObject({ model: 'a1', apiKey: 'alpha' })
-    expect(() => service.resolveAiConfig('missing', 'x')).toThrow(/服务商/)
-    expect(() => service.resolveAiConfig('b', 'missing')).toThrow(/模型/)
+    await expect(service.resolveAiConfig('b', 'b2')).resolves.toMatchObject({ baseUrl: 'https://b.example', model: 'b2', apiKey: 'beta' })
+    await expect(service.getAiResolvedConfig()).resolves.toMatchObject({ model: 'a1', apiKey: 'alpha' })
+    await expect(service.resolveAiConfig('missing', 'x')).rejects.toThrow(/服务商/)
+    await expect(service.resolveAiConfig('b', 'missing')).rejects.toThrow(/模型/)
   })
 
   it('preserves existing policy defaults when saving a partial update and persists a model switch', async () => {

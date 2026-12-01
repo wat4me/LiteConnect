@@ -6,7 +6,7 @@ import { normalizeAiUsage } from '../../../shared/aiUsage'
 import { MAX_AI_TOOL_CALLS_PER_ROUND } from '../../../shared/aiToolLimits'
 import type { AiChatMessage, AiResolvedConfig } from '../../../shared/types/ai'
 import { t } from '../../i18n'
-import { AiProviderError, readAiStream } from './http'
+import { AiProviderError, aiProviderStreamError, incompleteAiStream, readAiStream } from './http'
 import { getOpenAiEndpointUrl, openaiProvider } from './openai'
 import type { AiProviderAdapter } from './types'
 
@@ -115,37 +115,46 @@ export const responsesProvider: AiProviderAdapter = {
     const message = readOutput(settings, Array.isArray(data?.output) ? data.output : [])
     return { content: message.content, reasoningContent: message.reasoningContent, usage: extractUsage(data?.usage), apiMessages: [message] }
   },
-  async readStream(settings, response, onDelta) {
+  async readStream(settings, response, onDelta, signal) {
     let completed = false
     let content = ''
     let reasoning = ''
     const done = new Map<number, any>()
     const startedCalls = new Set<number>()
     let message: AiChatMessage | undefined
-    await readAiStream(response, (event, at) => {
+    await readAiStream(response, (event, at, markProgress) => {
       if (completed) return
       switch (event?.type) {
         case 'response.output_text.delta':
         case 'response.refusal.delta':
-          if (typeof event.delta === 'string') { content += event.delta; onDelta({ content: event.delta }, at) }
+          if (typeof event.delta === 'string' && event.delta) {
+            markProgress()
+            content += event.delta
+            onDelta({ content: event.delta }, at)
+          }
           break
         case 'response.reasoning_summary_text.delta':
-          if (typeof event.delta === 'string') { reasoning += event.delta; onDelta({ reasoning: event.delta }, at) }
+          if (typeof event.delta === 'string' && event.delta) {
+            markProgress()
+            reasoning += event.delta
+            onDelta({ reasoning: event.delta }, at)
+          }
           break
         case 'response.output_item.added':
         case 'response.function_call_arguments.delta':
           if (event.type === 'response.output_item.added' && event.item?.type !== 'function_call') break
           if (!Number.isSafeInteger(event.output_index) || event.output_index < 0) responseError(t('ai.streamIncomplete'))
           startedCalls.add(event.output_index)
+          if (event.type === 'response.output_item.added' || event.delta) markProgress()
           onDelta({ toolInput: true }, at)
           break
         case 'response.output_item.done':
           if (Number.isSafeInteger(event.output_index) && event.output_index >= 0) done.set(event.output_index, event.item)
           break
         case 'error':
-          throw new AiProviderError({ kind: 'provider', detail: event.message || event.error?.message || t('ai.responseIncomplete') })
+          throw aiProviderStreamError(event.message || event.error?.message || t('ai.responseIncomplete'), event.code ?? event.error?.code ?? event.error?.type)
         case 'response.failed':
-          throw new AiProviderError({ kind: 'provider', detail: event.response?.error?.message || t('ai.responseIncomplete') })
+          throw aiProviderStreamError(event.response?.error?.message || t('ai.responseIncomplete'), event.response?.error?.code ?? event.response?.error?.type)
         case 'response.incomplete':
           responseError(t(event.response?.incomplete_details?.reason === 'max_output_tokens' ? 'ai.outputLimitReached' : 'ai.responseIncomplete'))
         case 'response.completed': {
@@ -163,11 +172,11 @@ export const responsesProvider: AiProviderAdapter = {
           else if (reasoning) message.reasoningContent = reasoning
           onDelta({ usage: extractUsage(event.response?.usage), toolCalls: message.toolCalls }, at)
           completed = true
-          break
+          return true
         }
       }
-    }, true)
-    if (!completed || !message) responseError(t('ai.streamIncomplete'))
+    }, true, signal)
+    if (!completed || !message) throw incompleteAiStream()
     return message
   },
   modelsRequest: openaiProvider.modelsRequest,

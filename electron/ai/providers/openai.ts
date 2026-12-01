@@ -2,7 +2,7 @@ import { aiTokenCount, normalizeAiUsage } from '../../../shared/aiUsage'
 import { normalizeAiChatMessage, sanitizeAiToolProtocol } from '../../../shared/aiMessages'
 import { validateAiRequestImages } from '../../../shared/aiImages'
 import type { AiChatMessage, AiUsage } from '../../../shared/types/ai'
-import { AiProviderError, normalizeAiBaseUrl, readAiStream } from './http'
+import { AiProviderError, aiProviderStreamError, incompleteAiStream, normalizeAiBaseUrl, readAiStream } from './http'
 import { parseProviderModels } from './modelMetadata'
 import type { AiProviderAdapter } from './types'
 import { t } from '../../i18n'
@@ -143,21 +143,23 @@ export const openaiProvider: AiProviderAdapter = {
       finishReason: choice?.finish_reason,
     }
   },
-  async readStream(_settings, response, onDelta) {
+  async readStream(_settings, response, onDelta, signal) {
     const message: AiChatMessage = { role: 'assistant', content: '' }
     let finishReason = ''
-    const stopped = await readAiStream(response, (chunk, receivedAt) => {
+    const stopped = await readAiStream(response, (chunk, receivedAt, markProgress) => {
       const choice = chunk?.choices?.[0]
       const delta = choice?.delta || {}
-      if (chunk?.error) throw new AiProviderError({ kind: 'provider', detail: chunk.error.message || 'AI stream failed' })
+      if (chunk?.error) throw aiProviderStreamError(chunk.error.message || 'AI stream failed', chunk.error.code ?? chunk.error.type)
       if (typeof choice?.finish_reason === 'string') finishReason = choice.finish_reason || finishReason
       const content = normalizeAiContent(delta.content ?? choice?.text)
       const reasoning = extractAiReasoningFromChoice(choice)
       message.content += content
       if (reasoning) message.reasoningContent = (message.reasoningContent || '') + reasoning
-      onDelta({ content, reasoning, usage: extractAiUsage(chunk?.usage), toolCalls: delta.tool_calls || choice?.message?.tool_calls }, receivedAt)
-    })
-    if (!stopped && !finishReason) throw new AiProviderError({ kind: 'response', detail: t('ai.streamIncomplete') })
+      const toolCalls = delta.tool_calls || choice?.message?.tool_calls
+      if (content || reasoning || toolCalls?.length) markProgress()
+      onDelta({ content, reasoning, usage: extractAiUsage(chunk?.usage), toolCalls }, receivedAt)
+    }, false, signal)
+    if (!stopped && !finishReason) throw incompleteAiStream()
     if (finishReason === 'length') throw new Error(t('ai.outputLimitReached'))
     if (finishReason === 'content_filter') throw new Error(t('ai.responseIncomplete'))
     return message

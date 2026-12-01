@@ -1,4 +1,4 @@
-import { ipcMain, BrowserWindow, dialog, shell, clipboard, safeStorage } from 'electron'
+import { ipcMain, BrowserWindow, dialog, shell, clipboard } from 'electron'
 import os from 'node:os'
 import { CredentialStore } from '../store/credentialStore'
 import { SettingsStore } from '../store/settingsStore'
@@ -20,6 +20,7 @@ import { registerSnippetHandlers } from './registerSnippetHandlers'
 import { registerConnectionsExportHandlers } from './registerConnectionsExportHandlers'
 import { registerDownloadPathHandlers } from './registerDownloadPathHandlers'
 import { getAppDatabase, rendererStateKey } from '../store/appDatabase'
+import { secretEncryptionAvailable } from '../store/storedSecrets'
 import { stripConnectionPathBookmarks } from '../../shared/sftp/pathBookmarks'
 
 type MainWindowGetter = () => BrowserWindow | null
@@ -86,7 +87,7 @@ export function registerStoreHandlers(
     const recentConnections = await getRecentConnectionsSnapshot()
     const all = settingsStore.getAll()
     return {
-      encryptionAvailable: safeStorage.isEncryptionAvailable(),
+      encryptionAvailable: await secretEncryptionAvailable().catch(() => false),
       settings: all,
       connections: credentialStore.getConnections(),
       groups: credentialStore.getGroups(),
@@ -206,7 +207,7 @@ export function registerStoreHandlers(
     if (!isValidUUID(id)) {
       throw new Error('Invalid connection id')
     }
-    return credentialStore.getConnectionPassword(id) || ''
+    return (await credentialStore.getConnectionPassword(id)) || ''
   })
 
   ipcMain.handle('store:getConnectionSecrets', async (_event, id: string) => {
@@ -227,7 +228,7 @@ export function registerStoreHandlers(
     if (!isValidUUID(id)) {
       throw new Error('Invalid credential id')
     }
-    return credentialStore.getSavedCredentialPassword(id) || ''
+    return (await credentialStore.getSavedCredentialPassword(id)) || ''
   })
 
   ipcMain.handle('store:saveSavedCredential', async (_event, credential: any) => {
@@ -259,7 +260,7 @@ export function registerStoreHandlers(
   })
 
   ipcMain.handle('store:isEncryptionAvailable', () => {
-    return safeStorage.isEncryptionAvailable()
+    return secretEncryptionAvailable()
   })
 
   ipcMain.handle('store:getRendererState', (_event, key: unknown) => {
@@ -396,8 +397,8 @@ export function registerStoreHandlers(
   })
 
   // Clipboard
-  ipcMain.handle('clipboard:readText', () => {
-    const text = clipboard.readText()
+  ipcMain.handle('clipboard:readText', async () => {
+    const text = await clipboard.readText()
     if (typeof text !== 'string') return ''
     return validateClipboardRead(text)
   })
@@ -406,7 +407,7 @@ export function registerStoreHandlers(
     if (!isValidClipboardText(text)) {
       throw new Error(`Invalid clipboard text (max ${CLIPBOARD_MAX_CHARS} chars)`)
     }
-    clipboard.writeText(text)
+    return clipboard.writeText(text)
   })
 
   registerSettingsHandlers(

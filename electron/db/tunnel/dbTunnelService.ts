@@ -40,7 +40,7 @@ export class DbTunnelService {
       throw new Error('SSH tunnel is not available')
     }
     await this.credentialStore.init()
-    const ssh = this.credentialStore.getConnectionForAuth(sshId)
+    const ssh = await this.credentialStore.getConnectionForAuth(sshId)
     if (!ssh) throw new Error('SSH connection not found for tunnel')
 
     const remoteHost = (conn.host || '').trim() || '127.0.0.1'

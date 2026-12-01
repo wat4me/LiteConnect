@@ -2,33 +2,33 @@ import { describe, expect, it } from 'vitest'
 import { EncryptionUnavailableError, sealSecret } from './secretCrypto'
 
 describe('sealSecret', () => {
-  it('keeps empty values unencrypted', () => {
-    expect(
+  it('keeps empty values unencrypted', async () => {
+    await expect(
       sealSecret('', {
-        available: false,
-        encrypt: () => 'nope',
+        available: async () => false,
+        encrypt: async () => 'nope',
         unavailableMessage: 'no enc',
       }),
-    ).toEqual({ value: '', encrypted: false })
+    ).resolves.toEqual({ value: '', encrypted: false })
   })
 
-  it('encrypts when available', () => {
-    expect(
+  it('encrypts when available', async () => {
+    await expect(
       sealSecret('secret', {
-        available: true,
-        encrypt: (v) => `enc:${v}`,
+        available: async () => true,
+        encrypt: async (v) => `enc:${v}`,
         unavailableMessage: 'no enc',
       }),
-    ).toEqual({ value: 'enc:secret', encrypted: true })
+    ).resolves.toEqual({ value: 'enc:secret', encrypted: true })
   })
 
-  it('refuses plaintext when encryption is unavailable', () => {
-    expect(() =>
+  it('refuses plaintext when encryption is unavailable', async () => {
+    await expect(
       sealSecret('secret', {
-        available: false,
-        encrypt: (v) => v,
+        available: async () => false,
+        encrypt: async (v) => v,
         unavailableMessage: 'no enc',
       }),
-    ).toThrow(EncryptionUnavailableError)
+    ).rejects.toThrow(EncryptionUnavailableError)
   })
 })

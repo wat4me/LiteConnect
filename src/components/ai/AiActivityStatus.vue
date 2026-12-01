@@ -10,6 +10,11 @@ const now = ref(Date.now())
 const display = computed(() => chatActivityDisplay(props.activity || {
   phase: 'waiting', phaseStartedAt: props.createdAt, lastActivityAt: props.createdAt,
 }, now.value))
+const statusText = computed(() => {
+  if (props.stopping) return t('ai.stopping')
+  if (props.activity?.retry) return t('ai.activityRetry', props.activity.retry)
+  return t(`ai.activity.${display.value.phase}`)
+})
 let timer: ReturnType<typeof setInterval> | undefined
 function stopClock() { if (timer) clearInterval(timer); timer = undefined }
 function startClock() {
@@ -26,7 +31,7 @@ onScopeDispose(stopClock)
 <template>
   <div class="reasoning-box live activity-status" role="status" aria-busy="true">
     <div class="activity-line">
-      <span>{{ t(stopping ? 'ai.stopping' : `ai.activity.${display.phase}`) }}</span>
+      <span>{{ statusText }}</span>
       <span v-if="!stopping" class="activity-elapsed">{{ t('ai.activityElapsed', { seconds: display.elapsedSeconds }) }}</span>
       <span class="thinking-dots" aria-hidden="true"><i /><i /><i /></span>
     </div>

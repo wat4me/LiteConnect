@@ -28,7 +28,7 @@ import type { SshMcpRuntime } from './runtime'
 
 export type McpHttpServerOptions = {
   runtime: SshMcpRuntime
-  getToken: () => string
+  getToken: () => string | Promise<string>
   serverInfo: McpServerInfo
   audit?: McpAuditHook
   maxBodyBytes?: number
@@ -97,7 +97,8 @@ export function createMcpHttpServer(opts: McpHttpServerOptions): McpHttpHandle {
         return
       }
 
-      const token = opts.getToken()
+      const token = await opts.getToken()
+      controller.signal.throwIfAborted()
       if (!token || !bearerMatches(header(req, 'authorization'), token)) {
         res.writeHead(401, { 'WWW-Authenticate': 'Bearer', 'Content-Type': 'application/json; charset=utf-8' })
         res.end(JSON.stringify({ error: 'unauthorized' }))

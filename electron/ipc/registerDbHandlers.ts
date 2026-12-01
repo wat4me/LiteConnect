@@ -89,7 +89,7 @@ export function registerDbHandlers(
 
   ipcMain.handle('db:exportConnections', async (_e, includePassword = false) => {
     await ensureStore()
-    const payload = dbStore.getConnectionsForExport(!!includePassword)
+    const payload = await dbStore.getConnectionsForExport(!!includePassword)
     const mainWindow = getMainWindow()
     const result = mainWindow
       ? await dialog.showSaveDialog(mainWindow, {
@@ -187,7 +187,7 @@ export function registerDbHandlers(
 
     let password = params.password
     if (!password && params.connectionId && isValidUUID(params.connectionId)) {
-      password = dbStore.getConnectionPassword(params.connectionId)
+      password = await dbStore.getConnectionPassword(params.connectionId)
     }
 
     const sshConnectionId =
@@ -215,7 +215,7 @@ export function registerDbHandlers(
   ipcMain.handle('db:connect', async (_e, connectionId: string) => {
     await ensureStore()
     if (!isValidUUID(connectionId)) throw new Error('Invalid connection id')
-    const auth = dbStore.getConnectionForAuth(connectionId)
+    const auth = await dbStore.getConnectionForAuth(connectionId)
     if (!auth) throw new Error('Connection not found')
     return await dbManager.connect(auth)
   })

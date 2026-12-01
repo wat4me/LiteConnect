@@ -7,25 +7,26 @@ export class AiScheduleNotifier {
   constructor(private readonly ports: {
     read: () => StoredAiNotification | undefined
     save: (value: StoredAiNotification) => void
-    seal: (value: string) => string
-    unseal: (value: string) => string
+    seal: (value: string) => string | Promise<string>
+    unseal: (value: string) => string | Promise<string>
     post?: typeof fetch
     timeoutMs?: number
   }) {}
   private stored() { return this.ports.read() || { enabled: false, mode: 'issues' as const, sealedUrl: '', sealedToken: '' } }
-  settings(): AiNotificationSettings {
+  async settings(): Promise<AiNotificationSettings> {
     const stored = this.stored()
-    return { enabled: stored.enabled, mode: stored.mode, url: this.ports.unseal(stored.sealedUrl), hasToken: !!stored.sealedToken }
+    return { enabled: stored.enabled, mode: stored.mode, url: await this.ports.unseal(stored.sealedUrl), hasToken: !!stored.sealedToken }
   }
-  save(input: AiNotificationInput) {
+  async save(input: AiNotificationInput): Promise<AiNotificationSettings> {
     const value = validateAiNotification(input, t)
     const previous = this.stored()
     // Never silently forward a saved bearer token to a different endpoint.
     let sameUrl = false
-    if (value.token === undefined) { try { sameUrl = value.url === this.ports.unseal(previous.sealedUrl) } catch { /* A new address can replace inaccessible settings. */ } }
-    const sealedToken = value.token === undefined ? sameUrl ? previous.sealedToken : '' : this.ports.seal(value.token)
-    this.ports.save({ enabled: value.enabled, mode: value.mode, sealedUrl: this.ports.seal(value.url), sealedToken })
-    return this.settings()
+    if (value.token === undefined) { try { sameUrl = value.url === await this.ports.unseal(previous.sealedUrl) } catch { /* A new address can replace inaccessible settings. */ } }
+    const sealedToken = value.token === undefined ? sameUrl ? previous.sealedToken : '' : await this.ports.seal(value.token)
+    const sealedUrl = await this.ports.seal(value.url)
+    this.ports.save({ enabled: value.enabled, mode: value.mode, sealedUrl, sealedToken })
+    return { enabled: value.enabled, mode: value.mode, url: value.url, hasToken: !!sealedToken }
   }
   async notify(plan: AiSchedule, run: AiScheduleRun, signal: AbortSignal): Promise<AiRunNotification> {
     const settings = this.stored()
@@ -44,9 +45,10 @@ export class AiScheduleNotifier {
     const timer = setTimeout(abort, this.ports.timeoutMs ?? 8000)
     try {
       const settings = this.stored()
-      const url = this.ports.unseal(settings.sealedUrl)
+      const url = await this.ports.unseal(settings.sealedUrl)
       if (!url) throw new Error('missing endpoint')
-      const token = this.ports.unseal(settings.sealedToken)
+      const token = await this.ports.unseal(settings.sealedToken)
+      controller.signal.throwIfAborted()
       const response = await (this.ports.post || fetch)(url, { method: 'POST', redirect: 'error', signal: controller.signal,
         headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify(body) })
       await response.body?.cancel().catch(() => {})

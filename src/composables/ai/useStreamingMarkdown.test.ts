@@ -51,3 +51,17 @@ it('cancels deferred rendering on disposal', async () => {
   expect(f.blocks.value).toBe(previous)
   expect(vi.getTimerCount()).toBe(0)
 })
+
+it('removes a failed stream attempt immediately even while the reply remains live', async () => {
+  const f = setup()
+  f.content.value += ' discarded'
+  await nextTick()
+  await vi.advanceTimersByTimeAsync(MARKDOWN_STREAM_INTERVAL_MS)
+  expect(f.blocks.value[0].content).toContain('discarded')
+  f.content.value += ' pending'
+  await nextTick()
+  f.content.value = '# Initial'
+  await nextTick()
+  expect(f.blocks.value[0].content).toBe('<h1>Initial</h1>')
+  expect(vi.getTimerCount()).toBe(0)
+})

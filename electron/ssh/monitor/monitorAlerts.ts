@@ -43,8 +43,7 @@ export class MonitorAlerts {
     this.evaluator.reset(connectionId)
     const sessionId = this.sessions.get(connectionId)?.at(-1)
     if (rule.enabled && sessionId) {
-      this.collector.start(connectionId, sessionId, this.getIntervalMs(),
-        this.backgroundSessions.has(sessionId) && !this.panels.has(connectionId))
+      this.startCollection(connectionId, sessionId, rule)
     }
     else if (!rule.enabled && !this.panels.has(connectionId)) this.collector.stop(connectionId)
     return rule
@@ -55,9 +54,17 @@ export class MonitorAlerts {
     else this.backgroundSessions.delete(sessionId)
     const previous = this.sessions.get(connectionId) || []
     this.sessions.set(connectionId, [...previous.filter(id => id !== sessionId), sessionId])
-    if (this.getRule(connectionId).enabled || this.panels.has(connectionId)) {
-      if (background && !this.panels.has(connectionId)) this.collector.start(connectionId, sessionId, this.getIntervalMs(), true)
-      else this.collector.start(connectionId, sessionId, this.getIntervalMs())
+    const rule = this.getRule(connectionId)
+    if (rule.enabled || this.panels.has(connectionId)) this.startCollection(connectionId, sessionId, rule)
+  }
+
+  private startCollection(connectionId: string, sessionId: string, rule: MonitorAlertRule): void {
+    const interval = this.getIntervalMs()
+    if (!this.panels.has(connectionId) && this.backgroundSessions.has(sessionId)) {
+      const diskCollection = rule.inodeEnabled ? 'space-and-inodes' : rule.diskEnabled ? 'space' : undefined
+      this.collector.start(connectionId, sessionId, interval, true, diskCollection)
+    } else {
+      this.collector.start(connectionId, sessionId, interval)
     }
   }
 
@@ -72,8 +79,9 @@ export class MonitorAlerts {
       this.collector.stop(connectionId)
       this.evaluator.reset(connectionId)
       const fallback = remaining.at(-1)
-      if (fallback && (this.getRule(connectionId).enabled || this.panels.has(connectionId))) {
-        this.collector.start(connectionId, fallback, this.getIntervalMs())
+      const rule = this.getRule(connectionId)
+      if (fallback && (rule.enabled || this.panels.has(connectionId))) {
+        this.startCollection(connectionId, fallback, rule)
       }
     }
   }
@@ -85,12 +93,12 @@ export class MonitorAlerts {
 
   stopPanel(connectionId: string): void {
     this.panels.delete(connectionId)
-    this.recentSends.delete(connectionId)
+    const rule = this.getRule(connectionId)
     const sessionId = this.sessions.get(connectionId)?.at(-1)
-    if (sessionId && this.backgroundSessions.has(sessionId) && this.getRule(connectionId).enabled) {
-      this.collector.start(connectionId, sessionId, this.getIntervalMs(), true)
+    if (sessionId && this.backgroundSessions.has(sessionId) && rule.enabled) {
+      this.startCollection(connectionId, sessionId, rule)
     }
-    if (!this.getRule(connectionId).enabled) this.collector.stop(connectionId)
+    if (!rule.enabled) this.collector.stop(connectionId)
   }
 
   deleteConnection(connectionId: string): void {
@@ -99,23 +107,31 @@ export class MonitorAlerts {
     this.evaluator.reset(connectionId)
     this.sessions.delete(connectionId)
     this.panels.delete(connectionId)
+    this.recentSends.delete(connectionId)
     this.collector.stop(connectionId)
   }
 
   onData(connectionId: string, data: MonitorData, updated: readonly (keyof MonitorData)[]): void {
-    if (!updated.includes('cpu') && !updated.includes('memory')) return
+    const systemUpdated = updated.includes('cpu') || updated.includes('memory')
+    if (!systemUpdated && !updated.includes('disk') && !updated.includes('diskSampleFailed')) return
     if (!this.sessions.has(connectionId)) return
     const rule = this.getRule(connectionId)
     if (!rule.enabled) return
+    if (!systemUpdated && !rule.diskEnabled && !rule.inodeEnabled) return
     const now = Date.now()
     const local = (this.recentSends.get(connectionId) || []).filter(time => time > now - MONITOR_ALERT_WINDOW_MS)
     const sentTimes = [...new Set([...this.store.getSentTimes(connectionId, now), ...local])].sort((a, b) => a - b)
     const active = this.evaluator.evaluate(connectionId, data, updated, rule, now, sentTimes)
     if (!active.length || !Notification.isSupported()) return
 
-    const details = active.map(metric => metric === 'cpu'
-      ? `CPU ${data.cpu.usage.toFixed(1)}%`
-      : t('notice.monitorAlertMemory', { percent: (data.memory.used / data.memory.total * 100).toFixed(1) })).join(t('notice.monitorAlertJoin'))
+    const details = active.map(({ metric, percent, mountPoint }) => {
+      if (metric === 'cpu') return `CPU ${percent.toFixed(1)}%`
+      if (metric === 'memory') return t('notice.monitorAlertMemory', { percent: percent.toFixed(1) })
+      return t(metric === 'disk' ? 'notice.monitorAlertDisk' : 'notice.monitorAlertInode', {
+        mountPoint: mountPoint || '',
+        percent: percent.toFixed(0),
+      })
+    }).join(t('notice.monitorAlertJoin'))
     const name = this.getConnectionName(connectionId)
     const notification = new Notification({
       title: t('notice.monitorAlertTitle', { name }),

@@ -3,14 +3,15 @@
  * New keys: add to AppSettingsAll, then getAll() + applyMany(). Prefer settings:setMany
  * over a new one-off getter/setter IPC pair.
  */
-import { app, safeStorage } from 'electron'
+import { app } from 'electron'
 import { join } from 'path'
 import { randomBytes } from 'crypto'
 import { isValidUUID } from '../utils/validation'
 import { getAppDatabase, SINGLETONS } from './appDatabase'
 import { applySettingsPatch } from './settingsPatch'
 import { AiSettingsService, type AiResolvedSettings, type AiSettingsSnapshot } from './aiSettingsService'
-import { decryptSettingsSecretOrEmpty, encryptSettingsSecret, settingsEncryptionAvailable } from './settingsSecrets'
+import { decryptStoredSecret, decryptStoredSecretOrEmpty, encryptStoredSecret } from './storedSecrets'
+import { EncryptionUnavailableError } from '../utils/secretCrypto'
 import { appBackgroundImageUrl, sanitizeWallpaperFileName } from '../window/appBackgroundProtocol'
 import { resolveStoredAiSystemPrompt } from '../utils/constants'
 import { setMainLocale, t } from '../i18n'
@@ -95,9 +96,8 @@ export class SettingsStore {
     () => this.settings,
     () => this.save(),
     {
-      encrypt: encryptSettingsSecret,
-      decryptOrEmpty: decryptSettingsSecretOrEmpty,
-      encryptionAvailable: settingsEncryptionAvailable,
+      encrypt: encryptStoredSecret,
+      decryptOrEmpty: decryptStoredSecretOrEmpty,
     },
   )
   private readonly recentConnectionsLimit = 12
@@ -178,7 +178,7 @@ export class SettingsStore {
     const ai = this.settings.ai
     if (!ai || typeof ai !== 'object') return
     const rawApiKey = typeof ai.apiKey === 'string' ? ai.apiKey : ''
-    const apiKey = ai.apiKeyEncrypted ? decryptSettingsSecretOrEmpty(rawApiKey) : rawApiKey
+    const apiKey = ai.apiKeyEncrypted ? rawApiKey : await encryptStoredSecret(rawApiKey)
     const baseUrl = typeof ai.baseUrl === 'string' && ai.baseUrl.trim() ? ai.baseUrl : 'https://api.openai.com/v1'
     const model = typeof ai.model === 'string' && ai.model.trim() ? ai.model : 'gpt-4o-mini'
     const providerId = 'default'
@@ -188,8 +188,8 @@ export class SettingsStore {
           id: providerId,
           name: 'OpenAI',
           baseUrl,
-          apiKey: encryptSettingsSecret(apiKey),
-          apiKeyEncrypted: safeStorage.isEncryptionAvailable() && !!apiKey,
+          apiKey,
+          apiKeyEncrypted: !!apiKey,
           models: [model],
         },
       ],
@@ -210,15 +210,13 @@ export class SettingsStore {
   private async migrateApiKey(): Promise<void> {
     const ai = this.settings.ai
     if (!ai || !Array.isArray(ai.providers)) return
-    let changed = false
-    for (const provider of ai.providers) {
+    ai.providers = await Promise.all(ai.providers.map(async (provider: any) => {
       if (typeof provider.apiKey === 'string' && provider.apiKey && !provider.apiKeyEncrypted) {
-        provider.apiKey = encryptSettingsSecret(provider.apiKey)
-        provider.apiKeyEncrypted = safeStorage.isEncryptionAvailable() && !!provider.apiKey
-        changed = true
+        return { ...provider, apiKey: await encryptStoredSecret(provider.apiKey), apiKeyEncrypted: true }
       }
-    }
-    if (changed) await this.save()
+      return provider
+    }))
+    await this.save()
   }
 
   private async save(): Promise<void> {
@@ -557,22 +555,27 @@ export class SettingsStore {
     return sanitizeMcpHttpPort(this.settings.mcpHttpPort)
   }
 
-  getMcpHttpToken(): string {
+  async getMcpHttpToken(): Promise<string> {
     const raw = this.settings.mcpHttpToken
     if (typeof raw !== 'string' || !raw) return ''
-    if (this.settings.mcpHttpTokenEncrypted) return decryptSettingsSecretOrEmpty(raw)
-    return raw
+    if (!this.settings.mcpHttpTokenEncrypted) return raw
+    const token = await decryptStoredSecret(raw)
+    // Rotation may have committed while the key store was unlocking.
+    if (this.settings.mcpHttpToken !== raw || !this.settings.mcpHttpTokenEncrypted) {
+      return this.getMcpHttpToken()
+    }
+    return token
   }
 
   async ensureMcpHttpToken(): Promise<string> {
-    const existing = this.getMcpHttpToken()
+    const existing = await this.getMcpHttpToken()
     if (existing) return existing
     return this.rotateMcpHttpToken()
   }
 
   async setMcpHttpEnabled(enabled: boolean): Promise<void> {
-    this.settings.mcpHttpEnabled = !!enabled
     if (enabled) await this.ensureMcpHttpToken()
+    this.settings.mcpHttpEnabled = !!enabled
     await this.save()
   }
 
@@ -584,9 +587,10 @@ export class SettingsStore {
   async rotateMcpHttpToken(): Promise<string> {
     const token = randomBytes(32).toString('hex')
     try {
-      this.settings.mcpHttpToken = encryptSettingsSecret(token)
+      this.settings.mcpHttpToken = await encryptStoredSecret(token)
       this.settings.mcpHttpTokenEncrypted = true
-    } catch {
+    } catch (error) {
+      if (!EncryptionUnavailableError.is(error) || this.settings.mcpHttpTokenEncrypted) throw error
       this.settings.mcpHttpToken = token
       this.settings.mcpHttpTokenEncrypted = false
     }
@@ -1007,8 +1011,12 @@ export class SettingsStore {
     return join(app.getPath('userData'), 'app-background')
   }
 
-  getAiSettings(): AiSettingsSnapshot {
+  getAiSettings(): Promise<AiSettingsSnapshot> {
     return this.aiSettings.getAiSettings()
+  }
+
+  getAiPreferences() {
+    return this.aiSettings.getPreferences()
   }
 
   async setAiSettings(settings: any): Promise<void> {
@@ -1019,11 +1027,11 @@ export class SettingsStore {
     return this.aiSettings.switchAiModel(providerId, model)
   }
 
-  getAiResolvedConfig(): AiResolvedSettings {
+  getAiResolvedConfig(): Promise<AiResolvedSettings> {
     return this.aiSettings.getAiResolvedConfig()
   }
 
-  resolveAiConfig(providerId?: string | null, modelId?: string | null): AiResolvedSettings {
+  resolveAiConfig(providerId?: string | null, modelId?: string | null): Promise<AiResolvedSettings> {
     return this.aiSettings.resolveAiConfig(providerId, modelId)
   }
 

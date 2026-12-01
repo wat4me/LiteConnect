@@ -4,7 +4,7 @@ import { validateAiRequestImages } from '../../../shared/aiImages'
 import { aiTokenCount, normalizeAiUsage } from '../../../shared/aiUsage'
 import { DEFAULT_OUTPUT_RESERVE_TOKENS } from '../../../shared/aiContext'
 import type { AiAnthropicContentBlock, AiChatMessage, AiResolvedConfig, AiUsage } from '../../../shared/types/ai'
-import { AiProviderError, normalizeAiBaseUrl, readAiStream } from './http'
+import { AiProviderError, aiProviderStreamError, incompleteAiStream, normalizeAiBaseUrl, readAiStream } from './http'
 import { parseProviderModels } from './modelMetadata'
 import type { AiProviderAdapter, AiProviderDelta } from './types'
 import { t } from '../../i18n'
@@ -82,7 +82,7 @@ function parseAnthropicResponse(data: any) {
   }
 }
 
-async function readAnthropicStream(_settings: AiResolvedConfig, response: Response, onDelta: (delta: AiProviderDelta, receivedAt: number) => void): Promise<AiChatMessage> {
+async function readAnthropicStream(_settings: AiResolvedConfig, response: Response, onDelta: (delta: AiProviderDelta, receivedAt: number) => void, signal?: AbortSignal): Promise<AiChatMessage> {
   const blocks = new Map<number, AiAnthropicContentBlock>()
   const inputs = new Map<number, string>()
   const openBlocks = new Set<number>()
@@ -90,8 +90,8 @@ async function readAnthropicStream(_settings: AiResolvedConfig, response: Respon
   let started = false
   let stopped = false
   let finishReason = ''
-  await readAiStream(response, (event, receivedAt) => {
-    if (event?.type === 'error') throw new AiProviderError({ kind: 'provider', detail: event.error?.message || 'Claude stream failed' })
+  await readAiStream(response, (event, receivedAt, markProgress) => {
+    if (event?.type === 'error') throw aiProviderStreamError(event.error?.message || 'Claude stream failed', event.error?.type)
     if (event?.type === 'message_start') {
       started = true
       usage = { ...event.message?.usage }
@@ -100,12 +100,15 @@ async function readAnthropicStream(_settings: AiResolvedConfig, response: Respon
       usage = { ...usage, ...event.usage }
       finishReason = event.delta?.stop_reason || finishReason
       onDelta({ usage: extractAnthropicUsage(usage) }, receivedAt)
-    } else if (event?.type === 'message_stop') stopped = true
-    else if (event?.type === 'content_block_start') {
+    } else if (event?.type === 'message_stop') {
+      stopped = true
+      return true
+    } else if (event?.type === 'content_block_start') {
       const block = normalizeAnthropicContent([event.content_block])![0]
       if (!Number.isSafeInteger(event.index) || event.index < 0 || blocks.has(event.index)) throw new Error('Invalid Claude stream block index')
       blocks.set(event.index, block)
       openBlocks.add(event.index)
+      if (block.type === 'tool_use' || (block.type === 'text' && block.text) || (block.type === 'thinking' && block.thinking)) markProgress()
       if (block.type === 'text') onDelta({ content: block.text }, receivedAt)
       if (block.type === 'thinking') onDelta({ reasoning: block.thinking }, receivedAt)
       if (block.type === 'tool_use') onDelta({ toolCalls: [{ index: event.index, id: block.id, function: { name: block.name, arguments: '' } }] }, receivedAt)
@@ -113,6 +116,9 @@ async function readAnthropicStream(_settings: AiResolvedConfig, response: Respon
       const block = blocks.get(event.index)
       if (!block || !openBlocks.has(event.index)) throw new Error('Invalid Claude stream block delta')
       const delta = event.delta
+      if ((block.type === 'text' && delta?.type === 'text_delta' && delta.text)
+        || (block.type === 'thinking' && delta?.type === 'thinking_delta' && delta.thinking)
+        || (block.type === 'tool_use' && delta?.type === 'input_json_delta' && delta.partial_json)) markProgress()
       if (block.type === 'text' && delta?.type === 'text_delta') { block.text += delta.text; onDelta({ content: delta.text }, receivedAt) }
       if (block.type === 'thinking' && delta?.type === 'thinking_delta') { block.thinking += delta.thinking; onDelta({ reasoning: delta.thinking }, receivedAt) }
       if (block.type === 'thinking' && delta?.type === 'signature_delta') block.signature += delta.signature
@@ -127,8 +133,9 @@ async function readAnthropicStream(_settings: AiResolvedConfig, response: Respon
         onDelta({ toolCalls: [{ index: event.index, function: { arguments: JSON.stringify(block.input) } }] }, receivedAt)
       }
     }
-  }, true)
-  if (!started || !stopped || openBlocks.size) throw new AiProviderError({ kind: 'response', detail: t('ai.streamIncomplete') })
+  }, true, signal)
+  if (!stopped) throw incompleteAiStream()
+  if (!started || openBlocks.size) throw new AiProviderError({ kind: 'response', detail: t('ai.streamIncomplete') })
   if (finishReason === 'max_tokens') throw new Error(t('ai.outputLimitReached'))
   return parseAnthropicResponse({ content: [...blocks.entries()].sort(([a], [b]) => a - b).map(([, block]) => block) }).apiMessages[0]
 }

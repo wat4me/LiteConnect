@@ -60,19 +60,19 @@ function queueStartupNotice(sessionId: string, message: string) {
 }
 
 /** Resolve secrets in main process only — never send them to the renderer. */
-function resolveAuthParams(
+async function resolveAuthParams(
   params: AuthConnectionParams,
   credentialStore: CredentialStore,
-): AuthConnectionParams {
+): Promise<AuthConnectionParams> {
   let password = typeof params.password === 'string' ? params.password : ''
   let privateKey = params.privateKey
 
   if (!password && params.savedCredentialId && isValidUUID(params.savedCredentialId)) {
-    password = credentialStore.getSavedCredentialPassword(params.savedCredentialId) || ''
+    password = (await credentialStore.getSavedCredentialPassword(params.savedCredentialId)) || ''
   }
 
   if (params.connectionId && isValidUUID(params.connectionId)) {
-    const stored = credentialStore.getConnectionForAuth(params.connectionId)
+    const stored = await credentialStore.getConnectionForAuth(params.connectionId)
     if (stored) {
       if (!password) password = stored.password || ''
       if (!privateKey && stored.privateKey) privateKey = stored.privateKey
@@ -308,7 +308,7 @@ export function registerSshConnectHandlers(
     if (!isValidUUID(connectionId)) {
       throw new Error('Invalid connection id')
     }
-    const connection = credentialStore.getConnectionForAuth(connectionId)
+    const connection = await credentialStore.getConnectionForAuth(connectionId)
     if (!connection) throw new Error('Connection not found')
 
     const { testSshConnection } = await import('../ssh/diagnosis/testConnection')
@@ -337,7 +337,7 @@ export function registerSshConnectHandlers(
     if (!validation.valid) {
       throw new Error(validation.error)
     }
-    const resolved = resolveAuthParams(params, credentialStore)
+    const resolved = await resolveAuthParams(params, credentialStore)
 
     // Optional jump fields when form/list tests a draft connection
     const jumpHost =
@@ -362,7 +362,7 @@ export function registerSshConnectHandlers(
         }
       | undefined
     if (resolved.connectionId && isValidUUID(resolved.connectionId)) {
-      const stored = credentialStore.getConnectionForAuth(resolved.connectionId)
+      const stored = await credentialStore.getConnectionForAuth(resolved.connectionId)
       if (stored) {
         storedJump = {
           jumpHost: stored.jumpHost,
@@ -401,7 +401,7 @@ export function registerSshConnectHandlers(
     if (!validation.valid) {
       throw new Error(validation.error)
     }
-    const resolved = resolveAuthParams(params, credentialStore)
+    const resolved = await resolveAuthParams(params, credentialStore)
     const jumpHost =
       typeof (params as any).jumpHost === 'string' ? (params as any).jumpHost : undefined
     const jumpPort =
@@ -442,7 +442,7 @@ export function registerSshConnectHandlers(
       if (attempt.signal.aborted) throw new Error(SSH_CONNECTION_CANCELLED)
       let connection
       try {
-        connection = credentialStore.getConnectionForAuth(connectionId)
+        connection = await credentialStore.getConnectionForAuth(connectionId)
       } catch (err) {
         if (DecryptionError.is(err)) {
           safeWebContentsSend(sender, 'ssh:decryptionFailed', {
@@ -621,7 +621,7 @@ export function registerSshConnectHandlers(
 
       let connection
       try {
-        connection = credentialStore.getConnectionForAuth(connectionId)
+        connection = await credentialStore.getConnectionForAuth(connectionId)
       } catch (err) {
         if (DecryptionError.is(err)) {
           safeWebContentsSend(event.sender, 'ssh:decryptionFailed', {

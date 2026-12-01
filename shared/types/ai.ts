@@ -198,6 +198,8 @@ export interface AiHistoryRecord {
   id: string
   role: 'user' | 'assistant'
   content: string
+  /** Interrupted assistant reply explicitly continued by this user message. */
+  continuesReplyId?: string
   /** Application-generated background results, separate from human input. */
   backgroundNotice?: string
   images?: AiImageAttachment[]
@@ -205,7 +207,7 @@ export interface AiHistoryRecord {
   usage?: AiUsage
   error?: boolean
   failure?: AiChatFailure
-  /** Lifecycle state. Interrupted/running assistant turns are never replayed to the model. */
+  /** Lifecycle state. Interruptions can contribute execution evidence and an explicitly continued draft. */
   status?: 'running' | 'completed' | 'aborted' | 'error'
   createdAt: number
   /** Assistant completion time. Absent on legacy history records. */
@@ -346,9 +348,13 @@ export interface AiContextPressure {
   retainTokens: number
 }
 
+/** UTF-16 lengths of the text received during one failed stream attempt. */
+export type AiStreamTextLengths = { content: number; reasoning: number }
+
 export type AiChatStreamPayload =
   | { type: 'context-pressure'; value: AiContextPressure }
   | { type: 'model-status'; value: 'requesting' | 'waiting' | 'tool-input' | 'tool-prepare' }
+  | { type: 'model-retry'; value: { attempt: number; limit: number; discard?: AiStreamTextLengths } }
   | { type: 'content'; value: string }
   | { type: 'reasoning'; value: string }
   | { type: 'usage'; value: AiUsage }

@@ -19,6 +19,7 @@ import {
 } from '../../composables/docker/dockerContainerTerminalReconcile'
 import { useTheme, getTerminalColors, getTerminalMinimumContrastRatio } from '@/composables/app/useTheme'
 import { canMeasureTerminal } from '@/utils/terminal/terminalResizePolicy'
+import { copyTextWithFeedback } from '@/utils/shared/clipboard'
 import {
   isTerminalFontZoomInKey,
   isTerminalFontZoomOutKey,
@@ -320,7 +321,7 @@ function createXterm(): void {
       toggleSearch()
       return false
     }
-    if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && (ev.key === 'v' || ev.key === 'V')) {
+    if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && (ev.key === 'v' || ev.key === 'V' || (ev.key === 'Process' && ev.code === 'KeyV'))) {
       // Critical: return false alone does NOT preventDefault in xterm — browser
       // paste still fires on the hidden textarea → text appears twice (e.g. ctp.logctp.log).
       ev.preventDefault()
@@ -332,7 +333,7 @@ function createXterm(): void {
       if (terminal?.hasSelection()) {
         ev.preventDefault()
         const sel = terminal.getSelection()
-        if (sel) void window.LiteConnect.clipboardWriteText(sel)
+        if (sel) void copyTextWithFeedback(sel)
         return false
       }
     }

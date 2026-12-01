@@ -103,7 +103,11 @@ export function useTerminalPasteConfirm(deps: {
   async function pasteFromClipboard() {
     try {
       const text = await window.LiteConnect.clipboardReadText()
-      if (text) await pasteWithConfirm(text)
+      if (!text) {
+        showPasteError(t('terminal.pasteClipboardEmpty'))
+        return
+      }
+      await pasteWithConfirm(text)
     } catch (error) {
       showPasteError(String(error).includes(CLIPBOARD_TOO_LARGE_ERROR)
         ? t('terminal.pasteTooLargeChars', { max: CLIPBOARD_MAX_CHARS.toLocaleString() })

@@ -13,7 +13,9 @@ import { useTheme } from '../../src/composables/app/useTheme'
 import { setAppLocale } from '../../src/i18n'
 import { WORKSPACE_TOOLS, type WorkspacePanel, type WorkspaceTool } from '../../shared/workspaceLayout'
 import type { AppSettingsChange } from '../../shared/types/settings'
-import type { AiChatResult, AiChatStreamOptions, AiConversationHistoryAction, AiConversationHistoryTarget, AiConversationMetadataPatch, AiSaveConversationPayload, AiSessionStore, AiSettings } from '../../shared/types/ai'
+import { DEFAULT_MONITOR_ALERT_RULE, type MonitorAlertRule } from '../../shared/monitorAlerts'
+import type { MonitorData } from '../../shared/types/monitor'
+import type { AiChatResult, AiChatStreamOptions, AiChatStreamPayload, AiConversationHistoryAction, AiConversationHistoryTarget, AiConversationMetadataPatch, AiSaveConversationPayload, AiSessionStore, AiSettings } from '../../shared/types/ai'
 import type { AiWorkspaceScope } from '../../shared/aiWorkspace'
 import type { KnowledgeRequest } from '../../shared/aiKnowledge'
 import type { ConnectionGroup, Session } from '../../src/domain/session/types'
@@ -27,6 +29,14 @@ const aiTerminal = new URLSearchParams(location.search).has('aiTerminal')
 if (aiTerminal) markTipSeen(ONBOARDING_TIPS_KEY)
 const App = defineAsyncComponent(() => import('../../src/App.vue'))
 const callbacks = new Map<string, Set<(...args: any[]) => void>>()
+const monitorRules = new Map<string, MonitorAlertRule>()
+const monitorData: MonitorData = {
+  hostname: 'fixture', kernel: '', arch: '', uptime: '', timestamp: 0,
+  cpu: { usage: 30, cores: [], loadAvg: [0, 0, 0] },
+  memory: { total: 100, used: 40, free: 60, buffCache: 0, available: 60, swapTotal: 0, swapUsed: 0 },
+  disk: [{ filesystem: '/dev/sdb', mountPoint: '/data', total: 1_073_741_824, used: 805_306_368, available: 268_435_456, usagePercent: 75, inodeUsagePercent: 96 }],
+  processes: [],
+}
 const calls = { resizes: [] as unknown[], writes: [] as unknown[], fileLoads: [] as string[], cwdChecks: [] as string[], dataSubscriptions: 0, unknown: [] as string[], terminalConnects: [] as string[], aiWorkspaceConnects: [] as string[], aiCwds: [] as (string | undefined)[] }
 let echoCwdInput = false
 function listen(name: string, fn: (...args: any[]) => void) {
@@ -49,6 +59,7 @@ if (aiTerminal) stores.set('ai-staging', { version: 1, activeThreadId: 'staging-
 const rendererState = new Map<string, unknown>()
 const settings: AiSettings = { providers: [{ id: 'fixture', name: 'Fixture', baseUrl: 'https://example.test/v1', apiKey: 'fixture-only', models: [{ id: 'fixture-model' }] }], activeProviderId: 'fixture', activeModel: 'fixture-model', systemPrompt: '' }
 let finishAiReply: ((reply: AiChatResult) => void) | undefined
+let aiStreamId: string | undefined
 let finishX11Preparation: (() => void) | undefined
 let finishStagingConnect: ((sessionId: string) => void) | undefined
 let finishStagingThreadSwitch: (() => void) | undefined
@@ -76,8 +87,9 @@ const api = {
   },
   setAiSettings: async (next: AiSettings) => { Object.assign(settings, next) },
   appendAiSessionHistory: async () => {},
-  aiChatStream: (_request: string, _messages: unknown, target: AiChatStreamOptions) => new Promise<AiChatResult>(resolve => {
+  aiChatStream: (request: string, _messages: unknown, target: AiChatStreamOptions) => new Promise<AiChatResult>(resolve => {
     calls.aiCwds.push(target.cwd)
+    aiStreamId = request
     finishAiReply = resolve
   }),
   aiSuppressBackgroundReplies: async () => {},
@@ -91,7 +103,8 @@ const api = {
     if (name !== 'get_job' || !job) return { isError: true, content: 'Unknown fixture job' }
     return { isError: false, structuredContent: { ...job, stdout: job.command } }
   },
-  onAiChatStream: (fn: () => void) => listen('ai', fn), onAiBackgroundReply: (fn: () => void) => listen('background', fn),
+  onAiChatStream: (id: string, fn: (payload: AiChatStreamPayload) => void) => listen(`ai:${id}`, fn),
+  onAiBackgroundReply: (fn: () => void) => listen('background', fn),
   getTerminalFontSize: async () => 14, getTerminalFontFamily: async () => 'Consolas, monospace', getTerminalPalette: async () => 'auto', getTerminalScrollback: async () => 5000,
   getTerminalPasteConfirmEnabled: async () => true, getTerminalPasteConfirmMaxChars: async () => 500, getTerminalCommandSuggestEnabled: async () => false,
   getAutoReconnectEnabled: async () => false, getAutoReconnectMaxRetries: async () => 5, onRuntimeSettingsChanged: (fn: () => void) => listen('runtime', fn),
@@ -115,8 +128,10 @@ const api = {
   setCommandSnippets: async () => {}, clipboardWriteText: async () => {},
   onTransferStart: (fn: () => void) => listen('transfer-start', fn), onTransferProgress: (fn: () => void) => listen('transfer-progress', fn), onTransferComplete: (fn: () => void) => listen('transfer-complete', fn), onTransferError: (fn: () => void) => listen('transfer-error', fn), onUploadConflict: (fn: () => void) => listen('upload-conflict', fn),
   getAppInfo: async () => ({ platform: 'win32-x64' }),
-  monitorStart: async () => {}, monitorStop: async () => {}, onMonitorData: (_id: string, fn: () => void) => listen('monitor', fn),
-  monitorGetAlertRule: async () => ({ enabled: false, backgroundEnabled: false, cpuThreshold: 90, memoryThreshold: 90, maxNotificationsPer24h: 5 }),
+  monitorStart: async () => {}, monitorStop: async () => {},
+  onMonitorData: (_id: string, fn: (data: MonitorData) => void) => { fn(monitorData); return listen('monitor', fn) },
+  monitorGetAlertRule: async (id: string) => monitorRules.get(id) ?? DEFAULT_MONITOR_ALERT_RULE,
+  monitorSetAlertRule: async (id: string, rule: MonitorAlertRule) => { monitorRules.set(id, rule); return rule },
 }
 const appApi = aiTerminal ? {
   getAppBootstrap: async () => ({ connections, groups, recentConnections: [], encryptionAvailable: true, monitorEnabled: true, settings: await backend.invoke('get') }),
@@ -238,7 +253,12 @@ onMounted(() => {
     tools: WORKSPACE_TOOLS,
     enableCwdInputEcho() { echoCwdInput = true },
     hasAiReply: () => !!finishAiReply,
-    finishAiReply(content = 'Done') { finishAiReply?.({ content }); finishAiReply = undefined },
+    emitAiStream(payload: AiChatStreamPayload) { if (aiStreamId) callbacks.get(`ai:${aiStreamId}`)?.forEach(fn => fn(payload)) },
+    finishAiReply(reply: string | AiChatResult = 'Done') {
+      finishAiReply?.(typeof reply === 'string' ? { content: reply } : reply)
+      finishAiReply = undefined
+      aiStreamId = undefined
+    },
     finishX11Preparation() { finishX11Preparation?.(); finishX11Preparation = undefined },
     finishStagingConnect() { finishStagingConnect?.('terminal-staging'); finishStagingConnect = undefined },
     stagingThreadSwitchPending: () => !!finishStagingThreadSwitch,

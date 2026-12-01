@@ -31,6 +31,7 @@ export default {
     pasteTooLargeChars: 'The text exceeds the {max}-character paste limit. Cancelled; nothing was sent. Split the text or upload a file via SFTP.',
     pasteTooLargeBytes: 'The text exceeds the container terminal’s {max} KiB limit per write. Cancelled; nothing was sent. Split the text or upload a file.',
     pasteClipboardFailed: 'Could not read the clipboard. Nothing was pasted. Please try again.',
+    pasteClipboardEmpty: 'The clipboard contains no text to paste.',
     syncPasteUnsupported: 'Some target terminals have not enabled paste protection. Synchronized input has been paused; this paste was sent only to the current terminal.',
     clearedBuffer: 'Terminal buffer cleared',
     reconnectLimit: 'Automatic reconnect for "{name}" reached its limit. Reconnect manually.',

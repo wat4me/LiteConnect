@@ -94,7 +94,7 @@ it.each(['failed', 'aborted'] as const)('preserves delivered output once if the 
   vi.stubGlobal('fetch', vi.fn(async () => {
     expect(records.at(-1)?.apiMessages?.[0].content).toBe(notice(1))
     if (state === 'aborted') { controller.abort(); throw new DOMException('cancelled', 'AbortError') }
-    return Response.json({ error: { message: 'provider unavailable' } }, { status: 500 })
+    return Response.json({ error: { message: 'provider unavailable' } }, { status: 500, headers: { 'retry-after-ms': '0' } })
   }))
   const result = await runPersistedAiReply({
     target: { sessionId, threadId: 'thread', assistantMessageId: 'reply', createdAt: 1 },
@@ -112,7 +112,7 @@ it.each(['failed', 'aborted'] as const)('preserves delivered output once if the 
 
 it('keeps received results when a stream falls back to a normal completion', async () => {
   let pending = true
-  const fetcher = vi.fn().mockResolvedValueOnce(new Response(new ReadableStream({ start(controller) { controller.error(new Error('stream interrupted')) } })))
+  const fetcher = vi.fn().mockResolvedValueOnce(sse({}))
     .mockImplementationOnce(async (_url, request) => {
       expect(JSON.parse(request.body).messages.at(-1).content).toBe(notice(1))
       return Response.json({ choices: [{ message: { content: 'Output analyzed.' } }] })

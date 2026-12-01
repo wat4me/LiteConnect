@@ -28,6 +28,10 @@ const draft = ref<MonitorAlertRule>({ ...DEFAULT_MONITOR_ALERT_RULE })
 const invalid = ref(false)
 const isMacOs = ref(false)
 const dialog = ref<HTMLElement>()
+const diskAlertFields = [
+  { enabled: 'diskEnabled', threshold: 'diskThreshold', label: 'monitor.alertDiskThreshold' },
+  { enabled: 'inodeEnabled', threshold: 'inodeThreshold', label: 'monitor.alertInodeThreshold' },
+] as const
 
 watch(
   () => props.open,
@@ -101,6 +105,16 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
             <span>{{ t('monitor.alertMemoryThreshold') }}</span>
             <span class="alert-input-wrap"><input v-model.number="draft.memoryThreshold" type="number" :min="MONITOR_ALERT_MIN_THRESHOLD" :max="MONITOR_ALERT_MAX_THRESHOLD" step="1" /><span>%</span></span>
           </label>
+          <div v-for="field in diskAlertFields" :key="field.enabled" class="alert-field">
+            <label class="alert-metric-toggle">
+              <input v-model="draft[field.enabled]" type="checkbox" :disabled="!draft.enabled" />
+              <span>{{ t(field.label) }}</span>
+            </label>
+            <span class="alert-input-wrap">
+              <input v-model.number="draft[field.threshold]" type="number" :aria-label="t(field.label)" :disabled="!draft.enabled || !draft[field.enabled]" :min="MONITOR_ALERT_MIN_THRESHOLD" :max="MONITOR_ALERT_MAX_THRESHOLD" step="1" />
+              <span>%</span>
+            </span>
+          </div>
           <label class="alert-field alert-count">
             <span>{{ t('monitor.alertMaxCount') }}</span>
             <span class="alert-input-wrap"><input v-model.number="draft.maxNotificationsPer24h" type="number" :min="MONITOR_ALERT_MIN_NOTIFICATIONS" :max="MONITOR_ALERT_MAX_NOTIFICATIONS" step="1" /><span>{{ t('monitor.alertCountUnit') }}</span></span>
@@ -174,6 +188,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
 .alert-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 20px; }
 .alert-field { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
 .alert-field > span:first-child { font-weight: 500; }
+.alert-metric-toggle { display: flex; align-items: center; gap: 7px; font-weight: 500; }
+.alert-metric-toggle input { margin: 0; }
 .alert-count { grid-column: 1 / -1; }
 .alert-input-wrap { display: flex; align-items: center; gap: 8px; color: var(--text-secondary); }
 .alert-input-wrap input {
@@ -188,6 +204,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
   font: inherit;
 }
 .alert-count .alert-input-wrap input { width: 92px; }
+.alert-input-wrap input:disabled { opacity: 0.55; }
 .alert-input-wrap input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .alert-error { margin: 12px 0 0; color: var(--danger); line-height: 1.5; }
 .alert-explainer {

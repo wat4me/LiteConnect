@@ -69,14 +69,14 @@ function messageTimeIso(): string {
       </template>
       <template v-else>
         <button
-          v-if="latestReply && (message.error || message.status === 'aborted')"
+          v-if="latestReply && (message.status === 'aborted' || ((message.error || message.status === 'error') && !message.content.trim() && !message.toolRuns?.length))"
           type="button"
           class="ui-icon-btn ui-icon-btn-sm msg-action-btn"
-          :title="t('ai.retry')"
+          :title="t(message.status === 'aborted' && (message.content.trim() || message.toolRuns?.length) ? 'ai.continueInterrupted' : 'ai.retry')"
           @click="emit('retry')"
         ><AppIcon name="refresh" size="xs" /></button>
         <button
-          v-else-if="latestReply && message.content"
+          v-else-if="latestReply && message.content && !message.error && message.status !== 'error'"
           type="button"
           class="ui-icon-btn ui-icon-btn-sm msg-action-btn"
           :title="t('ai.regenerate')"

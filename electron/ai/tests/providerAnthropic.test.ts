@@ -118,11 +118,11 @@ describe('Anthropic Messages protocol', () => {
     await expect(readAiProviderStream(settings, stream([useTool()], 'max_tokens'), () => {})).rejects.toThrow(/输出上限/)
     await expect(readAiProviderStream(settings, stream([{ type: 'text', text: 'partial' }], 'max_tokens'), () => {})).rejects.toThrow(/输出上限/)
     const call = vi.fn(async () => ({ content: '{}', structuredContent: { sessions: [] } }))
-    const fetchMock = vi.fn().mockResolvedValue(stream([useTool()], 'tool_use', false))
+    const fetchMock = vi.fn(async () => stream([useTool()], 'tool_use', false))
     vi.stubGlobal('fetch', fetchMock)
     await expect(runAiChatStream({ settings, messages: [{ role: 'user', content: 'inspect' }], sessionId, sshMcpRuntime: { call } as unknown as SshMcpRuntime, requestId: 'native-incomplete', emit: () => {} })).rejects.toThrow(/未确认回复完整/)
     expect(call.mock.calls).toHaveLength(1) // Only list_sessions; exec never ran.
-    expect(fetchMock).toHaveBeenCalledOnce()
+    expect(fetchMock).toHaveBeenCalledTimes(3)
   })
   it.each([true, false])('retains the existing tool confirmation policy: approval=%s', async approved => {
     const requestId = `native-approval-${approved}`

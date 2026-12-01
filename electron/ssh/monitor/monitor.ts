@@ -1,50 +1,15 @@
-import { SSHManager } from '../manager'
+import type { SSHManager } from '../manager'
+import type { MonitorData } from '../../../shared/types/monitor'
+import { parseDiskUsage } from './diskUsage'
 
-export interface MonitorData {
-  hostname: string
-  kernel: string
-  arch: string
-  uptime: string
-
-  cpu: {
-    usage: number
-    cores: number[]
-    loadAvg: [number, number, number]
-  }
-
-  memory: {
-    total: number
-    used: number
-    free: number
-    buffCache: number
-    available: number
-    swapTotal: number
-    swapUsed: number
-  }
-
-  disk: {
-    filesystem: string
-    total: number
-    used: number
-    available: number
-    mountPoint: string
-  }[]
-
-  processes: {
-    pid: number
-    user: string
-    cpu: number
-    mem: number
-    command: string
-  }[]
-
-  timestamp: number
-}
+export type { MonitorData } from '../../../shared/types/monitor'
+export type DiskCollection = 'space' | 'space-and-inodes'
 
 type CollectorFn = (
   execSessionId: string,
   sshManager: SSHManager,
   cacheKey: string,
+  collectInodes: boolean,
 ) => Promise<Partial<MonitorData>>
 
 async function execCommand(sshManager: SSHManager, sessionId: string, command: string, timeoutMs = 3000): Promise<string> {
@@ -226,27 +191,13 @@ async function collectMemory(sessionId: string, sshManager: SSHManager): Promise
   return { memory }
 }
 
-async function collectDisk(sessionId: string, sshManager: SSHManager): Promise<Partial<MonitorData>> {
-  const dfOut = await execCommand(sshManager, sessionId, 'df -k 2>/dev/null || echo ""')
-  if (!dfOut.trim()) return { disk: [] }
-
-  const lines = dfOut.trim().split('\n').slice(1)
-  const disk: MonitorData['disk'] = []
-
-  for (const line of lines) {
-    const parts = line.split(/\s+/)
-    if (parts.length < 6) continue
-    const filesystem = parts[0]
-    const total = parseInt(parts[1]) * 1024
-    const used = parseInt(parts[2]) * 1024
-    const available = parseInt(parts[3]) * 1024
-    const mountPoint = parts.slice(5).join(' ')
-    if (mountPoint.startsWith('/dev') || mountPoint.startsWith('/sys') || mountPoint.startsWith('/proc') || mountPoint.startsWith('/run')) continue
-    if (filesystem.startsWith('tmpfs') || filesystem.startsWith('devtmpfs') || filesystem.startsWith('overlay')) continue
-    disk.push({ filesystem, total, used, available, mountPoint })
-  }
-
-  return { disk }
+async function collectDisk(sessionId: string, sshManager: SSHManager, _cacheKey: string, collectInodes: boolean): Promise<Partial<MonitorData>> {
+  const [blocks, inodes] = await Promise.all([
+    execCommand(sshManager, sessionId, 'LC_ALL=C df -Pk 2>/dev/null'),
+    collectInodes ? execCommand(sshManager, sessionId, 'LC_ALL=C df -Pi 2>/dev/null') : '',
+  ])
+  const disk = parseDiskUsage(blocks, inodes)
+  return disk ? { disk } : {}
 }
 
 async function collectProcesses(sessionId: string, sshManager: SSHManager): Promise<Partial<MonitorData>> {
@@ -279,8 +230,15 @@ const COLLECTORS: { key: keyof MonitorData; fn: CollectorFn }[] = [
 ]
 
 export class MonitorCollector {
-  private timers: Map<string, { fast: ReturnType<typeof setInterval>; normal: ReturnType<typeof setInterval>; slow?: ReturnType<typeof setInterval>; intervalMs: number; reschedule: (intervalMs: number) => void }> = new Map()
-  private alertOnly = new Set<string>()
+  private timers = new Map<string, {
+    fast: ReturnType<typeof setInterval>
+    normal: ReturnType<typeof setInterval>
+    slow?: ReturnType<typeof setInterval>
+    intervalMs: number
+    alertsOnly: boolean
+    diskCollection?: DiskCollection
+    reschedule: (intervalMs: number) => void
+  }>()
   private data: Map<string, MonitorData> = new Map()
   private systemInfoDone: Set<string> = new Set()
   private collecting: Map<string, Set<keyof MonitorData>> = new Map()
@@ -295,8 +253,10 @@ export class MonitorCollector {
     this.onData = onData
   }
 
-  start(connectionId: string, sessionId: string, intervalMs: number, alertsOnly = false) {
-    if (this.timers.has(connectionId) && this.alertOnly.has(connectionId) !== alertsOnly) this.stop(connectionId)
+  start(connectionId: string, sessionId: string, intervalMs: number, alertsOnly = false, alertDiskCollection?: DiskCollection) {
+    const diskCollection = alertsOnly ? alertDiskCollection : 'space-and-inodes'
+    const previousTimers = this.timers.get(connectionId)
+    if (previousTimers && (previousTimers.alertsOnly !== alertsOnly || previousTimers.diskCollection !== diskCollection)) this.stop(connectionId)
     const previousExec = this.execSession.get(connectionId)
     if (previousExec && previousExec !== sessionId) {
       this.sessionToConnection.delete(previousExec)
@@ -344,41 +304,49 @@ export class MonitorCollector {
         for (const collector of COLLECTORS) {
           if (!keysToCollect.includes(collector.key)) continue
           try {
-            const partial = await collector.fn(execId, this.sshManager, connectionId)
+            const partial = await collector.fn(execId, this.sshManager, connectionId, diskCollection === 'space-and-inodes')
             if (this.data.get(connectionId) !== current) return
+            if (collector.key === 'disk') {
+              const failed = partial.disk === undefined
+              if (failed !== (current.diskSampleFailed === true)) {
+                current.diskSampleFailed = failed
+                updated.push('diskSampleFailed')
+              }
+            }
+            if (!(collector.key in partial)) continue
             Object.assign(current, partial)
             updated.push(collector.key)
           } catch {}
         }
-        if (this.data.get(connectionId) !== current) return
+        if (this.data.get(connectionId) !== current || !updated.length) return
         current.timestamp = Date.now()
         this.onData(connectionId, { ...current }, updated)
       } finally {
         for (const key of keysToCollect) running.delete(key)
-        if (running.size === 0) this.collecting.delete(connectionId)
+        if (running.size === 0 && this.collecting.get(connectionId) === running) this.collecting.delete(connectionId)
       }
     }
 
     const timers = {
       fast: setInterval(() => collect(['cpu']), fast),
       normal: setInterval(() => collect(alertsOnly ? ['memory'] : ['memory', 'processes']), normal),
-      slow: alertsOnly ? undefined : setInterval(() => collect(['disk']), slow),
+      slow: diskCollection ? setInterval(() => collect(['disk']), slow) : undefined,
       intervalMs,
+      alertsOnly,
+      diskCollection,
       reschedule: (next: number) => {
         clearInterval(timers.fast)
         clearInterval(timers.normal)
         if (timers.slow) clearInterval(timers.slow)
         timers.fast = setInterval(() => collect(['cpu']), next)
         timers.normal = setInterval(() => collect(alertsOnly ? ['memory'] : ['memory', 'processes']), Math.round(next * 2.5))
-        timers.slow = alertsOnly ? undefined : setInterval(() => collect(['disk']), Math.round(next * 6))
+        timers.slow = diskCollection ? setInterval(() => collect(['disk']), Math.round(next * 6)) : undefined
         timers.intervalMs = next
       },
     }
     this.timers.set(connectionId, timers)
-    if (alertsOnly) this.alertOnly.add(connectionId)
-    else this.alertOnly.delete(connectionId)
-
-    collect(alertsOnly ? ['cpu', 'memory'] : ['cpu', 'memory', 'disk', 'processes'])
+    collect(alertsOnly ? ['cpu', 'memory'] : ['cpu', 'memory', 'processes'])
+    if (diskCollection) collect(['disk'])
     if (!alertsOnly && !this.systemInfoDone.has(connectionId)) {
       this.systemInfoDone.add(connectionId)
       collectSystemInfo(sessionId, this.sshManager).then(info => {
@@ -405,7 +373,6 @@ export class MonitorCollector {
       if (timers.slow) clearInterval(timers.slow)
       this.timers.delete(connectionId)
     }
-    this.alertOnly.delete(connectionId)
     const execId = this.execSession.get(connectionId)
     if (execId) this.sessionToConnection.delete(execId)
     this.execSession.delete(connectionId)

@@ -499,6 +499,12 @@ async function copyText(text: string, key: string) {
           <div class="chat-failure-detail">{{ message.failure.detail }}</div>
           <div v-if="message.failure.code" class="chat-failure-detail"><code>{{ message.failure.code }}</code></div>
         </details>
+        <button
+          v-if="message.id === latestReplyId && !loading && (message.content.trim() || message.toolRuns?.length)"
+          type="button"
+          class="ui-btn ui-btn-ghost ui-btn-xs"
+          @click="emit('retry', message.id)"
+        >{{ t('ai.continueInterrupted') }}</button>
       </div>
       <AiActivityStatus v-if="message.streaming" :activity="message.activity" :created-at="message.createdAt" :stopping="stopping" />
       </template>

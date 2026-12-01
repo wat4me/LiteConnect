@@ -65,6 +65,8 @@ const alertButtonHint = computed(() => [
   t('monitor.alertSettings'),
   alertRule.value.enabled ? t('monitor.alertStatusOn') : '',
   t('monitor.thresholdHint', { cpu: alertRule.value.cpuThreshold, memory: alertRule.value.memoryThreshold }),
+  alertRule.value.enabled && alertRule.value.diskEnabled ? `${t('monitor.alertDiskThreshold')} ${alertRule.value.diskThreshold}%` : '',
+  alertRule.value.enabled && alertRule.value.inodeEnabled ? `${t('monitor.alertInodeThreshold')} ${alertRule.value.inodeThreshold}%` : '',
 ].filter(Boolean).join(' · '))
 
 const MONITOR_SECTIONS_KEY = 'LiteConnect.monitor.sections.v1'
@@ -112,14 +114,14 @@ const HEALTH_WARN_AT = 70
 const HEALTH_DANGER_AT = 90
 const ALERT_LEAD_PERCENT = 20
 
-/** Fixed reference marks for disk / swap, which never trigger notifications. */
+/** Reference marks for resources without an active alert rule. */
 function healthColor(percent: number): string {
   if (percent >= HEALTH_DANGER_AT) return 'var(--danger)'
   if (percent >= HEALTH_WARN_AT) return 'var(--warning)'
   return 'var(--success)'
 }
 
-/** CPU / memory bars follow the per-host alert rule, so red means "will notify". */
+/** Alert marks follow the per-host thresholds. */
 function alertColor(percent: number, threshold: number): string {
   if (percent >= threshold) return 'var(--danger)'
   if (percent >= threshold - ALERT_LEAD_PERCENT) return 'var(--warning)'
@@ -132,14 +134,24 @@ function processColor(percent: number): string {
   return 'inherit'
 }
 
-const cpuBarStyle = computed(() => ({
-  '--bar-warn': `${Math.max(0, alertRule.value.cpuThreshold - ALERT_LEAD_PERCENT)}%`,
-  '--bar-danger': `${alertRule.value.cpuThreshold}%`,
-}))
-const memoryBarStyle = computed(() => ({
-  '--bar-warn': `${Math.max(0, alertRule.value.memoryThreshold - ALERT_LEAD_PERCENT)}%`,
-  '--bar-danger': `${alertRule.value.memoryThreshold}%`,
-}))
+function alertBarStyle(threshold: number | undefined) {
+  if (threshold === undefined) return undefined
+  return {
+    '--bar-warn': `${Math.max(0, threshold - ALERT_LEAD_PERCENT)}%`,
+    '--bar-danger': `${threshold}%`,
+  }
+}
+
+const cpuBarStyle = computed(() => alertBarStyle(alertRule.value.cpuThreshold))
+const memoryBarStyle = computed(() => alertBarStyle(alertRule.value.memoryThreshold))
+const diskThreshold = computed(() => alertRule.value.enabled && alertRule.value.diskEnabled ? alertRule.value.diskThreshold : undefined)
+const inodeThreshold = computed(() => alertRule.value.enabled && alertRule.value.inodeEnabled ? alertRule.value.inodeThreshold : undefined)
+const diskBarStyle = computed(() => alertBarStyle(diskThreshold.value))
+const inodeBarStyle = computed(() => alertBarStyle(inodeThreshold.value))
+
+function diskColor(percent: number, threshold: number | undefined): string {
+  return threshold === undefined ? healthColor(percent) : alertColor(percent, threshold)
+}
 
 function usagePercent(used: number, total: number): number {
   return total > 0 ? Math.round((used / total) * 100) : 0
@@ -156,7 +168,7 @@ const swapPercent = computed(() => {
 })
 const diskMaxPercent = computed(() => {
   if (!data.value || data.value.disk.length === 0) return -1
-  return Math.max(...data.value.disk.map((d) => usagePercent(d.used, d.total)))
+  return Math.max(...data.value.disk.map(d => d.usagePercent))
 })
 
 // Expanded sections are persisted across hosts and sessions; the shared collector handles data.
@@ -302,25 +314,39 @@ const diskMaxPercent = computed(() => {
       <div class="monitor-section" v-if="expandedSections.disk">
         <button type="button" class="section-header" :aria-expanded="true" @click="toggleSection('disk')">
           <span class="section-title">{{ t('monitor.disk') }}</span>
-          <span class="section-value" :style="{ color: diskMaxPercent >= 0 ? healthColor(diskMaxPercent) : 'var(--text-secondary)' }">{{ diskMaxPercent >= 0 ? diskMaxPercent + '%' : '--' }}</span>
+          <span class="section-value" :style="{ color: diskMaxPercent >= 0 ? diskColor(diskMaxPercent, diskThreshold) : 'var(--text-secondary)' }">{{ diskMaxPercent >= 0 ? diskMaxPercent + '%' : '--' }}</span>
           <AppIcon name="chevron-down" size="xs" class="section-toggle" />
         </button>
         <div class="section-body">
-          <div v-if="data.disk.length === 0" class="info-row">{{ t('monitor.noData') }}</div>
-          <div v-for="(d, i) in data.disk" :key="i" class="disk-item">
+          <div v-if="data.diskSampleFailed" class="info-row disk-sample-warning">{{ t(data.disk.length ? 'monitor.diskSampleStale' : 'monitor.diskSampleFailed') }}</div>
+          <div v-else-if="data.disk.length === 0" class="info-row">{{ t('monitor.noData') }}</div>
+          <div v-for="d in data.disk" :key="d.mountPoint" class="disk-item">
             <div class="disk-header">
-              <span class="disk-mount">{{ d.mountPoint }}</span>
-              <span class="disk-percent" :style="{ color: healthColor(usagePercent(d.used, d.total)) }">{{ usagePercent(d.used, d.total) }}% · {{ formatBytes(d.used) }} / {{ formatBytes(d.total) }}</span>
+              <span class="disk-mount" :title="`${d.mountPoint} · ${d.filesystem}`">{{ d.mountPoint }}</span>
+              <span class="disk-percent" :style="{ color: diskColor(d.usagePercent, diskThreshold) }">{{ d.usagePercent }}%</span>
             </div>
-            <div class="progress-bar">
-              <div class="progress-fill" :style="{ width: `${usagePercent(d.used, d.total)}%`, backgroundColor: healthColor(usagePercent(d.used, d.total)) }"></div>
+            <div class="progress-bar" :style="diskBarStyle">
+              <div class="progress-fill" :style="{ width: `${Math.min(d.usagePercent, 100)}%`, backgroundColor: diskColor(d.usagePercent, diskThreshold) }"></div>
+            </div>
+            <div class="disk-details">
+              <span>{{ formatBytes(d.used) }} / {{ formatBytes(d.total) }}</span>
+              <span>{{ t('monitor.available', { size: formatBytes(d.available) }) }}</span>
+            </div>
+            <div v-if="d.inodeUsagePercent !== undefined" class="disk-inodes">
+              <div class="disk-details">
+                <span>{{ t('monitor.diskInodeUsage') }}</span>
+                <span :style="{ color: diskColor(d.inodeUsagePercent, inodeThreshold) }">{{ d.inodeUsagePercent }}%</span>
+              </div>
+              <div class="progress-bar" :style="inodeBarStyle">
+                <div class="progress-fill" :style="{ width: `${Math.min(d.inodeUsagePercent, 100)}%`, backgroundColor: diskColor(d.inodeUsagePercent, inodeThreshold) }"></div>
+              </div>
             </div>
           </div>
         </div>
       </div>
       <button v-else type="button" class="section-header collapsed" :aria-expanded="false" @click="toggleSection('disk')">
         <span class="section-title">{{ t('monitor.disk') }}</span>
-        <span class="section-value" :style="{ color: diskMaxPercent >= 0 ? healthColor(diskMaxPercent) : 'var(--text-secondary)' }">{{ diskMaxPercent >= 0 ? diskMaxPercent + '%' : '--' }}</span>
+        <span class="section-value" :style="{ color: diskMaxPercent >= 0 ? diskColor(diskMaxPercent, diskThreshold) : 'var(--text-secondary)' }">{{ diskMaxPercent >= 0 ? diskMaxPercent + '%' : '--' }}</span>
         <AppIcon name="chevron-right" size="xs" class="section-toggle" />
       </button>
 
@@ -588,7 +614,7 @@ const diskMaxPercent = computed(() => {
   margin: 2px 0;
 }
 
-/* Ticks follow the per-host alert thresholds for CPU/memory; disk/swap keep 70/90 reference marks. */
+/* Bars use the reference marks when no alert threshold is set. */
 .progress-bar::after {
   content: '';
   position: absolute;
@@ -630,7 +656,28 @@ const diskMaxPercent = computed(() => {
 }
 
 .disk-item {
-  margin-bottom: 6px;
+  padding: 7px 0;
+}
+
+.disk-sample-warning {
+  color: var(--warning);
+}
+
+.disk-item + .disk-item {
+  border-top: 1px solid var(--border-color);
+}
+
+.disk-details {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 8px;
+  color: var(--text-secondary);
+  font-size: var(--font-caption);
+}
+
+.disk-inodes {
+  margin-top: 6px;
 }
 
 .disk-header {

@@ -282,6 +282,8 @@ export function normalizeAiHistoryRecord(record: any): AiHistoryRecord {
     id: typeof record.id === 'string' && record.id ? record.id : `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     role: record.role,
     content,
+    ...(record.role === 'user' && typeof record.continuesReplyId === 'string' && record.continuesReplyId.length <= 128 && record.continuesReplyId
+      ? { continuesReplyId: record.continuesReplyId } : {}),
     backgroundNotice: typeof record.backgroundNotice === 'string' ? record.backgroundNotice.slice(0, 32000) : undefined,
     ...(record.role === 'user' && record.images?.length ? { images: normalizeAiImages(record.images, t) } : {}),
     reasoningContent,

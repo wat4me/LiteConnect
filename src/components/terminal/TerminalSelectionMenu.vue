@@ -45,7 +45,14 @@ const { t } = useI18n()
         <AppIcon name="copy" size="sm" />
         <span>{{ t('terminal.copy') }}</span>
       </button>
-      <button type="button" class="ui-menu-item" @click="emit('paste')">
+      <button
+        type="button"
+        class="ui-menu-item"
+        data-terminal-menu-action="paste"
+        :disabled="readOnly"
+        :title="readOnly ? t('terminal.readOnlyTitle') : undefined"
+        @click="emit('paste')"
+      >
         <AppIcon name="paste" size="sm" />
         <span>{{ t('terminal.paste') }}</span>
       </button>
@@ -71,6 +78,7 @@ const { t } = useI18n()
       </button>
       <button
         class="ui-menu-item"
+        data-terminal-menu-action="toggle-read-only"
         :class="{ active: readOnly }"
         :title="t('terminal.readOnlyTitle')"
         @click="emit('toggle-read-only')"

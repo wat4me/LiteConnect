@@ -8,6 +8,35 @@ vi.mock('../../i18n', () => ({ t: (key: string) => key }))
 vi.mock('element-plus/es/components/message/index', () => ({ ElMessage: { warning: vi.fn() } }))
 afterEach(() => vi.unstubAllGlobals())
 
+it('continues an interrupted reply without deleting the draft or tool records', async () => {
+  const sessionId = 'continue-interrupted'
+  const append = vi.fn(async () => {})
+  const replace = vi.fn()
+  const stream = vi.fn(async (_requestId: string, messages: Array<{ role: string; content: string }>) => {
+    expect(messages.map(message => message.content).join('\n')).toContain('Unfinished report')
+    expect(messages.map(message => message.content).join('\n')).toContain('tool-returned-result')
+    expect(messages.map(message => message.content).join('\n')).not.toContain('Private reasoning')
+    return { content: 'Resumed output' }
+  })
+  vi.stubGlobal('window', { LiteConnect: {
+    appendAiSessionHistory: append, aiSaveConversation: replace, aiChatStream: stream, onAiChatStream: () => () => {},
+  } })
+  const chat = useAiChat()
+  const state = chat.getSessionState(sessionId)
+  state.activeThreadId = 'thread'
+  state.messages.push(
+    { id: 'user', role: 'user', content: 'Update the service', createdAt: 1 },
+    { id: 'interrupted', role: 'assistant', content: 'Unfinished report', reasoningContent: 'Private reasoning', createdAt: 2,
+      error: true, status: 'error', toolRuns: [{ id: 'call', name: 'exec', args: '{}', content: 'changed', isError: false, status: 'done' }] },
+  )
+  expect(await chat.retryMessage(sessionId, 'interrupted', () => {})).toBe(true)
+  expect(stream).toHaveBeenCalledOnce()
+  expect(append).toHaveBeenCalledWith(sessionId, expect.objectContaining({ role: 'user', continuesReplyId: 'interrupted' }), 'thread')
+  expect(replace).not.toHaveBeenCalled()
+  expect(state.messages[1]).toMatchObject({ id: 'interrupted', error: true, toolRuns: [{ id: 'call', status: 'done' }] })
+  expect(state.messages.at(-1)?.content).toBe('Resumed output')
+})
+
 it('separates the legacy fetch error from progress text after a tool run', () => {
   const record: AiHistoryRecord = {
     id: 'legacy', role: 'assistant', createdAt: 1, error: true,

@@ -35,7 +35,7 @@ it('cannot open a listener after shutdown while token initialization is pending'
   finish()
   await starting; await stopping
   expect(mocks.create).not.toHaveBeenCalled()
-  expect(gateway.getStatus().listening).toBe(false)
+  expect((await gateway.getStatus()).listening).toBe(false)
 })
 
 it('serializes concurrent starts and releases the old listener before replacement', async () => {
@@ -44,11 +44,11 @@ it('serializes concurrent starts and releases the old listener before replacemen
   expect(handles).toHaveLength(3)
   expect(handles[0].close).toHaveBeenCalledOnce()
   expect(handles[1].close).toHaveBeenCalledOnce()
-  expect(gateway.getStatus().listening).toBe(true)
+  expect((await gateway.getStatus()).listening).toBe(true)
   await gateway.dispose()
   await gateway.dispose()
   expect(handles[2].close).toHaveBeenCalledOnce()
-  expect(gateway.getStatus().listening).toBe(false)
+  expect((await gateway.getStatus()).listening).toBe(false)
   await expect(gateway.start()).rejects.toThrow('disposed')
 })
 
@@ -62,7 +62,7 @@ it('a reversible stop invalidates token-delayed startup and permits a later expl
   finish(); await starting
   expect(mocks.create).not.toHaveBeenCalled()
   await gateway.start()
-  expect(gateway.getStatus().listening).toBe(true)
+  expect((await gateway.getStatus()).listening).toBe(true)
   await gateway.dispose()
 })
 

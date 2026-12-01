@@ -19,6 +19,7 @@ const connections: Connection[] = Array.from({ length: 15 }, (_, index) => ({
   updatedAt: 1,
 }))
 let newSessionCount = 0
+const terminalWrites: { id: string; text: string }[] = []
 const unsubscribe = () => () => {}
 
 window.LiteConnect = {
@@ -40,7 +41,8 @@ window.LiteConnect = {
   getAutoReconnectEnabled: async () => false,
   getAutoReconnectMaxRetries: async () => 5,
   onRuntimeSettingsChanged: unsubscribe,
-  sshWrite: () => {},
+  sshWrite: (id: string, text: string) => { terminalWrites.push({ id, text }) },
+  clipboardReadText: async () => 'clipboard-text',
   sshResize: () => {},
   sshSetOutputPaused: () => {},
   sshTakeStartupNotices: async () => [],
@@ -103,6 +105,7 @@ const latencyMap = { 'host-0': 66, 'host-1': 185, 'host-13': 238, 'host-14': 66 
   },
   setTheme: theme.setTheme,
   connect: createSession,
+  terminalWrites,
   state: () => ({ active: activeGroupId.value, session: activeSession.value?.id, count: groups.value.length }),
 }
 </script>

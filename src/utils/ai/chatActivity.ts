@@ -1,10 +1,11 @@
 import type { AiChatStreamPayload } from '@shared/types/ai'
 
-export type AiActivityPhase = 'requesting' | 'waiting' | 'reasoning' | 'responding' | 'tool-input' | 'tool-prepare' | 'tool' | 'approval' | 'question' | 'compacting'
+export type AiActivityPhase = 'requesting' | 'retrying' | 'waiting' | 'reasoning' | 'responding' | 'tool-input' | 'tool-prepare' | 'tool' | 'approval' | 'question' | 'compacting'
 export type AiChatActivity = {
   phase: AiActivityPhase
   phaseStartedAt: number
   lastActivityAt: number
+  retry?: Pick<Extract<AiChatStreamPayload, { type: 'model-retry' }>['value'], 'attempt' | 'limit'>
 }
 
 export const AI_OUTPUT_QUIET_MS = 8_000
@@ -20,6 +21,10 @@ export function advanceChatActivity(
   let phase: AiActivityPhase
   switch (payload.type) {
     case 'model-status': phase = payload.value; break
+    case 'model-retry': return {
+      phase: 'retrying', phaseStartedAt: now, lastActivityAt: now,
+      retry: { attempt: payload.value.attempt, limit: payload.value.limit },
+    }
     case 'reasoning':
     case 'content':
       if (!payload.value) return activity
@@ -37,7 +42,7 @@ export function advanceChatActivity(
 
 export function chatActivityDisplay(activity: AiChatActivity, now: number) {
   const quietMs = Math.max(0, now - activity.lastActivityAt)
-  const modelPhase = ['requesting', 'waiting', 'reasoning', 'responding', 'tool-input'].includes(activity.phase)
+  const modelPhase = ['requesting', 'retrying', 'waiting', 'reasoning', 'responding', 'tool-input'].includes(activity.phase)
   const staleOutput = ['reasoning', 'responding', 'tool-input'].includes(activity.phase) && quietMs >= AI_OUTPUT_QUIET_MS
   return {
     phase: staleOutput ? 'waiting' as const : activity.phase,

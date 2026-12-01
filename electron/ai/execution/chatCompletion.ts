@@ -2,7 +2,7 @@ import type { AiResolvedConfig } from '../../../shared/types/ai'
 import { assertAiImageCapability } from '../../../shared/aiImages'
 import { isContextLengthError, isOutputLimitError, MIN_OUTPUT_RESERVE_TOKENS, resolveContextWindowTokens } from '../../../shared/aiContext'
 import { t } from '../../i18n/index'
-import { AiProviderError, fetchAiResponse, readAiResponseJson, readHttpErrorMessage } from '../providers/http'
+import { AiProviderError, createAiRequestWithRetries, readAiResponseJson, readHttpErrorMessage } from '../providers/http'
 import { getAiProviderAdapter } from '../providers/registry'
 import { packRequestMessages } from './requestContext'
 import { resolveAiContextBudget } from '../../../shared/aiContextPressure'
@@ -14,6 +14,7 @@ export async function runAiChatCompletion(
   signal?: AbortSignal,
   extraSystem?: string,
   systemMaxTokens?: number,
+  fetchRequest = createAiRequestWithRetries().fetchRequest,
 ) {
   const provider = getAiProviderAdapter(settings.protocol)
   const chatMessages = validateAiMessages(messages, t)
@@ -26,7 +27,7 @@ export async function runAiChatCompletion(
   let outputCap = resolveAiContextBudget(settings).outputReserveTokens
   const postChat = (packed: ReturnType<typeof packRequestMessages>) => {
     const request = provider.buildRequest(settings, packed, { maxTokens: outputCap })
-    return fetchAiResponse(request.url, {
+    return fetchRequest(request.url, {
       method: 'POST',
       signal,
       headers: request.headers,

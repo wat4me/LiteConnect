@@ -31,6 +31,23 @@ function checkpoint(throughMessageId: string): AiContextCheckpoint {
 }
 
 describe('AI context compaction helpers', () => {
+  it('keeps a continued draft and its execution evidence across checkpoints', () => {
+    const records = [
+      record('m1', 'user', 'old question'),
+      record('m2', 'assistant', 'old answer', { status: 'completed' }),
+      record('m3', 'user', 'run the update'),
+      record('m4', 'assistant', 'unfinished update report', { status: 'error',
+        toolRuns: [{ id: 'tool', name: 'exec', args: '{}', content: 'recorded exit code', status: 'done', isError: false }] }),
+      record('m5', 'user', 'continue', { continuesReplyId: 'm4' }),
+    ]
+    const plan = selectAiCompactionPlan(records, undefined, 32_000, 8)
+    expect(plan?.throughMessageId).toBe('m2')
+    const messages = projectAiHistoryForContext(records, checkpoint('m4'))
+    expect(messages.map(message => message.content).join('\n')).toContain('recorded exit code')
+    expect(messages.map(message => message.content).join('\n')).toContain('unfinished update report')
+    expect(messages.at(-1)).toEqual({ role: 'user', content: 'continue' })
+  })
+
   it('can summarize an oversized previous turn while retaining the new question', () => {
     const records = [record('m1', 'user', 'inspect'), record('m2', 'assistant', 'x'.repeat(200000), { status: 'completed' }), record('m3', 'user', 'continue')]
     const plan = selectAiCompactionPlan(records, undefined, 32000, 4000)

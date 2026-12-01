@@ -21,6 +21,7 @@ import { appendFinalAssistantTurn, validateAiMessages } from '../../../shared/ai
 import { compactAiLiveMessages, maybeCompactAiContext } from './contextCompaction'
 import { aiToolSchemaTokens, measureAiContextPressure, resolveAiContextBudget } from '../../../shared/aiContextPressure'
 import { getAiProviderAdapter } from '../providers/registry'
+import type { AiProviderRequest } from '../providers/types'
 import { createAiStreamControl, clearPendingToolApprovals, clearPendingUserQuestions } from '../tools/streamControl'
 import { executeAiToolCall } from '../tools/toolExecution'
 import type { AiToolApprovalObserver } from '../tools/toolExecutionContext'
@@ -36,7 +37,7 @@ import type {
 } from '../../../shared/types/ai'
 import type { SshMcpRuntime } from '../../mcp/runtime'
 import type { McpTransferContext } from '../../mcp/ports'
-import { AiProviderError, fetchAiResponse, readHttpErrorMessage } from '../providers/http'
+import { AiProviderError, createAiRequestWithRetries, readHttpErrorMessage } from '../providers/http'
 import { buildAiRequestEnvironment, packRequestMessages } from './requestContext'
 import { AI_QUESTION_TOOL } from '../../../shared/aiQuestions'
 import { AI_LOAD_TOOLS, aiToolGroupsFromHistory, normalizeAiToolGroups, type AiToolGroup } from '../../../shared/aiToolCatalog'
@@ -155,29 +156,8 @@ export async function runAiChatStream(opts: {
 
   // A provider may cap output lower than the model advertises; a retry lowers this value.
   let outputCap = resolveAiContextBudget(settings).outputReserveTokens
-  const requestStream = (includeUsage: boolean, msgs: AiChatMessage[], withTools: boolean) => {
-    const request = provider.buildRequest(settings, msgs, { stream: true, includeUsage, tools: withTools ? tools : undefined, maxTokens: outputCap })
-    return fetchAiResponse(request.url, {
-      method: 'POST',
-      headers: request.headers,
-      body: request.body,
-      signal: abortController.signal,
-    })
-  }
-
-  const openStream = async (msgs: AiChatMessage[], withTools: boolean) => {
-    send({ type: 'model-status', value: 'requesting' })
-    let response = await requestStream(true, msgs, withTools)
-    if (provider.supportsStreamUsageOption && !response.ok && (response.status === 400 || response.status === 422)) {
-      const detail = await readHttpErrorMessage(response.clone(), '')
-      if (/stream[_\s-]?options|include[_\s-]?usage/i.test(detail)) {
-        response = await requestStream(false, msgs, withTools)
-      }
-    }
-    return response
-  }
-
   let streamAccepted = false
+  let roundRetries: ReturnType<typeof createAiRequestWithRetries> | undefined
   const receivedBackgroundMessages: AiChatMessage[] = []
   try {
     let apiMessages: AiChatMessage[] = packedMessages
@@ -240,15 +220,38 @@ export async function runAiChatStream(opts: {
       else apiMessages = packMessages(apiMessages)
       reportPressure(apiMessages)
 
+      roundRetries = createAiRequestWithRetries(send)
+      const { fetchRequest, waitForStreamRetry } = roundRetries
+      const sendRequest = (request: AiProviderRequest) => fetchRequest(request.url, {
+        method: 'POST', headers: request.headers, body: request.body, signal: abortController.signal,
+      })
+      const openStream = async (msgs: AiChatMessage[], withTools: boolean) => {
+        const buildRequest = (includeUsage: boolean) => provider.buildRequest(settings, msgs, {
+          stream: true, includeUsage, tools: withTools ? tools : undefined, maxTokens: outputCap,
+        })
+        send({ type: 'model-status', value: 'requesting' })
+        let request = buildRequest(true)
+        let response = await sendRequest(request)
+        if (provider.supportsStreamUsageOption && !response.ok && (response.status === 400 || response.status === 422)) {
+          const detail = await readHttpErrorMessage(response.clone(), '')
+          if (/stream[_\s-]?options|include[_\s-]?usage/i.test(detail)) {
+            request = buildRequest(false)
+            response = await sendRequest(request)
+          }
+        }
+        return { response, request }
+      }
+
       streamAccepted = false
-      let response = await openStream(apiMessages, toolsEnabled)
+      let opened = await openStream(apiMessages, toolsEnabled)
       let failure = ''
       // Every branch is guarded, so the loop only walks the recovery steps that apply.
-      for (let attempt = 0; !response.ok && attempt < 8; attempt++) {
+      for (let attempt = 0; !opened.response.ok && attempt < 8; attempt++) {
+        const { response } = opened
         failure = await readHttpErrorMessage(response, `AI request failed (${response.status})`)
         if (toolsEnabled && !receivedToolCall && looksLikeToolsUnsupported(failure)) {
           toolsEnabled = false
-          response = await openStream(apiMessages, false)
+          opened = await openStream(apiMessages, false)
           continue
         }
         if (isContextLengthError(failure) && !overflowRecovered) {
@@ -258,75 +261,89 @@ export async function runAiChatStream(opts: {
           const smaller = measureAiContextPressure({ ...settings, extraSystem: requestSystem(), toolSchemaTokens: aiToolSchemaTokens(toolsEnabled ? tools : undefined), messages: recovered }).usedTokens < before
           apiMessages = packMessages(recovered, smaller ? undefined : Math.max(4_096, Math.floor(resolveContextWindowTokens(settings.model, settings.contextWindowTokens) / 2)))
           reportPressure(apiMessages)
-          response = await openStream(apiMessages, toolsEnabled)
+          opened = await openStream(apiMessages, toolsEnabled)
           continue
         }
         if (isOutputLimitError(failure) && outputCap > MIN_OUTPUT_RESERVE_TOKENS) {
           const reduced = Math.max(MIN_OUTPUT_RESERVE_TOKENS, Math.floor(outputCap / 2))
           if (reduced < outputCap) {
             outputCap = reduced
-            response = await openStream(apiMessages, toolsEnabled)
+            opened = await openStream(apiMessages, toolsEnabled)
             continue
           }
         }
         break
       }
-      if (!response.ok) {
-        const status = response.status
-        throw new AiProviderError({ kind: 'http', status, detail: await readHttpErrorMessage(response, failure || `AI request failed (${status})`) })
-      }
-      streamAccepted = true
-      const usageIndex = usageRequests.push(undefined) - 1
-      reportUsage()
-      send({ type: 'model-status', value: 'waiting' })
+      let { response } = opened
+      let completedRound
+      // Discard a failed attempt before replaying the accepted request. Tool dispatch stays outside this loop.
+      for (;;) {
+        if (!response.ok) {
+          const status = response.status
+          throw new AiProviderError({ kind: 'http', status, detail: await readHttpErrorMessage(response, failure || `AI request failed (${status})`) })
+        }
+        streamAccepted = true
+        const usageIndex = usageRequests.push(undefined) - 1
+        reportUsage()
+        send({ type: 'model-status', value: 'waiting' })
 
-      let roundContent = ''
-      let roundReasoning = ''
-      let firstOutputAt: number | undefined
-      let lastOutputAt = 0
-      lastRoundMessage = { role: 'assistant', content: '' }
-      const toolAcc = new Map<number, AccumulatedToolCall>()
-      const roundMessage = await provider.readStream(settings, response, (delta, receivedAt) => {
-        if (abortController.signal.aborted) return
-        const contentDelta = delta.content
-        const reasoningDelta = delta.reasoning
-        const chunkUsage = delta.usage
-        if (contentDelta || reasoningDelta || delta.toolInput || delta.toolCalls?.length) {
-          firstOutputAt ??= receivedAt
-          lastOutputAt = receivedAt
-        }
-        accumulateToolCallDeltas(toolAcc, delta.toolCalls)
-        if (delta.toolInput || delta.toolCalls?.length) {
-          receivedToolCall = true
-          send({ type: 'model-status', value: 'tool-input' })
+        let roundContent = ''
+        let roundReasoning = ''
+        let firstOutputAt: number | undefined
+        let lastOutputAt = 0
+        const toolAcc = new Map<number, AccumulatedToolCall>()
+        let roundMessage: AiChatMessage
+        try {
+          roundMessage = await provider.readStream(settings, response, (delta, receivedAt) => {
+            if (abortController.signal.aborted) return
+            const contentDelta = delta.content
+            const reasoningDelta = delta.reasoning
+            const chunkUsage = delta.usage
+            if (contentDelta || reasoningDelta || delta.toolInput || delta.toolCalls?.length) {
+              firstOutputAt ??= receivedAt
+              lastOutputAt = receivedAt
+            }
+            accumulateToolCallDeltas(toolAcc, delta.toolCalls)
+            if (delta.toolInput || delta.toolCalls?.length) {
+              receivedToolCall = true
+              send({ type: 'model-status', value: 'tool-input' })
+            }
+            if (reasoningDelta) {
+              roundReasoning += reasoningDelta
+              send({ type: 'reasoning', value: reasoningDelta })
+            }
+            if (contentDelta) {
+              roundContent += contentDelta
+              send({ type: 'content', value: contentDelta })
+            }
+            if (chunkUsage) {
+              usageRequests[usageIndex] = chunkUsage
+              reportUsage()
+            }
+          }, abortController.signal)
+        } catch (error) {
+          if (!await waitForStreamRetry(error, abortController.signal, { content: roundContent.length, reasoning: roundReasoning.length })) throw error
+          streamAccepted = false
+          failure = ''
+          response = await sendRequest(opened.request)
+          continue
         }
 
-        if (reasoningDelta) {
-          reasoningContent += reasoningDelta
-          roundReasoning += reasoningDelta
-          send({ type: 'reasoning', value: reasoningDelta })
-        }
-        if (contentDelta) {
-          roundContent += contentDelta
-          send({ type: 'content', value: contentDelta })
-        }
-        if (chunkUsage) {
-          usageRequests[usageIndex] = chunkUsage
+        const roundUsage = usageRequests[usageIndex]
+        const durationMs = Math.round(lastOutputAt - (firstOutputAt ?? lastOutputAt))
+        if (!abortController.signal.aborted && roundUsage?.completionTokens && durationMs > 0) {
+          usageRequests[usageIndex] = { ...roundUsage, streamOutput: { tokens: roundUsage.completionTokens, durationMs } }
           reportUsage()
         }
-      })
-
-      const roundUsage = usageRequests[usageIndex]
-      const durationMs = Math.round(lastOutputAt - (firstOutputAt ?? lastOutputAt))
-      if (!abortController.signal.aborted && roundUsage?.completionTokens && durationMs > 0) {
-        usageRequests[usageIndex] = { ...roundUsage, streamOutput: { tokens: roundUsage.completionTokens, durationMs } }
-        reportUsage()
+        completedRound = { roundMessage, roundContent, roundReasoning, calls: [...toolAcc.values()].filter(c => c.name) }
+        break
       }
 
+      const { roundMessage, roundContent, roundReasoning, calls } = completedRound
       lastRoundMessage = roundMessage
+      reasoningContent += roundReasoning
       if (roundContent.trim()) contentParts.push(roundContent)
 
-      const calls = [...toolAcc.values()].filter((c) => c.name)
       if (!abortController.signal.aborted && (!calls.length || !toolsEnabled) && !roundContent.trim()) {
         throw new Error(t('ai.noMessageContent'))
       }
@@ -440,10 +457,20 @@ export async function runAiChatStream(opts: {
       send({ type: 'done' })
       return { content: '', aborted: true, contextCheckpoint: activeContextCheckpoint }
     }
-    if (!receivedText && !receivedToolCall && streamAccepted && provider.allowsCompletionFallback) {
-      const reply = await runAiChatCompletion(
-        settings, [...contextMessages, ...receivedBackgroundMessages], abortController.signal, requestSystem(),
-      )
+    if (!receivedText && !receivedToolCall && streamAccepted && provider.allowsCompletionFallback && roundRetries) {
+      const signal = abortController.signal
+      const retry = roundRetries
+      let reply
+      try {
+        if (!await retry.waitForFallback(signal)) throw err
+        reply = await runAiChatCompletion(
+          settings, [...contextMessages, ...receivedBackgroundMessages], signal, requestSystem(), undefined, retry.fetchRequest,
+        )
+      } catch (error) {
+        if (!signal.aborted) throw error
+        send({ type: 'done' })
+        return { content: '', aborted: true, contextCheckpoint: activeContextCheckpoint }
+      }
       if (reply.reasoningContent) send({ type: 'reasoning', value: reply.reasoningContent })
       send({ type: 'content', value: reply.content })
       usageRequests.push(reply.usage)

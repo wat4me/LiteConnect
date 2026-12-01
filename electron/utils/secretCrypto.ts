@@ -25,17 +25,17 @@ export type EncryptedSecret = {
  * Encrypt a secret for disk. Empty values stay empty.
  * Never persists a non-empty secret as plaintext.
  */
-export function sealSecret(
+export async function sealSecret(
   value: string,
   opts: {
-    available: boolean
-    encrypt: (plain: string) => string
+    available: () => Promise<boolean>
+    encrypt: (plain: string) => Promise<string>
     unavailableMessage: string
   },
-): EncryptedSecret {
+): Promise<EncryptedSecret> {
   if (!value) return { value: '', encrypted: false }
-  if (!opts.available) {
+  if (!await opts.available()) {
     throw new EncryptionUnavailableError(opts.unavailableMessage)
   }
-  return { value: opts.encrypt(value), encrypted: true }
+  return { value: await opts.encrypt(value), encrypted: true }
 }

@@ -2,6 +2,7 @@ import type { AiChatMessage, AiChatResult, AiChatStreamOptions, AiChatStreamPayl
 import { createAssistantCheckpoint } from './assistantCheckpoint'
 import { t } from '../../i18n/index'
 import { AI_QUESTION_TOOL } from '../../../shared/aiQuestions'
+import { discardAiStreamText } from '../../../shared/aiStreamText'
 import { AiProviderError } from '../providers/http'
 
 /** The main process owns the reply. Publishing is only a best-effort UI projection. */
@@ -39,6 +40,9 @@ export async function runPersistedAiReply(opts: {
       append('reasoning', payload.value)
     } else if (payload.type === 'usage') {
       record.usage = payload.value
+    } else if (payload.type === 'model-retry' && payload.value.discard) {
+      discardAiStreamText(record, payload.value.discard)
+      checkpoint.schedule(true)
     } else if (payload.type === 'tool') {
       const incoming = payload.value
       let run = record.toolRuns!.find(r => r.id === incoming.id)
@@ -61,7 +65,9 @@ export async function runPersistedAiReply(opts: {
         diffPreview: incoming.diffPreview ?? run.diffPreview,
       })
     }
-    if (payload.type !== 'done' && payload.type !== 'compaction' && payload.type !== 'context-pressure') checkpoint.schedule(payload.type === 'tool')
+    if (payload.type !== 'done' && payload.type !== 'compaction' && payload.type !== 'context-pressure' && payload.type !== 'model-retry') {
+      checkpoint.schedule(payload.type === 'tool')
+    }
     // A destroyed/frozen renderer must never make execution or persistence fail.
     try { opts.publish(payload) } catch { /* UI may have gone away */ }
   }

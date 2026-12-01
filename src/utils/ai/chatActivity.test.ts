@@ -4,6 +4,14 @@ import { advanceChatActivity, chatActivityDisplay, type AiChatActivity } from '.
 const initial: AiChatActivity = { phase: 'requesting', phaseStartedAt: 1000, lastActivityAt: 1000 }
 
 describe('AI activity from real stream events', () => {
+  it('tracks each retry and clears it when the stream is accepted', () => {
+    const first = advanceChatActivity(initial, { type: 'model-retry', value: { attempt: 1, limit: 2 } }, 2000)
+    const second = advanceChatActivity(first, { type: 'model-retry', value: { attempt: 2, limit: 2 } }, 3000)
+    expect(second).toEqual({ phase: 'retrying', phaseStartedAt: 3000, lastActivityAt: 3000, retry: { attempt: 2, limit: 2 } })
+    expect(advanceChatActivity(second, { type: 'model-status', value: 'waiting' }, 4000)).toEqual({
+      phase: 'waiting', phaseStartedAt: 4000, lastActivityAt: 4000,
+    })
+  })
   it('shows a pending question without a false model-delay warning', () => {
     const question = advanceChatActivity(initial, { type: 'tool', value: { id: 'q', name: 'ask_user', phase: 'question' } }, 2000, [{ status: 'question' }])
     expect(chatActivityDisplay(question, 120000)).toMatchObject({ phase: 'question', delayed: false })

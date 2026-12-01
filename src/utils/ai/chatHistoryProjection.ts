@@ -49,6 +49,7 @@ export function toHistoryRecord(message: ChatItem): AiHistoryRecord {
     record.completedAt = message.completedAt
   }
   if (message.role === 'user' && message.images?.length) record.images = JSON.parse(JSON.stringify(message.images))
+  if (message.role === 'user' && message.continuesReplyId) record.continuesReplyId = message.continuesReplyId
   if (message.reasoningContent != null && message.reasoningContent !== '') {
     record.reasoningContent = String(message.reasoningContent)
   }
@@ -87,6 +88,7 @@ export function fromHistoryRecord(record: AiHistoryRecord): ChatItem {
     role: record.role,
     content: content || (record.role === 'assistant' && record.status === 'aborted' ? t('ai.stopped') : ''),
     backgroundNotice: record.backgroundNotice,
+    continuesReplyId: record.continuesReplyId,
     images: record.images,
     reasoningContent: record.reasoningContent,
     usage: record.usage,
