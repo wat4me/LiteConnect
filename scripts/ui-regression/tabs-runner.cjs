@@ -163,7 +163,7 @@ app.whenReady().then(async () => {
     assert.equal(tab.bottomEdge, 'rgba(0, 0, 0, 0)')
     assert.ok(tab.topRadius > 0 && tab.bottomRadius === 0 && Math.abs(tab.bottomGap) <= 1, JSON.stringify(tab))
   }
-  const readTitlebarJoin = () => run(`(() => {
+  const measureTitlebarJoin = `(() => {
     const header = document.querySelector('.app-titlebar')
     const workspace = document.querySelector('.app-shell > .workspace')
     const line = getComputedStyle(header, '::before')
@@ -175,7 +175,8 @@ app.whenReady().then(async () => {
       matchesTab: !!tab && getComputedStyle(tab).getPropertyValue('--window-tab-outline').trim()
         === getComputedStyle(header).getPropertyValue('--titlebar-tab-edge').trim(),
     }
-  })()`)
+  })()`
+  const readTitlebarJoin = () => run(measureTitlebarJoin)
   for (const theme of ['dark', 'nord', 'catppuccin-mocha', 'light', 'eyecare', 'solarized-light']) {
     await run(`window.__tabs.setTheme('${theme}')`)
     await tick()
@@ -237,7 +238,13 @@ app.whenReady().then(async () => {
     if (!withHosts) await run('window.__tabs.clearHosts()')
     assert.equal(await run(`!!document.querySelector('[data-host-drop-id]')`), withHosts)
     assert.equal(await run(`document.querySelectorAll('[data-onboarding=quick-connect]').length`), 1)
-    if (!withHosts) assert.deepEqual(await readTitlebarJoin(), { gap: 4, workspaceBorder: 1, seam: 0, matchesTab: false })
+    if (!withHosts) {
+      await wait(`(() => {
+        const { gap, workspaceBorder } = ${measureTitlebarJoin}
+        return gap === 4 && workspaceBorder === 1
+      })()`)
+      assert.deepEqual(await readTitlebarJoin(), { gap: 4, workspaceBorder: 1, seam: 0, matchesTab: false })
+    }
     await run(`document.querySelector('${quickConnect}').click()`)
     await wait(`document.activeElement?.matches('.quick-connect-search-input')`)
     await run(`document.querySelector('${quickConnect}').click()`)
