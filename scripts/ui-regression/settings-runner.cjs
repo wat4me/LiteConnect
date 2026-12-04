@@ -80,7 +80,14 @@ app.whenReady().then(async () => {
   fs.writeFileSync(path.join(artifacts, 'appearance-sizes.png'), (await window.webContents.capturePage()).toPNG())
   await run(`window.__settings.theme(${JSON.stringify(defaultTheme)},'zh-CN')`)
   await run('window.__settings.remoteSnapshot({uiDensity:"standard",uiFontSize:"standard"},["uiDensity","uiFontSize"])')
-  await wait('document.querySelector("#appearance-ui-density").value==="standard" && document.querySelector("#appearance-ui-font-size").value==="standard"')
+  await wait(`(() => {
+    const { uiDensity, uiFontSize } = document.documentElement.dataset
+    const { font, icon } = ${uiSizeExpression}
+    return document.querySelector('#appearance-ui-density').value === 'standard'
+      && document.querySelector('#appearance-ui-font-size').value === 'standard'
+      && uiDensity === 'standard' && uiFontSize === 'standard'
+      && font === ${defaultSizes.font} && icon === ${defaultSizes.icon}
+  })()`)
   assert.deepEqual(await uiSizes(), defaultSizes, 'A remote window can restore both defaults')
   stage = 'independent title bar tools and the About resources panel'
   const resourcesButton = '[data-titlebar-action="resources"]'
