@@ -779,7 +779,7 @@ function onMenuAction(action: MenuAction) {
   border: 1.5px solid color-mix(in srgb, var(--text-secondary) 38%, transparent);
   border-radius: 4px;
   background: var(--bg-primary);
-  color: #fff;
+  color: var(--accent-foreground);
   transition: background 0.1s ease, border-color 0.1s ease;
 }
 .connection-row:hover .select-check-box {

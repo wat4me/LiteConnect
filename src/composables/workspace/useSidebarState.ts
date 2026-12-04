@@ -3,7 +3,7 @@ import type { WorkspacePanel } from '@shared/workspaceLayout'
 import type { Connection } from '@shared/types/connection'
 import type { ConnectionGroup, Session } from '@/domain/session/types'
 import type { AppEvent } from '@/utils/shared/appEvents'
-import type { AiTerminalConversation } from '@/domain/ai/chat'
+import type { AiTerminalAttachment, AiTerminalConversation } from '@/domain/ai/chat'
 
 export interface SessionDeps {
   canShowAlongside?: (a: WorkspacePanel, b: WorkspacePanel) => boolean
@@ -37,6 +37,7 @@ export function useSidebarState(deps: SessionDeps) {
     activeAiConversation: AiTerminalConversation | null
     aiWorkspaceOpen: boolean
     closeAiWorkspace: () => void
+    openAiDraftFromTerminal: (attachment: AiTerminalAttachment) => void
     sendTerminalSelection: (conversation: AiTerminalConversation, text: string, mode: 'send' | 'insert') => boolean
   } | null>(null)
   const fileSidebarRef = ref<any>(null)

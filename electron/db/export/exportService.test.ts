@@ -3,7 +3,9 @@ import { promises as fsp } from 'fs'
 import { join } from 'path'
 import { tmpdir } from 'os'
 import { DbExportService } from './exportService'
+import { SqlScriptImportService } from './scriptImportService'
 import type { DatabaseManager } from '../manager'
+import type { DbTableInfo } from '../types'
 
 /**
  * Real filesystem + mocked driver stream — covers writer close before unlink (Windows).
@@ -12,25 +14,26 @@ describe('DbExportService resource cleanup', () => {
   let dir: string
   let finalPath: string
   let exportImpl: DatabaseManager['exportTableStream']
+  let tables: DbTableInfo[]
 
   beforeEach(async () => {
     dir = await fsp.mkdtemp(join(tmpdir(), 'litesh-export-'))
     finalPath = join(dir, 'out.csv')
+    tables = ['orders', 'orders/a', 'orders:a', 'order_report'].map(name => ({
+      name, type: name === 'order_report' ? 'view' : 'table', comment: '', engine: null, rows: null,
+    }))
   })
 
   afterEach(async () => {
-    try {
-      const files = await fsp.readdir(dir)
-      for (const f of files) {
-        await fsp.unlink(join(dir, f)).catch(() => {})
-      }
-      await fsp.rmdir(dir).catch(() => {})
-    } catch {}
+    await fsp.rm(dir, { recursive: true, force: true })
   })
 
   function makeService() {
     const dbManager = {
       exportTableStream: (...args: any[]) => (exportImpl as any)(...args),
+      listTableInfos: async () => tables,
+      getCreateTable: async (_sid: string, _db: string, table: string) => `CREATE TABLE \`${table}\` (\`payload\` varbinary(10), \`stamp\` timestamp(6), \`label\` text, \`rank\` bigint, \`computed\` INT GENERATED ALWAYS AS (1) STORED)`,
+      getTableColumns: async () => ['payload', 'stamp', 'label', 'rank', 'computed'].map(name => ({ name, extra: name === 'computed' ? 'STORED GENERATED' : '' })),
     } as unknown as DatabaseManager
     return new DbExportService(dbManager, () => null)
   }
@@ -38,6 +41,101 @@ describe('DbExportService resource cleanup', () => {
   async function listDir() {
     return fsp.readdir(dir)
   }
+
+  const database = { sessionId: '00000000-0000-4000-8000-000000000001', database: 'db' }
+
+  it('exports base tables into separate CSV files and reports cumulative progress', async () => {
+    tables[2].identity = { schema: 'schema.with.dot', name: 'orders:a' }
+    exportImpl = async (_sid, _db, table, opts) => {
+      if (table === 'orders:a') expect(opts.identity).toEqual(tables[2].identity)
+      await opts.onColumns?.(['name'])
+      await opts.onRow({ name: table }, ['name'])
+      return { columns: ['name'], rowsWritten: 1, truncated: table === 'orders' }
+    }
+    const svc = makeService()
+    const notify = vi.fn()
+    const result = await svc.exportDatabaseToDirectory(database, dir, notify)
+    expect(result).toMatchObject({ ok: true, tablesWritten: 3, rowsWritten: 3, truncated: true })
+    const files = (await fsp.readdir(result.filePath!)).sort()
+    expect(files).toEqual(['1-orders.csv', '2-orders_a.csv', '3-orders_a.csv'])
+    const contents = await Promise.all(files.map(file => fsp.readFile(join(result.filePath!, file), 'utf8')))
+    expect(contents).toEqual(['name\norders\n', 'name\norders/a\n', 'name\norders:a\n'])
+    expect(notify).toHaveBeenLastCalledWith(expect.objectContaining({ phase: 'done', tablesCompleted: 3, totalTables: 3, rowsWritten: 3 }))
+    expect(svc.getActiveCount()).toBe(0)
+  })
+
+  it.each(['cancelled', 'error'])('cleans the new output folder after a batch is %s', async phase => {
+    const svc = makeService()
+    await fsp.writeFile(finalPath, 'existing data')
+    exportImpl = async (_sid, _db, table, opts) => {
+      await opts.onColumns?.(['id'])
+      if (table === 'orders/a') {
+        if (!opts.isCancelled()) throw new Error('Could not read the table')
+        return { columns: ['id'], rowsWritten: 0, truncated: false }
+      }
+      await opts.onRow({ id: 1 }, ['id'])
+      return { columns: ['id'], rowsWritten: 1, truncated: false }
+    }
+    const notify = vi.fn(p => {
+      if (phase === 'cancelled' && p.currentTable === 'orders/a') svc.cancel(p.exportId)
+    })
+    const result = await svc.exportDatabaseToDirectory(database, dir, notify)
+    expect(result).toMatchObject({ ok: false, cancelled: phase === 'cancelled', rowsWritten: 1 })
+    expect(await listDir()).toEqual(['out.csv'])
+    expect(await fsp.readFile(finalPath, 'utf8')).toBe('existing data')
+    expect(notify).toHaveBeenLastCalledWith(expect.objectContaining({ phase }))
+    expect(svc.getActiveCount()).toBe(0)
+  })
+
+  it('writes MySQL schema and data into one file with restorable literal values', async () => {
+    tables = [tables[0], tables[3]]
+    exportImpl = async (_sid, _db, table, opts) => {
+      expect(table).toBe('orders')
+      const columns = ['payload', 'stamp', 'label', 'rank']
+      expect(opts.mysqlDumpColumns).toEqual(columns)
+      expect(opts.maxRows).toBe(Number.POSITIVE_INFINITY)
+      await opts.onRow({ payload: Buffer.from([0, 255]), stamp: '2025-10-01 03:04:05.123456', label: "O'Reilly", rank: '18446744073709551615' }, columns)
+      await opts.onRow({ payload: Buffer.alloc(0), stamp: null, label: 'C:\\temp\n', rank: 0 }, columns)
+      return { columns, rowsWritten: 2, truncated: false }
+    }
+    const path = join(dir, 'db.sql')
+    const notify = vi.fn()
+    const result = await makeService().exportMysqlDatabaseToPath(database, path, notify)
+    expect(result).toMatchObject({ ok: true, rowsWritten: 2, tablesWritten: 1, filePath: path })
+    const body = await fsp.readFile(path, 'utf8')
+    expect(body).toContain('SET SESSION FOREIGN_KEY_CHECKS = 0;')
+    expect(body).toContain('CREATE TABLE `orders`')
+    expect(body).toContain('`computed` INT GENERATED ALWAYS AS (1) STORED')
+    expect(body).toContain("INSERT INTO `orders` (`payload`, `stamp`, `label`, `rank`) VALUES (X'00ff', '2025-10-01 03:04:05.123456', 'O''Reilly', '18446744073709551615');")
+    expect(body).toContain("(X'', NULL, CONVERT(X'433a5c74656d700a' USING utf8mb4), 0);")
+    expect(body).not.toContain('order_report')
+    expect(body).toContain('SET SESSION FOREIGN_KEY_CHECKS = @liteconnect_fk;')
+    expect(notify).toHaveBeenLastCalledWith(expect.objectContaining({ phase: 'done', tablesCompleted: 1, totalTables: 1, rowsWritten: 2 }))
+
+    const query = vi.fn(async () => ({ affectedRows: 0 }))
+    const importProgress = vi.fn()
+    const importer = new SqlScriptImportService({
+      getSession: () => ({ engine: 'mysql' }), query, releaseClient: vi.fn(),
+    } as unknown as DatabaseManager, importProgress)
+    const selection = await importer.rememberFile(path)
+    await importer.start(database.sessionId, selection.token, 'destination')
+    await vi.waitFor(() => expect(importProgress).toHaveBeenLastCalledWith(expect.objectContaining({ state: 'completed' })))
+    expect(query).toHaveBeenCalledWith(database.sessionId, expect.stringContaining("'O''Reilly'"), expect.objectContaining({ database: 'destination' }))
+  })
+
+  it.each([false, true])('keeps an existing SQL file on failure or cancel (cancelled=%s)', async cancelled => {
+    const path = join(dir, 'db.sql')
+    await fsp.writeFile(path, 'previous dump')
+    const svc = makeService()
+    exportImpl = async () => { throw new Error('Source connection lost') }
+    const result = await svc.exportMysqlDatabaseToPath(database, path, p => {
+      if (cancelled && p.currentTable) svc.cancel(p.exportId)
+    })
+    expect(result).toMatchObject({ ok: false, cancelled })
+    expect(await fsp.readFile(path, 'utf8')).toBe('previous dump')
+    expect(await listDir()).toEqual(['db.sql'])
+    expect(svc.getActiveCount()).toBe(0)
+  })
 
   it('success: ends writer, renames temp → final, clears active', async () => {
     exportImpl = async (_sid, _db, _table, opts) => {

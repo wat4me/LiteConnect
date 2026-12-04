@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus/es/components/message/index'
 import type { UpdateStatus } from '../../env.d'
+import SettingsAppResources from './SettingsAppResources.vue'
 
 const { t } = useI18n()
 
@@ -13,6 +14,7 @@ const checking = ref(false)
 const downloadBusy = ref(false)
 const cancelBusy = ref(false)
 const updateStatus = ref<UpdateStatus | null>(null)
+const resourcesOpen = ref(false)
 let stopUpdateStatus: (() => void) | null = null
 
 const statusText = computed(() => {
@@ -134,6 +136,10 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   stopUpdateStatus?.()
 })
+
+function updateResourcesOpen(event: Event) {
+  resourcesOpen.value = (event.currentTarget as HTMLDetailsElement).open
+}
 </script>
 
 <template>
@@ -218,10 +224,16 @@ onBeforeUnmount(() => {
         {{ statusText }}
       </p>
     </div>
+    <details class="settings-card narrow about-card about-resources" data-setting="about.resources" @toggle="updateResourcesOpen">
+      <summary class="settings-label">{{ t('about.resources') }}</summary>
+      <SettingsAppResources v-if="resourcesOpen" />
+    </details>
   </section>
 </template>
 
 <style scoped>
+.about-resources > summary { cursor: pointer; }
+
 .about-brand {
   display: flex;
   align-items: baseline;

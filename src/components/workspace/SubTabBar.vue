@@ -310,7 +310,7 @@ function onTabClick(sessionId: string) {
   height: calc(100% - var(--tab-top-inset));
   border: 1px solid transparent;
   cursor: pointer;
-  font-size: var(--font-caption);
+  font-size: var(--font-ui);
   color: var(--text-secondary);
   transition: all 0.15s;
   user-select: none;
@@ -344,10 +344,12 @@ function onTabClick(sessionId: string) {
 
 .sub-tab-label {
   font-weight: 500;
+  line-height: 1.3;
   min-width: 8px;
   max-width: 120px;
   overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
   text-align: center;
 }
 

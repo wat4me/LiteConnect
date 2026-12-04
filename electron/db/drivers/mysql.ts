@@ -842,7 +842,8 @@ export class MySqlDriver implements DbDriver {
     const session = this.requireSession(sessionId)
     assertIdent(database)
     assertIdent(table)
-    const maxRows = Math.min(Math.max(options.maxRows || 1_000_000, 1), 5_000_000)
+    const dumpColumns = options.mysqlDumpColumns
+    const maxRows = dumpColumns ? Number.POSITIVE_INFINITY : Math.min(Math.max(options.maxRows || 1_000_000, 1), 5_000_000)
     const where = buildWhereClauseMysql(options.browse)
     let orderSql = ''
     if (options.browse?.orderBy) {
@@ -851,8 +852,9 @@ export class MySqlDriver implements DbDriver {
         options.browse.orderDir === 'desc' ? 'DESC' : 'ASC'
       }`
     }
+    const projection = dumpColumns ? dumpColumns.map(quoteIdentMysql).join(', ') || '1' : '*'
     const sql =
-      `SELECT * FROM ${quoteIdentMysql(database)}.${quoteIdentMysql(table)}`
+      `SELECT ${projection} FROM ${quoteIdentMysql(database)}.${quoteIdentMysql(table)}`
       + (where.clause || '')
       + orderSql
 
@@ -863,15 +865,28 @@ export class MySqlDriver implements DbDriver {
     let rowsWritten = 0
     let truncated = false
     let cancelPoll: ReturnType<typeof setInterval> | null = null
+    let previousTimeZone: string | undefined
 
     try {
+      if (dumpColumns) {
+        const [rows] = await conn.query<RowDataPacket[]>('SELECT @@SESSION.time_zone AS timeZone')
+        previousTimeZone = String(rows[0].timeZone)
+        await conn.query('SET SESSION time_zone = ?', ['+00:00'])
+      }
       await new Promise<void>((resolve, reject) => {
         const raw = (conn as any).connection
         if (!raw || typeof raw.query !== 'function') {
           reject(new Error('MySQL streaming requires raw connection'))
           return
         }
-        const queryCmd = where.params.length
+        const queryCmd = dumpColumns ? raw.query({
+          sql, values: where.params, dateStrings: true, rowsAsArray: true,
+          typeCast: (field: { type: string; string: (encoding: string) => string | null; buffer: () => Buffer | null }, next: () => unknown) => {
+            if (field.type === 'JSON') return field.string('utf8')
+            if (field.type === 'GEOMETRY') return field.buffer()
+            return next()
+          },
+        }) : where.params.length
           ? raw.query(sql, where.params)
           : raw.query(sql)
         if (!queryCmd || typeof queryCmd.stream !== 'function') {
@@ -937,10 +952,9 @@ export class MySqlDriver implements DbDriver {
             return
           }
           if (!columns.length) columns = Object.keys(row)
-          const out: Record<string, unknown> = {}
-          for (const col of columns) {
-            out[col] = serializeCell((row as any)[col], { column: col })
-          }
+          const out: Record<string, unknown> = Object.create(null)
+          if (dumpColumns) dumpColumns.forEach((col, i) => { out[col] = row[i] })
+          else for (const col of columns) out[col] = serializeCell(row[col], { column: col })
           rowsWritten++
           const maybe = options.onRow(out, columns)
           if (maybe && typeof (maybe as Promise<void>).then === 'function') {
@@ -988,8 +1002,9 @@ export class MySqlDriver implements DbDriver {
       }
       if (connectionReusable) {
         try {
+          if (previousTimeZone !== undefined) await conn.query('SET SESSION time_zone = ?', [previousTimeZone])
           conn.release()
-        } catch {}
+        } catch { conn.destroy() }
       } else {
         try {
           ;(conn as any).destroy?.()

@@ -34,6 +34,7 @@ import type {
   DbDropTarget,
   DbEngine,
   DbExportProgress,
+  DbExportDatabaseRequest,
   DbExportResult,
   DbIndexInfo,
   DbQueryHistoryItem,
@@ -604,6 +605,7 @@ export interface LiteConnectApi extends SftpApi {
     options?: DbBrowseOptions,
   ) => Promise<DbTableBrowseResult>
   dbUseDatabase: (sessionId: string, database: string) => Promise<void>
+  dbSetDefaultQueryDatabase: (sessionId: string, database: string | null) => Promise<DbConnection>
   dbCreateDatabase: (
     sessionId: string,
     name: string,
@@ -651,6 +653,7 @@ export interface LiteConnectApi extends SftpApi {
     maxRows?: number
     defaultFileName?: string
   }) => Promise<DbExportResult>
+  dbExportDatabase: (input: DbExportDatabaseRequest) => Promise<DbExportResult>
   dbCancelExport: (exportId: string) => Promise<boolean>
   onDbExportProgress: (callback: (data: DbExportProgress) => void) => () => void
   dbListQueryHistory: (connectionId?: string) => Promise<DbQueryHistoryItem[]>

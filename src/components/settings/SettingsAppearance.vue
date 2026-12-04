@@ -16,6 +16,11 @@ import { ElMessage } from 'element-plus/es/components/message/index'
 import type { SettingsDraft } from '@/composables/settings/useSettingsDraft'
 import { UI_DENSITIES } from '@shared/uiDensity'
 
+const titlebarOptions = [
+  { field: 'titlebarResourcesVisible', setting: 'appearance.titlebarResources', label: 'settingsAppearance.titlebarResources' },
+  { field: 'titlebarShortcutsVisible', setting: 'appearance.titlebarShortcuts', label: 'settingsAppearance.titlebarShortcuts' },
+] as const
+
 const props = defineProps<{
   draft: SettingsDraft
   isDirty: boolean
@@ -348,6 +353,19 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
+        <div class="titlebar-visibility">
+          <div class="settings-label">{{ t('settingsAppearance.titlebar') }}</div>
+          <div v-for="option in titlebarOptions" :key="option.field" class="toggle-row" :data-setting="option.setting">
+            <span>{{ t(option.label) }}</span>
+            <button type="button" class="toggle-btn" role="switch" :class="{ active: draft[option.field] }"
+              :aria-label="t(option.label)" :aria-checked="draft[option.field]"
+              @click="draft[option.field] = !draft[option.field]">
+              <span class="toggle-knob"></span>
+            </button>
+          </div>
+          <p class="settings-hint">{{ t('settingsAppearance.titlebarHint') }}</p>
+        </div>
+
         <div class="settings-label" style="margin-top: 18px" data-setting="appearance.bgImage">{{ t('settingsAppearance.bgImage') }}</div>
         <div class="bg-image-row">
           <button type="button" class="ui-btn" @click="pickBackgroundImage">
@@ -536,6 +554,8 @@ onBeforeUnmount(() => {
 }
 
 .appearance-size-controls .settings-label { display: block; }
+.titlebar-visibility { margin-block-start: 18px; }
+.titlebar-visibility .toggle-row + .toggle-row { margin-block-start: 6px; }
 
 .theme-options {
   display: grid;

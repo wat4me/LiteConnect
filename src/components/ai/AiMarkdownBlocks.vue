@@ -40,7 +40,7 @@ const { parseMarkdown } = useMarkdownRenderer()
 .markdown-block :deep(code) { font-family: var(--font-mono, 'Cascadia Code', 'Fira Code', Consolas, monospace); padding: 1px 4px; border-radius: 4px; background: var(--bg-tertiary); }
 .markdown-block :deep(a) { color: var(--accent); }
 .markdown-block :deep(.md-table-wrap) { overflow-x: auto; margin: 6px 0; }
-.markdown-block :deep(.md-table) { width: 100%; border-collapse: collapse; font-size: 11px; }
+.markdown-block :deep(.md-table) { width: 100%; border-collapse: collapse; font-size: var(--font-ai-detail); }
 .markdown-block :deep(.md-table th),
 .markdown-block :deep(.md-table td) { border: 1px solid var(--border-color); padding: 4px 8px; text-align: left; vertical-align: top; }
 .markdown-block :deep(.md-table th) { background: var(--bg-tertiary); font-weight: 600; }

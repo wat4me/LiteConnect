@@ -20,7 +20,7 @@ import type {
   SplitPreviewPayload,
   SplitSwapPayload,
 } from '@/domain/session/types'
-import type { SplitMode, SplitSide } from '@/domain/terminal/types'
+import type { SplitMode, SplitSide, TerminalAiSnapshot } from '@/domain/terminal/types'
 import type { BatchCommandTarget } from '@/domain/snippets/types'
 import { getSnippetContext, getTerminalLabel } from '@/utils/session/sessionDisplay'
 import { globalActiveTransfers } from '@/composables/sftp/useTransfers'
@@ -141,6 +141,7 @@ const emit = defineEmits<{
   (e: 'cd-command', sessionId: string, command: string): void
   (e: 'pwd-output', sessionId: string, pwd: string): void
   (e: 'ai-selection', text: string, mode: 'send' | 'insert'): void
+  (e: 'new-ai-draft', snapshot: TerminalAiSnapshot): void
   (e: 'split-preview', payload: SplitPreviewPayload | null): void
   (e: 'split-commit', payload: SplitDropPayload): void
   (e: 'swap-split-panes', payload: SplitSwapPayload): void
@@ -443,6 +444,7 @@ function toggleTool(id: WorkspaceTool) {
           @cd-command="(sid, cmd) => emit('cd-command', sid, cmd)"
           @pwd-output="(sid, pwd) => emit('pwd-output', sid, pwd)"
           @ai-selection="(text, mode) => emit('ai-selection', text, mode)"
+          @new-ai-draft="emit('new-ai-draft', $event)"
           @save-as-snippet="(cmd) => emit('save-as-snippet', cmd)"
           @split-preview="emit('split-preview', $event)"
           @split-commit="emit('split-commit', $event)"

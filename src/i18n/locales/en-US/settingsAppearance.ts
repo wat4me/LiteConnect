@@ -1,5 +1,9 @@
 export default {
   settingsAppearance: {
+    titlebar: 'Title bar',
+    titlebarResources: 'Show local performance button',
+    titlebarShortcuts: 'Show shortcuts button',
+    titlebarHint: 'See Local usage in About and the key list in Shortcuts.',
     title: 'Appearance',
     intro: 'Adjust the interface theme, sizing, background image, and mouse cursor. Set terminal colors under Terminal.',
     theme: 'Interface theme',

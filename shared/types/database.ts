@@ -45,6 +45,8 @@ export interface DbConnection {
   password: string
   encrypted?: boolean
   database?: string
+  /** Database or schema preselected in a new query tab. */
+  defaultQueryDatabase?: string
   /** @deprecated use sslOptions.enabled; kept for backward compatibility */
   ssl?: boolean
   sslOptions?: DbSslOptions
@@ -287,11 +289,20 @@ export type DbExportTableRequest = {
   defaultFileName?: string
 }
 
+export type DbExportDatabaseRequest = {
+  sessionId: string
+  database: string
+  format?: 'csv' | 'sql'
+}
+
 export type DbExportProgress = {
   exportId: string
   rowsWritten: number
   bytesWritten: number
   phase: 'running' | 'finalizing' | 'done' | 'cancelled' | 'error' | string
+  tablesCompleted?: number
+  totalTables?: number
+  currentTable?: string
   error?: string
   filePath?: string
 }
@@ -302,6 +313,7 @@ export type DbExportResult = {
   cancelled?: boolean
   filePath?: string
   rowsWritten: number
+  tablesWritten?: number
   truncated?: boolean
   error?: string
 }

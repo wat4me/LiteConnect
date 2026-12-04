@@ -14,7 +14,10 @@ const props = defineProps<{
   menu: NavMenu
   isConnActive: (id: string) => boolean
   scriptBusy: boolean
+  exportBusy: boolean
   dropBusy: boolean
+  defaultQueryDatabaseOf: (id: string) => string | undefined
+  defaultQueryDatabaseBusy: boolean
   engineOf: (id: string) => DbEngine
 }>()
 
@@ -53,6 +56,12 @@ const groups = computed<MenuItem[][]>(() => {
       ...(online ? [[
         { action: 'connect', icon: 'plug', label: t('database.menu.activateConnection') },
         { action: 'refreshDatabases', icon: 'refresh', label: t('database.menu.refreshDatabases') },
+        ...(props.defaultQueryDatabaseOf(menu.conn.id) ? [{
+          action: 'clearDefaultQueryDatabase',
+          icon: 'pin-fill',
+          label: t('database.menu.clearDefaultQueryDatabase'),
+          disabled: props.defaultQueryDatabaseBusy || props.dropBusy,
+        } satisfies MenuItem] : []),
         { action: 'disconnect', icon: 'unplug', label: t('database.menu.disconnect') },
       ] satisfies MenuItem[]] : []),
       [
@@ -66,17 +75,26 @@ const groups = computed<MenuItem[][]>(() => {
   const engine = props.engineOf(menu.connectionId)
   if (menu.kind === 'db') {
     const canDrop = !isProtectedDropTarget(engine, { kind: 'database', database: menu.database })
+    const isDefault = props.defaultQueryDatabaseOf(menu.connectionId) === menu.database
     return [
       [
         { action: 'newQuery', icon: 'sql', label: t('database.menu.newQuery'), tone: 'primary' },
         { action: 'createTableSql', icon: 'file-code', label: t('database.menu.createTableSql') },
         { action: 'runSqlFile', icon: 'file-terminal', label: t('database.importSql'), disabled: props.scriptBusy },
+        { action: 'exportDatabaseCsv', icon: 'download', label: t('database.menu.exportDatabaseCsv'), disabled: props.exportBusy },
+        ...(engine === 'mysql' ? [{ action: 'exportDatabaseSql', icon: 'file-code', label: t('database.menu.exportDatabaseSql'), disabled: props.exportBusy } satisfies MenuItem] : []),
       ],
       [
+        {
+          action: isDefault ? 'clearDefaultQueryDatabase' : 'setDefaultQueryDatabase',
+          icon: isDefault ? 'pin-fill' : 'pin',
+          label: t(isDefault ? 'database.menu.clearDefaultQueryDatabase' : 'database.menu.setDefaultQueryDatabase'),
+          disabled: props.defaultQueryDatabaseBusy || props.dropBusy,
+        },
         { action: 'refreshTables', icon: 'refresh', label: t('database.menu.refreshTables') },
         { action: 'copyDbName', icon: 'copy', label: t('database.menu.copyDbName') },
       ],
-      ...(canDrop ? [[{ action: 'dropDatabase', icon: 'delete', label: t('database.menu.dropDatabase'), tone: 'danger', disabled: props.dropBusy } satisfies MenuItem]] : []),
+      ...(canDrop ? [[{ action: 'dropDatabase', icon: 'delete', label: t('database.menu.dropDatabase'), tone: 'danger', disabled: props.dropBusy || props.defaultQueryDatabaseBusy } satisfies MenuItem]] : []),
     ]
   }
   const target = tableDropTarget(engine, menu.database, menu.table)
@@ -84,7 +102,7 @@ const groups = computed<MenuItem[][]>(() => {
     [
       { action: 'viewData', icon: 'table', label: t('database.menu.viewData'), tone: 'primary' },
       { action: 'viewStructure', icon: 'schema', label: t('database.menu.viewStructure') },
-      { action: 'exportCsv', icon: 'download', label: t('database.menu.exportCsv') },
+      { action: 'exportCsv', icon: 'download', label: t('database.menu.exportCsv'), disabled: props.exportBusy },
     ],
     [
       { action: 'selectRows', icon: 'sql', label: t('database.menu.selectRows') },

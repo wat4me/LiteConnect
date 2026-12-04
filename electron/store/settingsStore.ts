@@ -1042,6 +1042,8 @@ export class SettingsStore {
       theme: this.getTheme(),
       uiDensity: normalizeUiDensity(this.settings.uiDensity),
       uiFontSize: normalizeUiDensity(this.settings.uiFontSize),
+      titlebarResourcesVisible: this.settings.titlebarResourcesVisible === true,
+      titlebarShortcutsVisible: this.settings.titlebarShortcutsVisible === true,
       customColors: this.getCustomColors(),
       downloadPath: this.getDownloadPath(),
       configuredDownloadPath: this.getConfiguredDownloadPath(),

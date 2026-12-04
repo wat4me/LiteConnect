@@ -9,6 +9,7 @@ export type {
   DbErrorCategory,
   DbErrorPayload,
   DbExportFormat,
+  DbExportDatabaseRequest,
   DbExportProgress,
   DbExportResult,
   DbExportTableRequest,

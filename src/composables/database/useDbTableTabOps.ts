@@ -1,7 +1,7 @@
 import type { Ref } from 'vue'
 import { ElMessage } from 'element-plus/es/components/message/index'
 import type { DbSessionInfo } from '../../env.d'
-import type { DbBrowseOptions } from '@shared/types/database'
+import type { DbBrowseOptions, DbExportProgress, DbExportResult } from '@shared/types/database'
 import type { DataTab, DbTableCriteria, WsTab } from '@/domain/database/types'
 import { getCachedDbSettings } from '@/composables/database/useDbSettings'
 import { appConfirm } from '@/composables/app/useAppDialog'
@@ -27,12 +27,7 @@ export type DbTableTabOpsDeps = {
   dataLoadGen: RequestGenMap
   structureLoadGen: RequestGenMap
   metaLoadGen: RequestGenMap
-  exportProgress: Ref<{
-    exportId: string
-    rowsWritten: number
-    phase: string
-    error?: string
-  } | null>
+  exportProgress: Ref<DbExportProgress | null>
 }
 
 export function useDbTableTabOps(deps: DbTableTabOpsDeps) {
@@ -302,6 +297,23 @@ export function useDbTableTabOps(deps: DbTableTabOpsDeps) {
     table: string,
     options?: DbBrowseOptions,
   ) {
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')
+    await runExport(connectionId, sessionId => window.LiteConnect.dbExportTable({
+      sessionId,
+      database,
+      table,
+      format: 'csv',
+      options: options && Object.keys(options).length ? options : undefined,
+      maxRows: 1_000_000,
+      defaultFileName: `${table}-all-${stamp}.csv`,
+    }))
+  }
+
+  async function exportDatabase(connectionId: string, database: string, format: 'csv' | 'sql') {
+    await runExport(connectionId, sessionId => window.LiteConnect.dbExportDatabase({ sessionId, database, format }))
+  }
+
+  async function runExport(connectionId: string, request: (sessionId: string) => Promise<DbExportResult>) {
     if (exportInFlight) {
       ElMessage.info(t('database.msg.exportInProgress'))
       return
@@ -312,40 +324,25 @@ export function useDbTableTabOps(deps: DbTableTabOpsDeps) {
       return
     }
     exportInFlight = true
-    const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')
     let unsub: (() => void) | null = null
     try {
-      ElMessage.info(t('database.msg.fetchingAll'))
       unsub = window.LiteConnect.onDbExportProgress((p) => {
-        deps.exportProgress.value = {
-          exportId: p.exportId,
-          rowsWritten: p.rowsWritten,
-          phase: p.phase,
-          error: p.error,
-        }
+        deps.exportProgress.value = p
       })
-      const result = await window.LiteConnect.dbExportTable({
-        sessionId: live.sessionId,
-        database,
-        table,
-        format: 'csv',
-        options: options && Object.keys(options).length ? options : undefined,
-        maxRows: 1_000_000,
-        defaultFileName: `${table}-all-${stamp}.csv`,
-      })
+      const result = await request(live.sessionId)
       if (result.cancelled && !result.ok) {
-        if (result.rowsWritten === 0 && !result.error) {
-          // user cancelled save dialog
-          return
-        }
-        ElMessage.info(t('database.msg.exportCancelled'))
+        if (deps.exportProgress.value) ElMessage.info(t('database.msg.exportCancelled'))
         return
       }
       if (!result.ok) {
         ElMessage.error(result.error || t('database.msg.exportAllFailed'))
         return
       }
-      if (result.truncated) {
+      if (result.tablesWritten !== undefined) {
+        const message = { tables: result.tablesWritten, rows: result.rowsWritten, path: result.filePath }
+        if (result.truncated) ElMessage.warning(t('database.msg.exportedDatabaseTruncated', message))
+        else ElMessage.success(t('database.msg.exportedDatabase', message))
+      } else if (result.truncated) {
         ElMessage.warning(t('database.msg.exportedRowsTruncated', { n: result.rowsWritten }))
       } else {
         ElMessage.success(t('database.msg.exportedRows', { n: result.rowsWritten }))
@@ -436,6 +433,7 @@ export function useDbTableTabOps(deps: DbTableTabOpsDeps) {
     refreshDataPage,
     exportTableAllCsv,
     exportTableCsv,
+    exportDatabase,
     cancelTableExport,
     toggleDataSort,
     changeDataPage,

@@ -37,6 +37,7 @@ import {
   clampBackgroundOverlay,
 } from '@/composables/app/useAppBackground'
 import { useTerminalPwd } from './composables/terminal/useTerminalPwd'
+import type { TerminalAiSnapshot } from '@/domain/terminal/types'
 import { useSessionManager, HOME_ID } from './composables/session/useSessionManager'
 import { useSidebarState } from '@/composables/workspace/useSidebarState'
 import { useLatencyState } from './composables/session/useLatencyState'
@@ -530,6 +531,17 @@ function guardedAiSelection(text: string, mode: 'send' | 'insert') {
   else handleAiSelection(text, mode)
 }
 
+function openAiDraftFromTerminal(snapshot: TerminalAiSnapshot) {
+  if (!isSshMode.value || isDockerMode.value) return
+  const source = getGroupBySessionId(snapshot.sessionId)?.sessions.find(session => session.id === snapshot.sessionId)
+  if (!source || source.connectionId !== snapshot.connectionId) return
+  connectionsViewRef.value?.openAiDraftFromTerminal({ ...snapshot, terminalLabel: getTerminalLabel(source) })
+}
+
+function bindFileSidebar(el: unknown) {
+  fileSidebarRef.value = el
+}
+
 async function navigateSshHome() {
   return requestModuleAction('ssh', selectConnectionsHome)
 }
@@ -933,6 +945,8 @@ onBeforeUnmount(() => {
       :app-mode="appMode"
       :show-settings-page="showSettingsPage"
       :module-menu="isDetachedWindow || isDbWindow"
+      :show-resources="appSettingsSnapshot?.titlebarResourcesVisible === true"
+      :show-shortcuts="appSettingsSnapshot?.titlebarShortcutsVisible === true"
       @enter-ssh="handleEnterSshModule"
       @enter-database="handleEnterDatabaseModule"
       @enter-mcp="selectModule('mcp')"
@@ -1090,7 +1104,7 @@ onBeforeUnmount(() => {
           @close-batch="batchPanelVisible = false"
           @close-snippets="snippetsPanelVisible = false"
           @ai-selection-consumed="handleAiSelectionConsumed"
-          @bind-file-sidebar="(el) => { fileSidebarRef.value = el }"
+          @bind-file-sidebar="bindFileSidebar"
           @select-session="selectWorkspaceSession"
           @close-session="handleCloseSession"
           @rename-session="renameSession"
@@ -1100,6 +1114,7 @@ onBeforeUnmount(() => {
           @cd-command="onCdCommand"
           @pwd-output="onPwdOutput"
           @ai-selection="guardedAiSelection"
+          @new-ai-draft="openAiDraftFromTerminal"
           @split-preview="setSplitPreview"
           @split-commit="onDragSplitCommit"
           @swap-split-panes="onSwapSplitPanes"

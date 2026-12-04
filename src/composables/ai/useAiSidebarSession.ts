@@ -155,6 +155,7 @@ export function useAiSidebarSession(deps: {
   watch(deps.selectionRequest, async request => {
     if (!request?.text || request.sessionId !== deps.sessionId() || consumedSelectionIds.has(request.id)) return
     const target = capture()
+    if (request.threadId && request.threadId !== target.threadId) return
     await ensureOpenPrepared()
     if (!target.visible() || (target.threadId && !target.current()) || deps.selectionRequest()?.id !== request.id || consumedSelectionIds.has(request.id)) return
     consumedSelectionIds.add(request.id)

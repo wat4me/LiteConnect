@@ -18,7 +18,7 @@ import { useBatchTest } from '@/composables/connections/useBatchTest'
 import { normalizeConnectionSortMode, type ConnectionSortMode } from '@shared/connectionSort'
 import { KNOWLEDGE_GROUPS_ENABLED, type KnowledgeGroup } from '@shared/aiKnowledgeGroups'
 import { AI_WORKSPACE_MAX_HOSTS } from '@shared/aiWorkspace'
-import type { AiTerminalConversation } from '@/domain/ai/chat'
+import type { AiTerminalAttachment, AiTerminalConversation } from '@/domain/ai/chat'
 import { measureRendererModule } from '@/composables/app/rendererPerformance'
 
 const AiKnowledgeGroupDialog = defineAsyncComponent(() => import('../components/ai/AiKnowledgeGroupDialog.vue'))
@@ -92,7 +92,7 @@ const aiWorkspaceOpen = ref(false)
 const showStandaloneAi = computed(() => aiWorkspaceOpen.value && (props.aiTabActive ?? true))
 const aiWorkspaceRef = ref<InstanceType<typeof ConnectionsAiWorkspace> | null>(null)
 const aiWorkspaceRefreshToken = ref(0)
-const pendingAiConnections = ref<Connection[] | null>(null)
+const pendingAiOpening = ref<Connection[] | AiTerminalAttachment | null>(null)
 let aiReturnFocus: HTMLElement | null = null
 
 const selectedIdSet = computed(() => new Set(selectedConnectionIds.value))
@@ -149,7 +149,7 @@ function showAiWorkspace() {
 
 function closeAiWorkspace() {
   aiWorkspaceOpen.value = false
-  pendingAiConnections.value = null
+  pendingAiOpening.value = null
   restoreConnectionsFocus()
 }
 
@@ -173,8 +173,13 @@ function restoreConnectionsFocus() {
 }
 
 function openAiChatForConnections(hosts: Connection[]) {
-  if (hosts.length) pendingAiConnections.value = hosts
+  if (hosts.length) pendingAiOpening.value = hosts
   else aiWorkspaceRef.value?.showSessions()
+  showAiWorkspace()
+}
+
+function openAiDraftFromTerminal(attachment: AiTerminalAttachment) {
+  pendingAiOpening.value = attachment
   showAiWorkspace()
 }
 
@@ -198,11 +203,11 @@ function onAiForGroup(connectionIds: string[]) {
   openAiChatForConnections(hosts.slice(0, AI_WORKSPACE_MAX_HOSTS))
 }
 
-watch([aiWorkspaceRef, () => aiWorkspaceRef.value?.busy, aiWorkspaceOpen, pendingAiConnections], ([workspace, busy, open, targets]) => {
-  if (open && workspace && !busy && targets?.length) {
-    pendingAiConnections.value = null
-    void workspace.openForConnections(targets)
-  }
+watch([aiWorkspaceRef, () => aiWorkspaceRef.value?.busy, showStandaloneAi, pendingAiOpening], ([workspace, busy, visible, target]) => {
+  if (!visible || !workspace || busy || !target) return
+  pendingAiOpening.value = null
+  if (Array.isArray(target)) void workspace.openForConnections(target)
+  else if (!workspace.openDraftFromTerminal(target)) ElMessage.warning(t('connections.aiDraftTerminalUnavailable'))
 }, { flush: 'post' })
 
 function hasAiConversation(sessionId: string) {
@@ -211,7 +216,7 @@ function hasAiConversation(sessionId: string) {
 
 function revealAiConversation(sessionId: string) {
   if (!aiWorkspaceRef.value?.revealConversation(sessionId)) return
-  pendingAiConnections.value = null
+  pendingAiOpening.value = null
   showAiWorkspace()
 }
 
@@ -502,6 +507,7 @@ const activeColorTag = computed(() => CONNECTION_COLOR_TAGS.find(tag => tag.id &
 defineExpose({
   aiWorkspaceOpen,
   closeAiWorkspace,
+  openAiDraftFromTerminal,
   activeAiConversation: computed(() => aiWorkspaceRef.value?.activeAiConversation || null),
   sendTerminalSelection: (conversation: AiTerminalConversation, text: string, mode: 'send' | 'insert') =>
     aiWorkspaceRef.value?.sendTerminalSelection(conversation, text, mode) === true,

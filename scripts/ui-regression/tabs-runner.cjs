@@ -163,6 +163,19 @@ app.whenReady().then(async () => {
     assert.equal(tab.bottomEdge, 'rgba(0, 0, 0, 0)')
     assert.ok(tab.topRadius > 0 && tab.bottomRadius === 0 && Math.abs(tab.bottomGap) <= 1, JSON.stringify(tab))
   }
+  const readTitlebarJoin = () => run(`(() => {
+    const header = document.querySelector('.app-titlebar')
+    const workspace = document.querySelector('.app-shell > .workspace')
+    const line = getComputedStyle(header, '::before')
+    const tab = header.querySelector('[data-active-tab="true"]')
+    return {
+      gap: workspace.getBoundingClientRect().top - header.getBoundingClientRect().bottom,
+      workspaceBorder: parseFloat(getComputedStyle(workspace).borderTopWidth),
+      seam: line.content === 'none' ? 0 : parseFloat(line.height),
+      matchesTab: !!tab && getComputedStyle(tab).getPropertyValue('--window-tab-outline').trim()
+        === getComputedStyle(header).getPropertyValue('--titlebar-tab-edge').trim(),
+    }
+  })()`)
   for (const theme of ['dark', 'nord', 'catppuccin-mocha', 'light', 'eyecare', 'solarized-light']) {
     await run(`window.__tabs.setTheme('${theme}')`)
     await tick()
@@ -171,10 +184,10 @@ app.whenReady().then(async () => {
     const idle = await readTab('.tabs-wrap .ai-workspace-tab')
     assertConnectedTab(ssh)
     assertConnectedTab(terminal)
+    assert.deepEqual(await readTitlebarJoin(), { gap: 0, workspaceBorder: 0, seam: 1, matchesTab: true })
     assert.notEqual(ssh.surface, idle.surface)
     assert.deepEqual(idle.corners, ['none', 'none'])
   }
-  await run(`window.__tabs.setTheme('nord')`)
   const captureTabs = async name => {
     await run('new Promise(resolve => setTimeout(resolve, 350))')
     window.webContents.invalidate()
@@ -183,6 +196,9 @@ app.whenReady().then(async () => {
     const screenshot = await window.webContents.capturePage({ x: 0, y: 0, width, height: 68 })
     fs.writeFileSync(path.join(artifacts, name), screenshot.toPNG())
   }
+  await run(`window.__tabs.setTheme('light')`)
+  await captureTabs('light-titlebar-join.png')
+  await run(`window.__tabs.setTheme('nord')`)
   await captureTabs('nord-terminal-tabs.png')
   await run(`window.__tabs.setTheme('eyecare')`)
   await captureTabs('eyecare-terminal-tabs.png')
@@ -205,6 +221,7 @@ app.whenReady().then(async () => {
   assert.equal(await run(`document.querySelectorAll('.tabs-wrap [data-active-tab="true"]').length`), 1)
   const ai = await readTab('.tabs-wrap .ai-workspace-tab')
   assertConnectedTab(ai)
+  assert.deepEqual(await readTitlebarJoin(), { gap: 0, workspaceBorder: 0, seam: 1, matchesTab: true })
   await captureTabs('nord-ai-tab.png')
 
   stage = 'using the same plus button for single and multiple terminals'
@@ -220,6 +237,7 @@ app.whenReady().then(async () => {
     if (!withHosts) await run('window.__tabs.clearHosts()')
     assert.equal(await run(`!!document.querySelector('[data-host-drop-id]')`), withHosts)
     assert.equal(await run(`document.querySelectorAll('[data-onboarding=quick-connect]').length`), 1)
+    if (!withHosts) assert.deepEqual(await readTitlebarJoin(), { gap: 4, workspaceBorder: 1, seam: 0, matchesTab: false })
     await run(`document.querySelector('${quickConnect}').click()`)
     await wait(`document.activeElement?.matches('.quick-connect-search-input')`)
     await run(`document.querySelector('${quickConnect}').click()`)

@@ -5,7 +5,11 @@ import type { DbConnection, DbEngine, DbSslOptions } from '../db/types'
 import { DEFAULT_DB_PORT, normalizeDbEngine } from '../db/types'
 import { normalizeExtraOptions } from '../../shared/dbConnectionUrl'
 import { isValidHost, isValidPort, isValidUsername } from '../utils/validation'
-import { getMainLocale } from '../i18n'
+import { getMainLocale, t } from '../i18n'
+
+function normalizeDefaultQueryDatabase(value: unknown): string | undefined {
+  return typeof value === 'string' && value && value === value.trim() && !value.includes('\0') ? value : undefined
+}
 
 export type SaveDbConnectionInput = {
   id?: string
@@ -16,6 +20,7 @@ export type SaveDbConnectionInput = {
   username: string
   password: string
   database?: string
+  defaultQueryDatabase?: string
   ssl?: boolean
   sslOptions?: DbSslOptions
   extraOptions?: Record<string, string>
@@ -65,6 +70,7 @@ export class DbConnectionStore {
     return {
       ...c,
       engine,
+      defaultQueryDatabase: normalizeDefaultQueryDatabase(c?.defaultQueryDatabase),
       ssl: !!(sslOptions?.enabled ?? c?.ssl),
       sslOptions,
       extraOptions,
@@ -82,7 +88,7 @@ export class DbConnectionStore {
       .map((connection) => this.normalizeLoaded(connection))
   }
 
-  private async persist(): Promise<void> {
+  private persist(): void {
     getAppDatabase().replaceCollection(
       COLLECTIONS.dbConnections,
       this.connections,
@@ -115,15 +121,36 @@ export class DbConnectionStore {
   async clearDroppedDefault(snapshot: DbConnection, database: string): Promise<void> {
     const index = this.connections.findIndex((conn) => conn.id === snapshot.id)
     const current = this.connections[index]
-    if (!current || current.updatedAt !== snapshot.updatedAt || current.database !== database) return
-    const cleared = { ...current, database: undefined, updatedAt: Date.now() }
-    this.connections[index] = cleared
+    if (!current || current.updatedAt !== snapshot.updatedAt) return
+    const clearInitialDatabase = current.engine !== 'oracle' && current.database === database
+    const clearQueryDatabase = current.defaultQueryDatabase === database
+    if (!clearInitialDatabase && !clearQueryDatabase) return
+    this.updateDefaults(index, current, {
+      database: clearInitialDatabase ? undefined : current.database,
+      defaultQueryDatabase: clearQueryDatabase ? undefined : current.defaultQueryDatabase,
+    })
+  }
+
+  async setDefaultQueryDatabase(id: string, profileUpdatedAt: number | undefined, database: string | null): Promise<DbConnection> {
+    const index = this.connections.findIndex(conn => conn.id === id)
+    const current = this.connections[index]
+    if (!current || current.updatedAt !== profileUpdatedAt) throw new Error(t('db.defaultProfileChanged'))
+    const defaultQueryDatabase = normalizeDefaultQueryDatabase(database)
+    if (database !== null && !defaultQueryDatabase) throw new Error(t('db.defaultDatabaseUnavailable'))
+    if (current.defaultQueryDatabase === defaultQueryDatabase) return this.toPublic(current)
+    return this.updateDefaults(index, current, { defaultQueryDatabase })
+  }
+
+  private updateDefaults(index: number, current: DbConnection, patch: Partial<Pick<DbConnection, 'database' | 'defaultQueryDatabase'>>): DbConnection {
+    const updated = { ...current, ...patch }
+    this.connections[index] = updated
     try {
-      await this.persist()
+      this.persist()
     } catch (error) {
-      if (this.connections[index] === cleared) this.connections[index] = current
+      this.connections[index] = current
       throw error
     }
+    return this.toPublic(updated)
   }
 
   async getConnectionPassword(id: string): Promise<string> {
@@ -161,7 +188,7 @@ export class DbConnectionStore {
         c.updatedAt = now
       }
     })
-    await this.persist()
+    this.persist()
     return this.getConnections()
   }
 
@@ -207,7 +234,7 @@ export class DbConnectionStore {
         sshConnectionId,
         updatedAt: now,
       }
-      await this.persist()
+      this.persist()
       return this.toPublic(this.connections[idx])
     }
 
@@ -225,6 +252,7 @@ export class DbConnectionStore {
       password,
       encrypted: true,
       database: input.database?.trim() || undefined,
+      defaultQueryDatabase: normalizeDefaultQueryDatabase(input.defaultQueryDatabase),
       ssl: !!(sslOptions?.enabled),
       sslOptions,
       extraOptions,
@@ -235,7 +263,7 @@ export class DbConnectionStore {
       updatedAt: now,
     }
     this.connections.push(created)
-    await this.persist()
+    this.persist()
     return this.toPublic(created)
   }
 
@@ -243,7 +271,7 @@ export class DbConnectionStore {
     const idx = this.connections.findIndex((c) => c.id === id)
     if (idx === -1) return false
     this.connections.splice(idx, 1)
-    await this.persist()
+    this.persist()
     return true
   }
 
@@ -261,6 +289,7 @@ export class DbConnectionStore {
           port: c.port,
           username: c.username,
           database: c.database,
+          defaultQueryDatabase: c.defaultQueryDatabase,
           ssl: c.ssl,
           sslOptions: c.sslOptions
             ? {
@@ -330,6 +359,7 @@ export class DbConnectionStore {
           username: String(raw.username),
           password: typeof raw.password === 'string' ? raw.password : '',
           database: typeof raw.database === 'string' ? raw.database : undefined,
+          defaultQueryDatabase: normalizeDefaultQueryDatabase(raw.defaultQueryDatabase),
           ssl: !!raw.ssl,
           sslOptions: normalizeSslOptions(raw.sslOptions, raw.ssl),
           group: typeof raw.group === 'string' ? raw.group : undefined,

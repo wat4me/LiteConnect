@@ -202,7 +202,8 @@ export type DbNavAction =
   | 'connect' | 'disconnect' | 'refreshDatabases' | 'copyHost' | 'editConnection'
   | 'duplicateConnection' | 'deleteConnection' | 'createDatabase'
   | 'newQuery' | 'createTableSql' | 'runSqlFile' | 'refreshTables' | 'copyDbName'
-  | 'viewData' | 'viewStructure' | 'exportCsv' | 'selectRows' | 'countRows' | 'describeColumns'
+  | 'setDefaultQueryDatabase' | 'clearDefaultQueryDatabase'
+  | 'viewData' | 'viewStructure' | 'exportCsv' | 'exportDatabaseCsv' | 'exportDatabaseSql' | 'selectRows' | 'countRows' | 'describeColumns'
   | 'copyTableName' | 'copyQualified' | 'copySelect' | 'copyCreateTable'
   | 'dropDatabase' | 'dropTable'
 

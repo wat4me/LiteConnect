@@ -42,9 +42,10 @@ const visibleGroups = computed(() => KNOWLEDGE_GROUPS_ENABLED ? (overview.value.
 const scopes = computed(() => [...overview.value.targets, ...visibleGroups.value])
 const target = computed(() => scopes.value.find(item => item.connectionId === connectionId.value))
 const count = computed(() => scopes.value.reduce((total, item) => total + item.count, 0))
-const triggerLabel = computed(() => count.value ? t('ai.knowledge.documentCount', { count: count.value }) : t('ai.knowledge.title'))
+const triggerLabel = computed(() => count.value ? t('ai.knowledge.documentCount', { count: count.value }) : t('ai.knowledge.documentsLabel'))
 const singleTarget = computed(() => overview.value.targets.length === 1 && !visibleGroups.value.length ? overview.value.targets[0] : undefined)
 const enabledCount = computed(() => overview.value.targets.filter(server => server.enabled).length)
+const usageSummary = computed(() => t('ai.knowledge.usageEnabled', { enabled: enabledCount.value, total: overview.value.targets.length }))
 const targetMode = computed(() => knowledgeMode(target.value))
 function modeHelp(server?: KnowledgeOverview['targets'][number]) {
   if (server?.groupId) return [t(props.groupId ? 'ai.knowledge.group.offlineHint' : 'ai.knowledge.group.scopeHint', { count: server.memberCount, selected: server.memberConnectionIds?.length }), t(`ai.knowledge.modeHint.${knowledgeMode(server)}`), t('ai.knowledge.modeScope'), props.busy ? t('ai.knowledge.waitUntilIdle') : ''].filter(Boolean).join('\n')
@@ -354,11 +355,15 @@ defineExpose({ show, refreshOverview: () => overviewRefresh() })
 
 <template>
   <AiKnowledgeGroupDialog v-if="KNOWLEDGE_GROUPS_ENABLED && groupDialog && active" :group-id="editingGroupId" :initial-ids="overview.targets.map(server => server.connectionId)" @close="groupDialog = false" @saved="groupSaved" />
-  <span v-if="!groupId" class="knowledge-controls">
-    <button ref="trigger" type="button" class="ui-btn ui-btn-ghost ui-btn-xs knowledge-trigger" :title="triggerLabel" :aria-label="triggerLabel" aria-haspopup="dialog" :aria-expanded="open" @click="show()"><AppIcon name="file-text" size="sm" /><span v-if="count" class="knowledge-count" aria-hidden="true">{{ count > 99 ? '99+' : count }}</span></button>
+  <span v-if="!groupId" class="knowledge-controls" role="group" :aria-label="t('ai.knowledge.title')">
+    <button ref="trigger" type="button" class="ui-btn ui-btn-ghost ui-btn-xs knowledge-trigger"
+      :title="triggerLabel" :aria-label="triggerLabel" aria-haspopup="dialog" :aria-expanded="open" @click="show()">
+      <span class="knowledge-trigger-label">{{ t('ai.knowledge.documentsLabel') }}</span>
+      <span v-if="count" class="knowledge-count" aria-hidden="true">{{ count > 99 ? '99+' : count }}</span>
+    </button>
     <label v-if="singleTarget || !overview.targets.length" class="knowledge-mode-field" :title="usageHint"><span>{{ t('ai.knowledge.usage') }}</span><select class="knowledge-mode-select" :value="knowledgeMode(singleTarget)" :title="usageHint" :aria-label="t('ai.knowledge.modeLabel')" :aria-description="usageHint" :disabled="!singleTarget || !active || pending || busy" @change="changeMode($event, singleTarget)"><option v-for="mode in KNOWLEDGE_MODES" :key="mode" :value="mode">{{ t(`ai.knowledge.mode.${mode}`) }}</option></select></label>
     <button v-else-if="visibleGroups.length" type="button" class="ui-btn ui-btn-ghost ui-btn-xs knowledge-usage-summary" aria-haspopup="dialog" :aria-expanded="open" :disabled="!active || pending" @click="show()">
-      {{ t('ai.knowledge.group.summary', { servers: enabledCount, groups: visibleGroups.filter(group => group.enabled).length }) }}<AppIcon name="chevron-down" size="xs" />
+      {{ t('ai.knowledge.group.summary', { servers: enabledCount, groups: visibleGroups.filter(group => group.enabled).length }) }}
     </button>
     <ElPopover v-else :visible="modePickerOpen" role="group" placement="top-start" :width="300" :offset="6" :show-arrow="false" :persistent="false" :trigger-keys="[]"
       popper-class="knowledge-mode-popover" :popper-style="{ maxWidth: 'calc(100vw - 24px)' }" @after-enter="focusModePicker">
@@ -366,11 +371,10 @@ defineExpose({ show, refreshOverview: () => overviewRefresh() })
         <span class="knowledge-usage-anchor">
           <button ref="modePickerTrigger" type="button" class="ui-btn ui-btn-ghost ui-btn-xs knowledge-usage-summary"
             :title="t('ai.knowledge.usageManage', { enabled: enabledCount, total: overview.targets.length })"
-            :aria-label="t('ai.knowledge.usageManage', { enabled: enabledCount, total: overview.targets.length })"
+            :aria-label="`${usageSummary} · ${t('ai.knowledge.modePickerTitle')}`"
             aria-haspopup="dialog" :aria-expanded="modePickerOpen" :aria-controls="modePickerOpen ? modePickerId : undefined"
             :disabled="!active || pending" @click="toggleModePicker">
-            {{ t('ai.knowledge.usageEnabled', { enabled: enabledCount, total: overview.targets.length }) }}
-            <AppIcon :name="modePickerOpen ? 'chevron-up' : 'chevron-down'" size="xs" />
+            {{ usageSummary }}
           </button>
         </span>
       </template>
@@ -395,7 +399,7 @@ defineExpose({ show, refreshOverview: () => overviewRefresh() })
         </label>
       </section>
     </ElPopover>
-    <button v-if="canDistillChat" type="button" class="ui-btn ui-btn-ghost ui-btn-xs knowledge-distill-trigger" :title="t('ai.knowledge.distillHint')" :aria-label="t('ai.knowledge.distill')" @click="triggerDistill"><AppIcon name="file-diff" size="xs" /></button>
+    <button v-if="canDistillChat" type="button" class="ui-btn ui-btn-ghost ui-btn-xs knowledge-distill-trigger" :title="t('ai.knowledge.distillHint')" @click="triggerDistill">{{ t('ai.knowledge.distill') }}</button>
   </span>
   <Teleport to="body">
     <div v-if="open && active" class="knowledge-layer" @click.self="close" @keydown.esc.stop.prevent="close">
@@ -471,18 +475,19 @@ defineExpose({ show, refreshOverview: () => overviewRefresh() })
 <style scoped>
 .knowledge-group-guide { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px; background: var(--accent-bg); border-radius: 6px; }
 .knowledge-group-scope { padding: 8px; border-left: 3px solid var(--accent); background: var(--bg-secondary); }
-.knowledge-controls { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 5px; min-width: 0; }
+.knowledge-controls { display: flex; flex: 1; align-items: center; flex-wrap: wrap; gap: 4px 6px; min-width: 0; }
 .knowledge-mode-field { display: inline-flex; flex: 0 0 auto; align-items: center; gap: 5px; min-width: 0; height: var(--ai-composer-tool-size, 26px); padding: 0 3px; color: var(--text-secondary); font-size: var(--font-caption); white-space: nowrap; }
 .knowledge-usage-anchor { display: inline-flex; flex: 0 0 auto; }
 .knowledge-mode-select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .knowledge-mode-field .knowledge-mode-select { flex: 0 0 auto; width: auto; min-width: 0; max-width: 120px; height: 100%; padding: 0 3px; border: 1px solid var(--border-color); border-radius: var(--radius-sm); font: inherit; cursor: pointer; }
 .knowledge-toolbar .knowledge-mode-field { height: var(--control-h-sm); }
 /* Composer toolbar buttons follow the composer's tool size (24px in the terminal panel). */
-.knowledge-trigger, .knowledge-usage-summary, .knowledge-distill-trigger { flex: 0 0 auto; gap: 4px; min-width: var(--ai-composer-tool-size, 26px); height: var(--ai-composer-tool-size, 26px); padding: 0 5px; }
+.knowledge-trigger, .knowledge-usage-summary, .knowledge-distill-trigger { flex: 0 0 auto; gap: 5px; height: var(--ai-composer-tool-size, 26px); padding-inline: 7px; }
+.knowledge-distill-trigger { margin-inline-start: auto; }
 :is(.knowledge-trigger, .knowledge-usage-summary)[aria-expanded="true"]:not(:disabled) { background: var(--tab-selected-surface); color: var(--text-primary); }
 :is(.knowledge-trigger, .knowledge-usage-summary):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .knowledge-mode-select:disabled { opacity: .5; cursor: not-allowed; }
-.knowledge-count { flex-shrink: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+.knowledge-count { flex-shrink: 0; min-inline-size: 16px; padding-inline: 3px; border-radius: var(--radius-sm); background: var(--tab-selected-surface); color: var(--text-secondary); font-weight: 600; font-variant-numeric: tabular-nums; text-align: center; }
 .knowledge-mode-picker { color: var(--text-primary); font-size: var(--font-ui-sm); }
 .knowledge-mode-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 0 6px 4px; }
 .knowledge-mode-heading strong, .knowledge-mode-server strong { font-weight: 600; }

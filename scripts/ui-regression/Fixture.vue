@@ -527,8 +527,8 @@ onMounted(() => {
       jobListeners.forEach(listener => listener(backgroundJobs))
       await nextTick()
     },
-    async disconnectScopedHost() {
-      const session = workspaceSessions.get(workspaceScopes[0].connectionIds[0])!
+    async disconnectScopedHost(index = 0) {
+      const session = workspaceSessions.get(workspaceScopes[0].connectionIds[index])!
       await window.LiteConnect.aiCloseWorkspaceConnection(session)
       backgroundJobs = backgroundJobs.map(job => job.sessionId === session && job.jobId.startsWith('scope-job-') ? { ...job, status: 'cancelled' } : job)
       jobListeners.forEach(listener => listener(backgroundJobs))

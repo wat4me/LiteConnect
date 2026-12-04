@@ -26,8 +26,9 @@ import { useTerminalSelectionMenu } from '../../composables/terminal/useTerminal
 import { useTerminalPasteConfirm } from '../../composables/terminal/useTerminalPasteConfirm'
 import { isContainerEnterCommand } from '@/utils/docker/containerEnterCommand'
 import { clearSftpFollowPausedByContainer, isSftpFollowPausedByContainer, markSftpFollowPausedByContainer } from '../../composables/sftp/sftpFollowPause'
-import type { TerminalPwdTracker } from '@/domain/terminal/types'
+import type { TerminalAiSnapshot, TerminalPwdTracker } from '@/domain/terminal/types'
 import { parseTerminalCwdReport } from '@/utils/terminal/terminalCwdReport'
+import { readTerminalAiOutput } from '@/utils/terminal/terminalAiSnapshot'
 import TerminalCommandSuggest from './TerminalCommandSuggest.vue'
 import AppIcon from '../icons/AppIcon.vue'
 import { isNonRetryableSshError } from '@/utils/session/sshErrorRetry'
@@ -61,6 +62,7 @@ const emit = defineEmits<{
   (e: 'pwdOutput', sessionId: string, pwd: string): void
   (e: 'reconnect', sessionId: string): void
   (e: 'aiSelection', text: string, mode: 'send' | 'insert'): void
+  (e: 'newAiDraft', snapshot: TerminalAiSnapshot): void
   (e: 'saveAsSnippet', text: string): void
 }>()
 
@@ -385,6 +387,19 @@ const {
   selectionMenuY,
   selectedText,
 } = selection
+
+function newAiDraftFromTerminal() {
+  const terminal = getTerminal()
+  if (!terminal || neverConnected.value) return
+  const { sessionId, connectionId } = props
+  const buffer = terminal.buffer.active
+  const output = readTerminalAiOutput(buffer, selectedText.value)
+  const cwd = !reconnecting.value && !isSftpFollowPausedByContainer(sessionId)
+    ? pwdTracker?.getPwd(sessionId) || undefined
+    : undefined
+  selection.hideSelectionMenu()
+  emit('newAiDraft', { sessionId, connectionId, cwd, ...output })
+}
 
 const { handleKey: handleTerminalKey } = useTerminalKeyHandler({
   getTerminal,
@@ -721,6 +736,7 @@ defineExpose({
       :read-only="readOnly"
       :highlight-enabled="sessionHighlightEnabled"
       :ai-disabled="aiDisabled"
+      :ai-draft-enabled="!neverConnected"
       @set-ref="(el) => (selection.selectionMenuRef.value = el)"
       @copy="selection.copySelection"
       @paste="selection.pasteToTerminal"
@@ -730,6 +746,7 @@ defineExpose({
       @toggle-read-only="toggleReadOnly"
       @toggle-highlight="toggleHighlight"
       @send-to-ai="selection.sendSelectionToAi"
+      @new-ai-draft="newAiDraftFromTerminal"
       @save-as-snippet="selection.saveSelectionAsSnippet"
     />
     <TerminalReconnectOverlay

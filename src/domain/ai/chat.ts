@@ -1,5 +1,8 @@
 import type { AiHistoryRecord, AiConversationContextFile, AiContextCheckpoint, AiContextPressure, AiImageAttachment, AiOpenAiProtocol, AiThreadSummary } from '@shared/types/ai'
 import type { AiChatActivity } from '@/utils/ai/chatActivity'
+import type { TerminalAiSnapshot } from '@/domain/terminal/types'
+
+export type AiTerminalAttachment = TerminalAiSnapshot & { terminalLabel: string }
 
 export type AiTerminalConversation = { connectionId: string } & (
   | { draftId: number; sessionId?: never; threadId?: never }
@@ -9,6 +12,7 @@ export type AiTerminalConversation = { connectionId: string } & (
 export type AiComposerSelectionRequest = {
   id: number
   sessionId: string
+  threadId?: string
   text: string
   mode: 'send' | 'insert'
   openAiProtocol?: AiOpenAiProtocol

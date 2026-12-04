@@ -111,6 +111,8 @@ const {
   exportActiveResultCsv,
   exportActiveResultJson,
   exportTableAllCsv,
+  exportProgress,
+  cancelTableExport,
   copyResultCell,
   toggleDataSort,
   applyTableCriteria,
@@ -146,6 +148,8 @@ const {
   form,
   editingId,
   saving,
+  defaultQueryDatabaseOf,
+  savingDefaultQueryDatabase,
   testing,
   testHint,
   closeForm,
@@ -390,6 +394,17 @@ function onQueryTabTitleKeydown(e: KeyboardEvent, tabId: string, title: string) 
         </div>
       </Teleport>
       <DbDropStatusBar v-if="dropStatus" :status="dropStatus" @dismiss="dismissDropStatus" />
+      <div v-if="exportProgress" class="bk-script-status">
+        <span role="status">
+          {{ exportProgress.totalTables === undefined
+            ? t('database.msg.exportingRows', { rows: exportProgress.rowsWritten })
+            : t('database.msg.exportingDatabase', { done: exportProgress.tablesCompleted, total: exportProgress.totalTables, rows: exportProgress.rowsWritten }) }}
+          <template v-if="exportProgress.currentTable"> · {{ exportProgress.currentTable }}</template>
+        </span>
+        <button type="button" class="ui-btn ui-btn-xs" :disabled="exportProgress.phase !== 'running'" @click="cancelTableExport">
+          {{ t('common.cancel') }}
+        </button>
+      </div>
       <div v-if="scriptStatus" class="bk-script-status" :class="{ failed: scriptStatus.state === 'failed' }">
         <span role="status">{{ scriptStatus.text }}</span>
         <button
@@ -617,7 +632,10 @@ function onQueryTabTitleKeydown(e: KeyboardEvent, tabId: string, title: string) 
       :menu="navMenu"
       :is-conn-active="isConnActive"
       :script-busy="scriptPreparing || !!scriptJobId"
+      :export-busy="!!exportProgress"
       :drop-busy="dropPending"
+      :default-query-database-of="defaultQueryDatabaseOf"
+      :default-query-database-busy="savingDefaultQueryDatabase"
       :engine-of="dialectOf"
       @dismiss="closeContextMenu"
       @action="runMenuAction"

@@ -31,6 +31,8 @@ export function applySettingsPatch(
   if (isAppTheme(patch.theme)) settings.theme = patch.theme
   if (patch.uiDensity !== undefined) settings.uiDensity = normalizeUiDensity(patch.uiDensity)
   if (patch.uiFontSize !== undefined) settings.uiFontSize = normalizeUiDensity(patch.uiFontSize)
+  if (typeof patch.titlebarResourcesVisible === 'boolean') settings.titlebarResourcesVisible = patch.titlebarResourcesVisible
+  if (typeof patch.titlebarShortcutsVisible === 'boolean') settings.titlebarShortcutsVisible = patch.titlebarShortcutsVisible
   if (patch.customColors !== undefined) settings.customColors = patch.customColors
   if (patch.downloadPath !== undefined) settings.downloadPath = patch.downloadPath
   if (patch.terminalFontSize !== undefined) {

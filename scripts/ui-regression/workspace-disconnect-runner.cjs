@@ -71,10 +71,29 @@ app.whenReady().then(async () => {
   assert.ok(await run(`!!document.querySelector('${row(secondSession)} .ai-rail-dot.connected') && document.querySelector('${root} .ai-rail').checkVisibility()`), 'The other conversation stays connected and reachable')
 
   const scopeId = await startChat(['one', 'two'])
-  const scopeHeader = `${root} .workspace-scope-details summary`
+  const scopeDetails = `${root} .workspace-scope-details`
+  const scopeHeader = `${scopeDetails} summary`
   await wait(`document.querySelector('${scopeHeader}')?.textContent.trim()==='已连接 2/2'`)
   assert.equal(await run(`document.querySelector('${scopeHeader}').parentElement.open`), false)
   assert.ok(await run(`document.querySelector('${row(scopeId)}').classList.contains('active') && !!document.querySelector('${row(scopeId)} .ai-rail-badge')`), 'The rail marks the collaborative conversation')
+  const openScopeDetails = async () => {
+    await run(`document.querySelector('${scopeHeader}').click()`)
+    await wait(`document.querySelector('${scopeDetails}').open`)
+    await frames()
+  }
+  await openScopeDetails()
+  await run(`document.querySelector('${scopeDetails} li strong').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}))`)
+  assert.equal(await run(`document.querySelector('${scopeDetails}').open`), true, 'Clicking inside the server list keeps it open')
+  await run(`(() => {
+    const input = document.querySelector('${root} .composer-input');
+    input.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}));
+    input.focus();
+  })()`)
+  await wait(`!document.querySelector('${scopeDetails}').open`)
+  assert.ok(await run(`document.activeElement===document.querySelector('${root} .composer-input')`), 'Outside dismissal preserves the composer focus')
+  await openScopeDetails()
+  await run(`document.querySelector('${scopeHeader}').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))`)
+  await wait(`!document.querySelector('${scopeDetails}').open && document.activeElement===document.querySelector('${scopeHeader}')`)
   await run('window.__uiRegression.disconnectScopedHost()')
   await wait(`document.querySelector('${scopeHeader}')?.textContent.trim()==='已连接 1/2'`)
   const disconnectedNotice = await run(`document.querySelector('${root} .workspace-error').textContent`)
@@ -104,7 +123,34 @@ app.whenReady().then(async () => {
   assert.deepEqual(await run(`[...document.querySelectorAll('${root} .workspace-scope-status')].map(node=>node.textContent.trim())`), ['未连接', '已连接'])
   await run(`document.querySelector('${root} .workspace-retry').click()`)
   await wait(`document.querySelector('${scopeHeader}')?.textContent.trim()==='已连接 2/2' && !document.querySelector('${root} .workspace-error')`)
+
+  await run('window.__uiRegression.disconnectScopedHost()')
+  await run('window.__uiRegression.disconnectScopedHost(1)')
+  await wait(`document.querySelector('${scopeHeader}')?.textContent.trim()==='已连接 0/2'`)
+  const requestsBeforeReconnect = await run('window.__uiRegression.calls.aiRequests.length')
+  await run(`(() => {
+    const connect = window.LiteConnect.aiOpenWorkspaceConnection;
+    const firstAttempt = new Promise(resolve => { window.releaseScopeRetry = resolve });
+    window.scopeRetryHosts = [];
+    window.LiteConnect.aiOpenWorkspaceConnection = async id => {
+      window.scopeRetryHosts.push(id);
+      if (window.scopeRetryHosts.length === 1) await firstAttempt;
+      return connect(id);
+    };
+    const input = document.querySelector('${root} .composer-input');
+    input.value = '保留这条草稿';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    document.querySelector('${root} .workspace-retry').click();
+  })()`)
+  await wait(`document.querySelector('${root} .workspace-retry:disabled[aria-busy=true]')?.textContent.trim()==='正在重连…'`)
+  assert.deepEqual(await run('window.scopeRetryHosts'), ['one'])
+  await run('window.releaseScopeRetry()')
+  await wait(`document.querySelector('${scopeHeader}')?.textContent.trim()==='已连接 2/2' && !document.querySelector('${root} .workspace-retry')`)
+  assert.deepEqual(await run('window.scopeRetryHosts'), ['one', 'two'])
+  assert.ok(await run(`document.querySelector('${row(scopeId)}').classList.contains('active')`))
+  assert.equal(await run(`document.querySelector('${root} .composer-input').value`), '保留这条草稿')
+  assert.equal(await run('window.__uiRegression.calls.aiRequests.length'), requestsBeforeReconnect)
   assert.equal(await run('window.__uiError || null'), null)
-  console.log(JSON.stringify({ passed: true, layoutCases, flows: ['connect on first message', 'confirmation and cancel', 'single-host disconnect', 'other conversation retention', 'scope connection ratio and named offline hosts', 'scope retry'], artifacts }))
+  console.log(JSON.stringify({ passed: true, layoutCases, flows: ['connect on first message', 'confirmation and cancel', 'single-host disconnect', 'other conversation retention', 'scope list outside click and Escape', 'scope connection ratio and named offline hosts', 'scope retry'], artifacts }))
   clearTimeout(timeout); window.destroy(); app.quit()
 }).catch(error => { console.error(error, { action, artifacts }); clearTimeout(timeout); app.exit(1) })

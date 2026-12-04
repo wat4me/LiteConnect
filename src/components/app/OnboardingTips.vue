@@ -42,7 +42,7 @@ const tips = computed((): OnboardingTip[] => [
   {
     title: t('connections.tipShortcutsTitle'),
     body: t('connections.tipShortcutsBody'),
-    anchors: ['shortcuts-help'],
+    anchors: ['shortcuts-help', 'settings'],
     placement: 'bottom',
   },
 ])

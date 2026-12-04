@@ -333,6 +333,7 @@ export class OracleDriver implements DbDriver {
       id: sessionId,
       connectionId: conn.id,
       connectionName: conn.name,
+      profileUpdatedAt: conn.updatedAt,
       host: conn.host,
       port: conn.port || 1521,
       username: conn.username,
@@ -761,8 +762,8 @@ export class OracleDriver implements DbDriver {
     } & DbExportStreamHandlers,
   ): Promise<{ columns: string[]; rowsWritten: number; truncated: boolean }> {
     const session = this.requireSession(sessionId)
-    const owner = schemaOf(session, database)
-    const tableName = parseOracleTableName(table)
+    const owner = options.identity?.schema ?? schemaOf(session, database)
+    const tableName = options.identity?.name ?? parseOracleTableName(table)
     assertIdent(tableName)
 
     const maxRows = Math.min(Math.max(options.maxRows || 1_000_000, 1), 5_000_000)
@@ -844,6 +845,7 @@ export class OracleDriver implements DbDriver {
       sessionId: s.id,
       connectionId: s.connectionId,
       connectionName: s.connectionName,
+      profileUpdatedAt: s.profileUpdatedAt,
       engine: 'oracle',
       host: s.host,
       port: s.port,

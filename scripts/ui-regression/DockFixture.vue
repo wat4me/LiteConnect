@@ -37,7 +37,7 @@ const monitorData: MonitorData = {
   disk: [{ filesystem: '/dev/sdb', mountPoint: '/data', total: 1_073_741_824, used: 805_306_368, available: 268_435_456, usagePercent: 75, inodeUsagePercent: 96 }],
   processes: [],
 }
-const calls = { resizes: [] as unknown[], writes: [] as unknown[], fileLoads: [] as string[], cwdChecks: [] as string[], dataSubscriptions: 0, unknown: [] as string[], terminalConnects: [] as string[], aiWorkspaceConnects: [] as string[], aiCwds: [] as (string | undefined)[] }
+const calls = { resizes: [] as unknown[], writes: [] as unknown[], fileLoads: [] as string[], cwdChecks: [] as string[], dataSubscriptions: 0, unknown: [] as string[], terminalConnects: [] as string[], aiWorkspaceConnects: [] as string[], aiCwds: [] as (string | undefined)[], aiRequests: [] as { sessionId?: string; messages: unknown }[] }
 let echoCwdInput = false
 function listen(name: string, fn: (...args: any[]) => void) {
   const set = callbacks.get(name) || new Set(); set.add(fn); callbacks.set(name, set)
@@ -87,8 +87,9 @@ const api = {
   },
   setAiSettings: async (next: AiSettings) => { Object.assign(settings, next) },
   appendAiSessionHistory: async () => {},
-  aiChatStream: (request: string, _messages: unknown, target: AiChatStreamOptions) => new Promise<AiChatResult>(resolve => {
+  aiChatStream: (request: string, messages: unknown, target: AiChatStreamOptions) => new Promise<AiChatResult>(resolve => {
     calls.aiCwds.push(target.cwd)
+    calls.aiRequests.push({ sessionId: target.sessionId, messages })
     aiStreamId = request
     finishAiReply = resolve
   }),
@@ -248,7 +249,7 @@ onMounted(() => {
     async split(value: boolean, mode: Exclude<SplitMode, 'none'> = 'horizontal', crossHost = false) { if (value) commitSplit({ sessionId: crossHost ? 'three' : 'two', mode, side: mode === 'horizontal' ? 'bottom' : 'right' }); else closeSplit(); await nextTick() },
     async session(id: string) { selectSession(id); await nextTick() },
     setBackgroundJobs(jobs: SshMcpJobSummary[]) { backgroundJobs = jobs; callbacks.get('jobs')?.forEach(fn => fn(jobs)) },
-    terminalOutput(data: string) { callbacks.get(`data:${current.value.id}`)?.forEach(fn => fn(data)) },
+    terminalOutput(data: string, sessionId = current.value.id) { callbacks.get(`data:${sessionId}`)?.forEach(fn => fn(data)) },
     async reset() { preferences.update({ ...preferences.layout.value, locked: false }); await nextTick() },
     tools: WORKSPACE_TOOLS,
     enableCwdInputEcho() { echoCwdInput = true },

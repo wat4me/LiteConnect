@@ -19,6 +19,7 @@ export default {
     clearScrollbackTitle: 'Clears the local terminal history. Scrolled history cannot be restored.',
     sendToAi: 'Send to AI',
     insertToAi: 'Insert into the AI input',
+    newAiDraftFromTerminal: 'New AI chat from this terminal',
     saveAsSnippet: 'Save as snippet',
     pasteConfirmTitle: 'Confirm paste',
     pasteConfirmMessage: 'About to paste {lines} lines ({chars} characters). Send them to the terminal?',

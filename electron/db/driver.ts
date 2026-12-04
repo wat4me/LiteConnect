@@ -17,6 +17,8 @@ import type {
 } from './types'
 
 export type DbExportStreamHandlers = {
+  identity?: DbTableInfo['identity']
+  mysqlDumpColumns?: string[]
   onRow: (row: Record<string, unknown>, columns: string[]) => void | Promise<void>
   onColumns?: (columns: string[]) => void | Promise<void>
   isCancelled: () => boolean

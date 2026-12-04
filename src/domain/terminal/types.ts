@@ -1,6 +1,15 @@
 export type SplitMode = 'none' | 'horizontal' | 'vertical'
 export type SplitSide = 'left' | 'right' | 'top' | 'bottom'
 
+export type TerminalAiSnapshot = {
+  sessionId: string
+  connectionId: string
+  cwd?: string
+  output: string
+  source: 'selection' | 'recent'
+  truncated: boolean
+}
+
 export interface PwdState {
   pwd: string
   homePath: string

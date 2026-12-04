@@ -275,18 +275,32 @@ export function useAiWorkspace(options: { active: () => boolean }) {
       : { connectionIds: [...(input.connectionIds || [])] }
     const ids = [...(request.connectionIds || recent.value.find(item => item.workspaceId === request.id)?.connectionIds || scopes.value[request.id || '']?.connectionIds || [])]
     if (!ids.length) return
+    const reconnecting = !!request.id && request.id === selectedScopeId.value && !threadId
+    const failures: string[] = []
     let waitingForTrust = false
     scopeBusy.value = true
     pickerError.value = ''
+    if (reconnecting) error.value = ''
     try {
       for (const id of ids) {
-        if (!connections.value.some(host => host.id === id)) throw new Error(t('ai.workspace.deletedHost'))
-        if (sessions.value[id]) continue
-        connectingId.value = id
-        const session = await window.LiteConnect.aiOpenWorkspaceConnection(id)
-        if (disposed) return
-        setSession(id, session)
-        connectingId.value = ''
+        try {
+          if (!connections.value.some(host => host.id === id)) throw new Error(t('ai.workspace.deletedHost'))
+          if (sessions.value[id]) continue
+          connectingId.value = id
+          const session = await window.LiteConnect.aiOpenWorkspaceConnection(id)
+          if (disposed) return
+          setSession(id, session)
+          connectingId.value = ''
+        } catch (failure) {
+          if (disposed) return
+          if (!reconnecting || isSshHostKeyConfirmationRequired(failure) || isSshConnectionCancelled(failure)) throw failure
+          failures.push(connectionFailure(failure, id))
+          connectingId.value = ''
+        }
+      }
+      if (reconnecting) {
+        error.value = failures.join('\n')
+        return
       }
       const scope = await window.LiteConnect.aiOpenWorkspaceScope(request)
       if (disposed) return

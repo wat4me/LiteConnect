@@ -10,6 +10,8 @@ function writableSettings(d: SettingsDraft): AppSettingsAllPatch {
     theme: d.theme,
     uiDensity: d.uiDensity,
     uiFontSize: d.uiFontSize,
+    titlebarResourcesVisible: d.titlebarResourcesVisible,
+    titlebarShortcutsVisible: d.titlebarShortcutsVisible,
     customColors: { fontColor: d.fontColor, bgColor: d.bgColor },
     fancyCursorEnabled: d.fancyCursorEnabled,
     fancyCursorStyle: d.fancyCursorStyle,

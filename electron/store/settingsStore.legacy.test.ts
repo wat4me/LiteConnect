@@ -34,3 +34,13 @@ it('defaults both UI sizes and persists each selection independently', async () 
   await expect(store.applyMany({ uiDensity: 'compact' })).resolves.toMatchObject({ uiDensity: 'compact', uiFontSize: 'comfortable' })
   expect(mocks.save).toHaveBeenLastCalledWith('settings', expect.objectContaining({ uiDensity: 'compact', uiFontSize: 'comfortable' }))
 })
+
+it('defaults title bar tools to hidden and persists visibility independently', async () => {
+  const store = new SettingsStore()
+  await store.init()
+  expect(store.getAll()).toMatchObject({ titlebarResourcesVisible: false, titlebarShortcutsVisible: false })
+  await expect(store.applyMany({ titlebarResourcesVisible: true })).resolves.toMatchObject({ titlebarResourcesVisible: true, titlebarShortcutsVisible: false })
+  await expect(store.applyMany({ titlebarShortcutsVisible: true })).resolves.toMatchObject({ titlebarResourcesVisible: true, titlebarShortcutsVisible: true })
+  await expect(store.applyMany({ titlebarResourcesVisible: false })).resolves.toMatchObject({ titlebarResourcesVisible: false, titlebarShortcutsVisible: true })
+  expect(mocks.save).toHaveBeenLastCalledWith('settings', expect.objectContaining({ titlebarResourcesVisible: false, titlebarShortcutsVisible: true }))
+})

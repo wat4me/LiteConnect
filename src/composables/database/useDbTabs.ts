@@ -53,12 +53,7 @@ export function useDbTabs(deps: DbTabsDeps) {
   const queryRunGen: RequestGenMap = new Map()
   const metaLoadGen: RequestGenMap = new Map()
 
-  const exportProgress = ref<{
-    exportId: string
-    rowsWritten: number
-    phase: string
-    error?: string
-  } | null>(null)
+  const exportProgress = ref<import('@shared/types/database').DbExportProgress | null>(null)
 
   const activeTab = computed(() => tabs.value.find((t) => t.id === activeTabId.value) || null)
 
@@ -110,7 +105,8 @@ export function useDbTabs(deps: DbTabsDeps) {
     const live = deps.liveSessions.value[connId]
     const id = newTabId()
     const n = tabs.value.filter((t) => t.kind === 'query' && t.connectionId === connId).length + 1
-    const defaultDb = database !== undefined ? database : (live.database ?? '')
+    const savedDefault = deps.connections.value.find((connection) => connection.id === connId)?.defaultQueryDatabase
+    const defaultDb = database ?? savedDefault ?? live.database ?? ''
     const fallback = t('database.queryTitle', { n })
     const sql = presetSql || ''
     const title = resolveQueryTabTitle({
@@ -159,9 +155,12 @@ export function useDbTabs(deps: DbTabsDeps) {
     if (defaultDb) {
       try {
         await window.LiteConnect.dbUseDatabase(live.sessionId, defaultDb)
+        if (deps.getLiveSession(connId)?.sessionId !== live.sessionId) return
         deps.patchLiveSession(connId, { database: defaultDb })
       } catch {
-        // 濞寸姴绉垫晶锕€顕ｉ埀顒勫蓟閵夘煈鍤勫銈囶暜缁辨繃娼婚幇顖ｆ斀闁哄啯婀圭槐浼村礃瀹ュ牏妲?USE
+        if (database === undefined && savedDefault && activeTabId.value === id) {
+          ElMessage.warning(t('database.msg.defaultQueryDatabaseOpenFailed', { database: savedDefault }))
+        }
       }
       void deps.ensureTablesForDb(connId, defaultDb)
     }
@@ -467,6 +466,7 @@ export function useDbTabs(deps: DbTabsDeps) {
     exportActiveResultJson: resultExport.exportActiveResultJson,
     exportTableAllCsv: tableOps.exportTableAllCsv,
     exportTableCsv: tableOps.exportTableCsv,
+    exportDatabase: tableOps.exportDatabase,
     cancelTableExport: tableOps.cancelTableExport,
     copyActiveResult: resultExport.copyActiveResult,
     copyResultCell: resultExport.copyResultCell,

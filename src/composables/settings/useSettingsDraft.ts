@@ -74,6 +74,8 @@ export interface SettingsDraft {
   theme: Theme
   uiDensity: UiDensity
   uiFontSize: UiDensity
+  titlebarResourcesVisible: boolean
+  titlebarShortcutsVisible: boolean
   bgColor: string
   fontColor: string
   /** Display path (always a concrete directory) */
@@ -147,6 +149,8 @@ export function createEmptyDraft(): SettingsDraft {
     theme: 'dark',
     uiDensity: DEFAULT_UI_DENSITY,
     uiFontSize: DEFAULT_UI_DENSITY,
+    titlebarResourcesVisible: false,
+    titlebarShortcutsVisible: false,
     bgColor: '#262624',
     fontColor: '#ece9e1',
     downloadPath: '',
@@ -209,6 +213,8 @@ function draftsEqual(a: SettingsDraft, b: SettingsDraft): boolean {
     a.theme === b.theme
     && a.uiDensity === b.uiDensity
     && a.uiFontSize === b.uiFontSize
+    && a.titlebarResourcesVisible === b.titlebarResourcesVisible
+    && a.titlebarShortcutsVisible === b.titlebarShortcutsVisible
     && a.bgColor === b.bgColor
     && a.fontColor === b.fontColor
     && a.downloadPath === b.downloadPath
@@ -307,6 +313,8 @@ export function useSettingsDraft(options: {
       theme: 'dark',
       uiDensity: DEFAULT_UI_DENSITY,
       uiFontSize: DEFAULT_UI_DENSITY,
+      titlebarResourcesVisible: false,
+      titlebarShortcutsVisible: false,
       bgColor: '#262624',
       fontColor: '#ece9e1',
       downloadPath: systemDefaultDownloadPath.value,
@@ -365,6 +373,8 @@ export function useSettingsDraft(options: {
       theme: isAppTheme(all.theme) ? all.theme : theme.value,
       uiDensity: normalizeUiDensity(all.uiDensity),
       uiFontSize: normalizeUiDensity(all.uiFontSize),
+      titlebarResourcesVisible: all.titlebarResourcesVisible === true,
+      titlebarShortcutsVisible: all.titlebarShortcutsVisible === true,
       bgColor: all.customColors?.bgColor || customColors.value.bgColor,
       fontColor: all.customColors?.fontColor || customColors.value.fontColor,
       downloadPath: useSystem ? all.defaultDownloadPath : all.downloadPath,

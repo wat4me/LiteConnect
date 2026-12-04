@@ -79,7 +79,7 @@
 }
 
 :where(.settings-page) .settings-content .settings-label {
-  font-size: var(--font-ui-sm);
+  font-size: var(--font-section);
   font-weight: 600;
   color: var(--text-secondary);
   margin-bottom: 8px;
@@ -101,7 +101,7 @@
 
 :where(.settings-page) .settings-content .settings-hint {
   margin-top: 8px;
-  font-size: var(--font-ui-sm);
+  font-size: var(--font-ui);
   color: var(--text-secondary);
   line-height: 1.45;
 }
@@ -130,7 +130,7 @@
 
 :where(.settings-page) .settings-content .settings-option-title {
   color: var(--text-primary);
-  font-size: var(--font-ui);
+  font-size: var(--font-section);
   font-weight: 600;
 }
 
@@ -148,7 +148,7 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  font-size: var(--font-ui);
+  font-size: var(--font-section);
   color: var(--text-primary);
   cursor: pointer;
   user-select: none;
@@ -164,7 +164,7 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
-  font-size: var(--font-ui);
+  font-size: var(--font-section);
   color: var(--text-primary);
 }
 
@@ -204,7 +204,7 @@
 
 :where(.settings-page) .settings-content .toggle-btn.active .toggle-knob {
   transform: translateX(18px);
-  background: #fff;
+  background: var(--accent-foreground);
 }
 
 :where(.settings-page) .settings-content .font-size-row,

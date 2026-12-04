@@ -332,6 +332,7 @@ function dbExpandedForDisplay(connectionId: string, db: string): boolean {
               />
               <AppIcon name="database" size="sm" class="bk-ico db" />
               <InlineLabel :text="db" />
+              <span v-if="conn.defaultQueryDatabase === db" class="bk-db-default">{{ t('database.nav.defaultQueryDatabase') }}</span>
               <span
                 v-if="isTreeLoading(treeDbKey(conn.id, db))"
                 class="bk-spinner"
@@ -681,6 +682,13 @@ function dbExpandedForDisplay(connectionId: string, db: string): boolean {
 .bk-db-row:hover,
 .bk-table-row:hover {
   background: var(--tab-hover-surface);
+}
+
+.bk-db-default {
+  margin-inline-start: auto;
+  flex-shrink: 0;
+  color: var(--text-secondary);
+  font-size: var(--font-caption);
 }
 
 .bk-db-block.expanded > .bk-db-row:hover {

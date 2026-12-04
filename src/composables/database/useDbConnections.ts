@@ -101,6 +101,7 @@ export function useDbConnections(hooks: DbConnectionsHooks) {
   const loading = ref(true)
   const showForm = ref(false)
   const saving = ref(false)
+  const savingDefaultQueryDatabase = ref(false)
   const testing = ref(false)
   const testHint = ref('')
   /** connectionIds currently connecting (supports parallel connects on different ids) */
@@ -129,6 +130,32 @@ export function useDbConnections(hooks: DbConnectionsHooks) {
   function getLiveSession(connectionId: string | null | undefined): DbSessionInfo | null {
     if (!connectionId) return null
     return liveSessions.value[connectionId] ?? null
+  }
+
+  function defaultQueryDatabaseOf(connectionId: string) {
+    return connections.value.find((connection) => connection.id === connectionId)?.defaultQueryDatabase
+  }
+
+  async function setDefaultQueryDatabase(connectionId: string, database: string | null) {
+    if (savingDefaultQueryDatabase.value) return
+    const live = getLiveSession(connectionId)
+    if (!live) {
+      ElMessage.warning(t('database.msg.connectFirst'))
+      return
+    }
+    savingDefaultQueryDatabase.value = true
+    try {
+      const saved = await window.LiteConnect.dbSetDefaultQueryDatabase(live.sessionId, database)
+      const connection = connections.value.find((item) => item.id === saved.id && item.updatedAt === saved.updatedAt)
+      if (connection) connection.defaultQueryDatabase = saved.defaultQueryDatabase
+      ElMessage.success(database === null
+        ? t('database.msg.defaultQueryDatabaseCleared')
+        : t('database.msg.defaultQueryDatabaseSet', { database }))
+    } catch (err) {
+      ElMessage.error(err instanceof Error ? err.message : t('database.msg.saveFailed'))
+    } finally {
+      savingDefaultQueryDatabase.value = false
+    }
   }
 
   function patchLiveSession(connectionId: string, patch: Partial<DbSessionInfo>) {
@@ -532,6 +559,9 @@ export function useDbConnections(hooks: DbConnectionsHooks) {
     disconnectSession,
     disconnectAllSessions,
     getLiveSession,
+    defaultQueryDatabaseOf,
+    setDefaultQueryDatabase,
+    savingDefaultQueryDatabase,
     patchLiveSession,
     focusConnection,
     isConnActive,

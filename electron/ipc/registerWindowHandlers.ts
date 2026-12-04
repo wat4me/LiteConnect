@@ -1,7 +1,7 @@
 import { BrowserWindow, ipcMain } from 'electron'
 import { CredentialStore } from '../store/credentialStore'
 import { SettingsStore } from '../store/settingsStore'
-import { createWindow } from '../window/createWindow'
+import { createWindow, titleBarThemes } from '../window/createWindow'
 import {
   findDetachedWindow,
   getDbWindow,
@@ -92,20 +92,12 @@ export function registerWindowHandlers(
   /** Apply title bar theme to the window that sent the event (multi-window safe). */
   ipcMain.on(
     'titlebar:theme',
-    async (event, theme: string, colors?: { color: string; symbolColor: string }) => {
+    (event, theme: string, colors?: { color: string; symbolColor: string }) => {
       const win = BrowserWindow.fromWebContents(event.sender)
       if (!win || win.isDestroyed()) return
 
-      let finalColors = { color: '#1f1e1d', symbolColor: '#d2cfc6' }
-      try {
-        const { titleBarThemes } = await import('../window/createWindow')
-        finalColors = isAppTheme(theme) && theme !== 'custom' ? titleBarThemes[theme] : titleBarThemes.dark
-        if (theme === 'custom' && colors) {
-          finalColors = colors
-        }
-      } catch {
-        // keep defaults
-      }
+      const preset = isAppTheme(theme) && theme !== 'custom' ? titleBarThemes[theme] : titleBarThemes.dark
+      const finalColors = theme === 'custom' && colors ? colors : preset
 
       win.setTitleBarOverlay({
         color: finalColors.color,

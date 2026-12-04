@@ -10,6 +10,7 @@ defineProps<{
   readOnly: boolean
   highlightEnabled?: boolean
   aiDisabled?: boolean
+  aiDraftEnabled?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -21,6 +22,7 @@ const emit = defineEmits<{
   (e: 'toggle-read-only'): void
   (e: 'toggle-highlight'): void
   (e: 'send-to-ai', mode: 'send' | 'insert'): void
+  (e: 'new-ai-draft'): void
   (e: 'save-as-snippet'): void
   (e: 'set-ref', el: HTMLElement | null): void
 }>()
@@ -96,8 +98,12 @@ const { t } = useI18n()
         <AppIcon :name="highlightEnabled ? 'eye' : 'eye-off'" size="sm" />
         <span>{{ highlightEnabled ? t('terminal.highlightOffMenu') : t('terminal.highlightOnMenu') }}</span>
       </button>
+      <div v-if="aiDraftEnabled || (selectedText && !aiDisabled)" class="ui-menu-sep" role="separator"></div>
+      <button v-if="aiDraftEnabled" type="button" class="ui-menu-item" data-terminal-menu-action="new-ai-draft" @click="emit('new-ai-draft')">
+        <AppIcon name="ai-chat" size="sm" />
+        <span>{{ t('terminal.newAiDraftFromTerminal') }}</span>
+      </button>
       <template v-if="selectedText">
-        <div v-if="!aiDisabled" class="ui-menu-sep" role="separator"></div>
         <button v-if="!aiDisabled" type="button" class="ui-menu-item" @click="emit('send-to-ai', 'send')">
           <AppIcon name="send" size="sm" />
           <span>{{ t('terminal.sendToAi') }}</span>

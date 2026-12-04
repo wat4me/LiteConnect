@@ -1,12 +1,14 @@
 <script setup lang="ts">
+import { onDeactivated, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { AiWorkspaceScope, AiWorkspaceTarget } from '@shared/aiWorkspace'
 import type { Connection } from '@shared/types/connection'
 import type { AiComposerSelectionRequest } from '@/domain/ai/chat'
 import AppIcon from '@/components/icons/AppIcon.vue'
+import { useOutsideDismiss } from '@/composables/shared/useOutsideDismiss'
 import AiSidebar from './AiSidebar.vue'
 
-defineProps<{
+const props = defineProps<{
   sessionId: string
   revealGeneration: number
   activeScope: AiWorkspaceScope | null
@@ -42,13 +44,34 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+const scopeDetails = ref<HTMLDetailsElement | null>(null)
+const scopeDetailsOpen = ref(false)
+
+function syncScopeDetails(event: Event) {
+  scopeDetailsOpen.value = (event.currentTarget as HTMLDetailsElement).open
+}
+
+function closeScopeDetails(escapeEvent?: KeyboardEvent) {
+  scopeDetailsOpen.value = false
+  if (escapeEvent) scopeDetails.value?.querySelector('summary')?.focus({ preventScroll: true })
+}
+
+useOutsideDismiss(scopeDetailsOpen, closeScopeDetails, () => [scopeDetails.value])
+watch([() => props.active, () => props.sessionId, () => props.activeScope?.id], () => closeScopeDetails())
+onDeactivated(closeScopeDetails)
 </script>
 
 <template>
   <div class="workspace-chat">
-    <p v-if="disconnectedScopeTargets.length" class="workspace-error inset" role="alert">
-      {{ t('ai.workspace.scopeDisconnected', { hosts: disconnectedScopeNames }) }}
-    </p>
+    <div v-if="activeScope && disconnectedScopeTargets.length" class="workspace-reconnect">
+      <p class="workspace-error" role="alert">
+        {{ t('ai.workspace.scopeDisconnected', { hosts: disconnectedScopeNames }) }}
+      </p>
+      <button type="button" class="ui-btn ui-btn-xs workspace-retry"
+        :disabled="selectionLocked" :aria-busy="scopeBusy" @click="emit('retry-scope', activeScope.id)">
+        {{ t(scopeBusy ? 'ai.workspace.reconnectInProgress' : 'ai.workspace.retryConnect') }}
+      </button>
+    </div>
     <p v-if="error && sessionId" class="workspace-error inset" role="alert">{{ error }}</p>
     <div v-if="sessionId" class="lite-ai-chat">
       <AiSidebar
@@ -74,7 +97,7 @@ const { t } = useI18n()
         </template>
         <template #workspace-toolbar>
           <header v-if="activeScope" class="workspace-target workspace-scope-target">
-            <details class="workspace-scope-details">
+            <details ref="scopeDetails" class="workspace-scope-details" :open="scopeDetailsOpen" @toggle="syncScopeDetails">
               <summary :title="t('ai.workspace.serverDetails')">
                 <span class="workspace-scope-ratio" :class="{ ready: scopeReady }">
                   {{ t('ai.workspace.scopeConnectionRatio', { connected: activeScope.connectionIds.length - disconnectedScopeTargets.length, count: activeScope.connectionIds.length }) }}
@@ -96,17 +119,6 @@ const { t } = useI18n()
                 </ul>
               </div>
             </details>
-            <button
-              v-if="!scopeReady"
-              type="button"
-              class="ui-icon-btn ui-icon-btn-ghost ui-icon-btn-sm workspace-retry"
-              :disabled="scopeBusy"
-              :title="t('ai.workspace.retryConnect')"
-              :aria-label="t('ai.workspace.retryConnect')"
-              @click="emit('retry-scope', activeScope.id)"
-            >
-              <AppIcon name="refresh" size="sm" />
-            </button>
           </header>
           <header v-else-if="selected" class="workspace-target">
             <div v-if="hideSwitchHost" class="workspace-target-host is-static" :title="`${selected.name} (${selected.username}@${selected.host}:${selected.port || 22})`">

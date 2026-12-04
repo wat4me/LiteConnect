@@ -24,6 +24,7 @@ import DbSqlEditor from './DbSqlEditor.vue'
 import DbQueryOutput from './DbQueryOutput.vue'
 import DbQuerySettingsPopover from './DbQuerySettingsPopover.vue'
 import { createTxDurationTimer, formatTxDuration } from '@/utils/database/txDurationTimer'
+import AppIcon from '../icons/AppIcon.vue'
 
 const { t } = useI18n()
 
@@ -363,12 +364,23 @@ defineExpose({ closePopovers, getSqlToRun })
             :has-selection="hasSelection"
             :can-run-statement="canRunStatement"
             :has-sql="!!tab.sql.trim()"
-            :is-saved="!!tab.savedQueryId"
             @run="onRun"
             @cancel="onCancel"
             @explain="onExplain"
-            @save-query="onSaveQuery"
           />
+        </template>
+        <template #save>
+          <button
+            type="button"
+            class="ui-icon-btn ui-icon-btn-sm"
+            :class="{ 'is-saved': tab.savedQueryId }"
+            :disabled="!tab.sql.trim()"
+            :aria-label="t('database.query.saveQuery')"
+            :title="t('database.query.saveQueryTitle')"
+            @click="onSaveQuery"
+          >
+            <AppIcon :name="tab.savedQueryId ? 'star-fill' : 'star'" size="sm" />
+          </button>
         </template>
         <template #settings>
           <DbQuerySettingsPopover
@@ -454,6 +466,10 @@ defineExpose({ closePopovers, getSqlToRun })
 </template>
 
 <style scoped>
+.is-saved {
+  color: var(--warning);
+}
+
 .query-split {
   flex: 1;
   min-height: 0;

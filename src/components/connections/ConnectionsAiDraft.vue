@@ -6,6 +6,7 @@ import type { Connection } from '@shared/types/connection'
 import type { AiWorkspaceConversationItem } from '@shared/aiWorkspaceConversations'
 import type { AiToolPermissionMode } from '@shared/aiToolPolicy'
 import type { AiOpenAiProtocol } from '@shared/types/ai'
+import type { AiTerminalAttachment } from '@/domain/ai/chat'
 import { aiModelId } from '@shared/aiContext'
 import AppIcon from '@/components/icons/AppIcon.vue'
 import AiComposerSelector from '@/components/ai/AiComposerSelector.vue'
@@ -14,6 +15,7 @@ import AiKnowledge from '@/components/ai/AiKnowledge.vue'
 import AiRecentConversations from '@/components/ai/AiRecentConversations.vue'
 import { useAiChat } from '@/composables/ai/useAiChat'
 import { useAiSidebarModelMenu } from '@/composables/ai/useAiSidebarModelMenu'
+import { TERMINAL_AI_OUTPUT_MAX_CHARS } from '@/utils/terminal/terminalAiSnapshot'
 
 /**
  * The AI connection starts when the first message is submitted. The parent
@@ -24,6 +26,7 @@ const props = withDefaults(defineProps<{
   status: 'idle' | 'connecting' | 'error'
   resumingHistory?: boolean
   terminalConnected?: boolean
+  terminalAttachment?: AiTerminalAttachment
   error?: string
   configured: boolean
   recent: AiWorkspaceConversationItem[]
@@ -42,7 +45,14 @@ const emit = defineEmits<{
   (e: 'open-settings'): void
   (e: 'open-history', item: AiWorkspaceConversationItem): void
   (e: 'remove-host', connectionId: string): void
+  (e: 'update:terminal-attachment', attachment?: AiTerminalAttachment): void
 }>()
+
+function editTerminalOutput(event: Event) {
+  if (!props.terminalAttachment) return
+  const output = (event.target as HTMLTextAreaElement).value
+  emit('update:terminal-attachment', { ...props.terminalAttachment, output })
+}
 
 const { t } = useI18n()
 const recentItems = computed(() => props.recent.map(item => ({ id: item.threadId, title: item.title || item.hostLabel, updatedAt: item.updatedAt })))
@@ -230,6 +240,36 @@ defineExpose({ focus })
       <form class="ai-draft-composer" @submit.prevent="canSend && emit('send')">
         <div v-if="knowledgeSessionId" class="ai-draft-context-strip">
           <AiKnowledge :session-id="knowledgeSessionId" :active="active" :busy="connecting" />
+        </div>
+        <div v-if="terminalAttachment" class="ai-draft-terminal-attachment">
+          <details class="ai-draft-terminal-details">
+            <summary :title="`${primary?.name || ''} · ${terminalAttachment.terminalLabel}`">
+              <AppIcon name="terminal" size="sm" />
+              <span class="ai-draft-terminal-label">{{ t(terminalAttachment.source === 'selection' ? 'connections.aiDraftTerminalSelection' : 'connections.aiDraftTerminalRecent') }} · {{ primary?.name }} · {{ terminalAttachment.terminalLabel }}</span>
+              <AppIcon name="chevron-down" size="xs" class="ai-draft-terminal-chevron" />
+            </summary>
+            <div class="ai-draft-terminal-preview">
+              <code v-if="terminalAttachment.cwd">{{ t('connections.aiDraftTerminalPwd', { path: terminalAttachment.cwd }) }}</code>
+              <span v-if="terminalAttachment.truncated">{{ t('connections.aiDraftTerminalTruncated') }}</span>
+              <textarea
+                :value="terminalAttachment.output"
+                :maxlength="TERMINAL_AI_OUTPUT_MAX_CHARS"
+                :aria-label="t('connections.aiDraftTerminalOutput')"
+                :readonly="connecting"
+                rows="5"
+                spellcheck="false"
+                @input="editTerminalOutput"
+              />
+            </div>
+          </details>
+          <button
+            class="ui-icon-btn ui-icon-btn-sm ui-icon-btn-ghost"
+            type="button"
+            :disabled="connecting"
+            :title="t('connections.aiDraftTerminalRemove')"
+            :aria-label="t('connections.aiDraftTerminalRemove')"
+            @click="emit('update:terminal-attachment', undefined)"
+          ><AppIcon name="close" size="xs" /></button>
         </div>
         <textarea
           ref="inputRef"
@@ -461,7 +501,52 @@ defineExpose({ focus })
   transition: border-color 0.15s, box-shadow 0.15s;
 }
 .ai-draft-composer:focus-within { border-color: color-mix(in srgb, var(--accent) 55%, var(--border-color)); box-shadow: 0 0 0 3px var(--accent-bg); }
-.ai-draft-context-strip { display: flex; align-items: center; gap: 6px; min-width: 0; height: 26px; }
+
+.ai-draft-terminal-attachment {
+  display: flex;
+  align-items: flex-start;
+  align-self: flex-start;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 2px 4px;
+  border: 1px solid var(--workspace-line, var(--border-color));
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  background: var(--bg-secondary);
+}
+.ai-draft-terminal-attachment:has(details[open]) { align-self: stretch; }
+.ai-draft-terminal-details { min-width: 0; flex: 1; }
+.ai-draft-terminal-details summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: var(--control-h-sm);
+  padding-inline: 4px;
+  font-size: var(--font-caption);
+  cursor: pointer;
+  list-style: none;
+}
+.ai-draft-terminal-details summary::-webkit-details-marker { display: none; }
+.ai-draft-terminal-details summary .app-icon { flex-shrink: 0; }
+.ai-draft-terminal-details[open] .ai-draft-terminal-chevron { transform: rotate(180deg); }
+.ai-draft-terminal-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-draft-terminal-preview { display: grid; gap: 6px; padding: 4px; font-size: var(--font-caption); }
+.ai-draft-terminal-preview code { overflow-wrap: anywhere; }
+.ai-draft-terminal-preview textarea {
+  width: 100%;
+  min-height: 48px;
+  max-height: 160px;
+  padding: 6px;
+  border: 1px solid var(--workspace-line, var(--border-color));
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+  background: var(--bg-primary);
+  font: inherit;
+  font-family: var(--font-mono);
+  resize: vertical;
+}
+.ai-draft-context-strip { display: flex; align-items: center; min-width: 0; min-height: 26px; }
 
 .ai-draft-input {
   resize: none;

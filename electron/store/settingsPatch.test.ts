@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { applySettingsPatch } from './settingsPatch'
 import { defaultWorkspaceLayout } from '../../shared/workspaceLayout'
+import { APP_THEME_PRESETS } from '../../shared/appTheme'
 
 function current(settings: Record<string, any>) {
   return {
@@ -10,7 +11,7 @@ function current(settings: Record<string, any>) {
 }
 
 describe('applySettingsPatch', () => {
-  it.each(['nord', 'catppuccin-mocha', 'solarized-light'])('stores %s as an app theme and terminal palette', id => {
+  it.each(APP_THEME_PRESETS)('stores %s as an app theme and terminal palette', id => {
     const settings: Record<string, unknown> = {}
     applySettingsPatch(settings, { theme: id, terminalPalette: id }, current(settings))
     expect(settings).toEqual({ theme: id, terminalPalette: id })

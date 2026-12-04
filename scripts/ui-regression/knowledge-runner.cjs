@@ -290,7 +290,7 @@ app.whenReady().then(async () => {
   assert.equal((await service.access('fixture-b',1).manage({action:'overview'})).targets[0].mode,'off','Stale consent cannot change another server after a scope change')
   stage = 'setting knowledge modes directly in the multi-server picker'
   await run('window.__knowledge.scope("fixture")'); await wait('!!document.querySelector(".knowledge-usage-summary")')
-  assert.equal(await run('document.querySelector(".knowledge-usage-summary").textContent.trim()'),'知识 已启用 1/2 台')
+  assert.equal(await run('document.querySelector(".knowledge-usage-summary").textContent.trim()'),'1/2 台已启用')
   await pointerClick('.knowledge-usage-summary')
   await wait('document.querySelector(".knowledge-mode-picker")?.checkVisibility()')
   await run('new Promise(resolve=>setTimeout(resolve,250))')
@@ -318,10 +318,10 @@ app.whenReady().then(async () => {
   await wait('document.querySelector(".knowledge-mode-row:last-child select")?.value === "off"')
   assert.deepEqual(await pickerModes(), ['readwrite', 'off'], 'Cancelling first-use consent keeps the picker and the two independent modes')
   await changePickerMode(0, 'off')
-  await wait('document.querySelector(".knowledge-usage-summary").textContent.trim() === "知识 已启用 0/2 台"')
-  assert.equal(await run('document.querySelector(".knowledge-trigger").textContent.trim()'), '1', 'Document count stays visible while all servers are off')
+  await wait('document.querySelector(".knowledge-usage-summary").textContent.trim() === "0/2 台已启用"')
+  assert.equal(await run('document.querySelector(".knowledge-trigger .knowledge-count").textContent'), '1', 'Document count stays visible while all servers are off')
   await changePickerMode(0, 'readwrite')
-  await wait('document.querySelector(".knowledge-usage-summary").textContent.trim() === "知识 已启用 1/2 台"')
+  await wait('document.querySelector(".knowledge-usage-summary").textContent.trim() === "1/2 台已启用"')
   assert.deepEqual(await pickerModes(), ['readwrite', 'off'])
   await run('window.__knowledge.busy(true)')
   await wait(`[...document.querySelectorAll('.knowledge-mode-row select')].every(field=>field.disabled)`)
@@ -514,31 +514,43 @@ app.whenReady().then(async () => {
   await wait('!!window.__uiRegression')
   await run(`window.LiteConnect.aiKnowledge = async (_session, input) => {
     const result = await window.__knowledgeBackend.invoke('manage', { session: 'fixture', input });
-    return input.action === 'overview' ? { ...result, targets: result.targets.filter((_target, index) => !window.__knowledgeTriggerSingle || index===0).map((target, index) => ({ ...target, count: index ? 0 : window.__knowledgeTriggerCount })) } : result;
+    return input.action === 'overview' ? { ...result, targets: result.targets.filter((_target, index) => !window.__knowledgeTriggerSingle || index===0).map((target, index) => ({ ...target, enabled: true, mode: 'readonly', count: index ? 0 : window.__knowledgeTriggerCount })) } : result;
   }; window.__knowledgeTriggerSingle = true; window.__knowledgeTriggerCount = 0; window.__uiRegression.openImageComposer()`)
   await wait('!!document.querySelector(".ai-sidebar .knowledge-trigger")')
+  const showComposerMessage = id => run(`(async () => {
+    await window.__uiRegression.switchImageSession(${JSON.stringify(id)});
+    const { useAiChat } = await import('/src/composables/ai/useAiChat.ts');
+    useAiChat().getSessionState(${JSON.stringify(id)}).messages.push({id:'knowledge-preview-message',role:'user',content:'Fixture conversation',createdAt:Date.now(),status:'completed'});
+  })()`)
   let triggerLayouts = 0
   for (const locale of ['zh-CN', 'en-US']) for (const theme of ['light', 'dark', 'eyecare']) for (const workspace of [false, true]) for (const [width, count] of [[300, 0], [300, 120], [440, 2], [440, 12]]) {
     stage = `checking composer ${locale}/${theme}/${workspace}/${width}/${count}`
-    await run(`(async () => { (await import('/src/i18n/index.ts')).setAppLocale('${locale}'); await window.__uiRegression.setTheme('${theme}'); await window.__uiRegression.setContextLayout(${workspace}); document.querySelector('.ai-image-composer-fixture').style.width='${width}px'; window.__knowledgeTriggerSingle=${!workspace}; window.__knowledgeTriggerCount=${count}; await window.__uiRegression.switchImageSession('knowledge-trigger-${triggerLayouts}'); })()`)
+    await run(`(async () => { (await import('/src/i18n/index.ts')).setAppLocale('${locale}'); await window.__uiRegression.setTheme('${theme}'); await window.__uiRegression.setContextLayout(${workspace}); document.querySelector('.ai-image-composer-fixture').style.width='${width}px'; window.__knowledgeTriggerSingle=${!workspace}; window.__knowledgeTriggerCount=${count}; })()`)
+    await showComposerMessage(`knowledge-trigger-${triggerLayouts}`)
     const modeControl = workspace ? '.knowledge-usage-summary' : '.knowledge-mode-field select:not(:disabled)'
-    await wait(`document.querySelector('.ai-sidebar .knowledge-trigger').textContent.trim() === '${count ? count > 99 ? '99+' : count : ''}' && !!document.querySelector('.ai-sidebar ${modeControl}')`)
+    await wait(`(document.querySelector('.ai-sidebar .knowledge-count')?.textContent ?? '') === '${count ? count > 99 ? '99+' : count : ''}' && !!document.querySelector('.ai-sidebar ${modeControl}') && !!document.querySelector('.ai-sidebar .knowledge-distill-trigger')`)
     await run('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))')
     assert.ok(await run(`(() => {
       const trigger=document.querySelector('.ai-sidebar .knowledge-trigger'), strip=trigger.closest('.composer-context-strip');
-      const button=trigger.getBoundingClientRect(), icon=trigger.querySelector('svg').getBoundingClientRect(), badge=trigger.querySelector('.knowledge-count')?.getBoundingClientRect();
+      const button=trigger.getBoundingClientRect(), text=trigger.querySelector('.knowledge-trigger-label'), label=text.getBoundingClientRect(), badge=trigger.querySelector('.knowledge-count')?.getBoundingClientRect();
       const usageControl=strip.querySelector('${modeControl}'), usage=usageControl.getBoundingClientRect();
+      const distillButton=strip.querySelector('.knowledge-distill-trigger'), distill=distillButton.getBoundingClientRect(), stripBounds=strip.getBoundingClientRect();
       const docStyle=getComputedStyle(trigger), modeStyle=getComputedStyle(usageControl);
-      return !strip.querySelector('.composer-context-menu, .composer-context-chips, .composer-add-image, input[type=file]') && icon.left>=button.left && icon.right<=button.right && (!badge || badge.left>=icon.right && badge.right<=button.right-1)
-        && usage.left>=button.right+3 && strip.scrollWidth<=strip.clientWidth+1
-        && Math.abs(usage.height-button.height)<=1 && Math.abs(usage.top-button.top)<=1
+      const follows=(first, second)=> second.top>=first.bottom-1 || (Math.abs(second.top-first.top)<=1 && second.left>=first.right+3);
+      return !strip.querySelector('.composer-context-menu, .composer-context-chips, .composer-add-image, input[type=file]')
+        && text.textContent.trim()==='${locale === 'zh-CN' ? '知识文档' : 'Knowledge docs'}' && label.left>=button.left && label.right<=button.right
+        && (!badge || badge.left>=label.right && badge.right<=button.right-1)
+        && strip.scrollWidth<=strip.clientWidth+1 && follows(button, usage) && follows(usage, distill)
+        && distill.bottom<=stripBounds.bottom+1 && distill.right<=stripBounds.right+1
+        && distillButton.textContent.trim()==='${locale === 'zh-CN' ? '提炼对话知识' : 'Distill chat'}'
+        && Math.abs(usage.height-button.height)<=1
         && docStyle.borderTopWidth===modeStyle.borderTopWidth && docStyle.borderTopLeftRadius===modeStyle.borderTopLeftRadius
         && (!${count} || trigger.title.includes('${count}') && trigger.getAttribute('aria-label').includes('${count}'));
-    })()`),`Knowledge controls align and share a border style: ${theme}/${workspace}/${width}/${count}`)
+    })()`),`Labeled knowledge controls fit in order: ${locale}/${theme}/${workspace}/${width}/${count}`)
     triggerLayouts++
   }
   await run(`(async () => { (await import('/src/i18n/index.ts')).setAppLocale('zh-CN'); await window.__uiRegression.setTheme('light'); await window.__uiRegression.setContextLayout(false); document.querySelector('.ai-image-composer-fixture').style.width='380px'; window.__knowledgeTriggerSingle=true; window.__knowledgeTriggerCount=2; await window.__uiRegression.switchImageSession('knowledge-trigger-preview'); })()`)
-  await wait(`document.querySelector('.ai-sidebar .knowledge-trigger').textContent.trim()==='2'`)
+  await wait(`document.querySelector('.ai-sidebar .knowledge-count')?.textContent==='2'`)
   await run(`document.querySelector('.ai-image-composer-fixture').scrollIntoView()`)
   await run('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))')
   const composerBounds=await run(`(() => {const r=document.querySelector('.ai-sidebar .composer').getBoundingClientRect();return {x:Math.floor(r.x),y:Math.floor(r.y),width:Math.ceil(r.width),height:Math.ceil(r.height)}})()`)
@@ -550,10 +562,11 @@ app.whenReady().then(async () => {
   stage = 'previewing the mode picker in the LiteAI composer'
   await run(`(async () => {
     window.__knowledgeTriggerSingle=false;
+    window.__knowledgeTriggerCount=5;
     await window.__uiRegression.setContextLayout(true);
-    await window.__uiRegression.switchImageSession('knowledge-mode-picker-preview');
   })()`)
-  await wait('!!document.querySelector(".ai-sidebar .knowledge-usage-summary")')
+  await showComposerMessage('knowledge-mode-picker-preview')
+  await wait('document.querySelector(".ai-sidebar .knowledge-usage-summary")?.textContent.trim()==="2/2 台已启用" && !!document.querySelector(".ai-sidebar .knowledge-distill-trigger")')
   await pointerClick('.ai-sidebar .knowledge-usage-summary')
   await wait('document.querySelector(".knowledge-mode-picker")?.checkVisibility()')
   await run('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))')
@@ -585,6 +598,6 @@ app.whenReady().then(async () => {
   const groupEntryLayouts = await checkGroupEntry()
   const systemLayouts = await checkSystem()
   const largeMembers = await checkLargeMembers()
-  console.log(JSON.stringify({passed:true,largeMembers,systemLayouts,layouts,groupLayouts,closeCases,triggerLayouts,groupEntryLayouts,flows:['pointer close/titlebar safety/zoom','unsaved close cancel/confirm','three modes, consent/cancel and read-only enforcement','local SQLite storage','standalone memory without sources','per-record include choice without duplication','Markdown editing/import/export','optional source navigation/rename/deletion','revision conflict preserves draft','restore','server isolation','AI view locator','scope change','knowledge group creation/copy/rename/delete and deduplication','server-list group entry without connecting','actual sidebar/workspace knowledge icon counts and click/focus'],artifacts}))
+  console.log(JSON.stringify({passed:true,largeMembers,systemLayouts,layouts,groupLayouts,closeCases,triggerLayouts,groupEntryLayouts,flows:['pointer close/titlebar safety/zoom','unsaved close cancel/confirm','three modes, consent/cancel and read-only enforcement','local SQLite storage','standalone memory without sources','per-record include choice without duplication','Markdown editing/import/export','optional source navigation/rename/deletion','revision conflict preserves draft','restore','server isolation','AI view locator','scope change','knowledge group creation/copy/rename/delete and deduplication','server-list group entry without connecting','labeled knowledge controls and click/focus in the sidebar/workspace'],artifacts}))
   clearTimeout(timeout); window.destroy(); database.close(); app.quit()
 }).catch(error=>{console.error(error,{stage,artifacts}); if(window) console.error('Renderer failure captured at stage',stage);clearTimeout(timeout);if(window)window.destroy();database?.close();app.exit(1)})

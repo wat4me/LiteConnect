@@ -36,6 +36,9 @@ export default {
     unnamed: '未命名',
     unnamedProvider: '未命名服务商',
     exportWriteFailed: '导出文件写入失败',
+    exportNoTables: '此数据库没有可导出的表',
+    exportSqlMysqlOnly: '导出 SQL 需要有效的 MySQL 连接',
+    exportNoTableDdl: '无法读取「{table}」的建表语句',
     importFailed: '导入失败: {error}',
   },
   x11: {
@@ -158,6 +161,8 @@ export default {
     selectPrivateKey: '选择私钥文件',
     selectSqlScript: '选择 SQL 文件',
     exportTable: '导出表数据',
+    exportDatabase: '选择数据库 CSV 文件的保存目录',
+    exportDatabaseSql: '保存 MySQL 表结构和数据',
   },
   snippet: {
     noImportable: '未找到可导入的命令片段',
@@ -177,6 +182,8 @@ export default {
   db: {
     dropProtected: '此数据库或 Schema 受保护。',
     dropInvalidTarget: '无法准确识别要删除的数据库对象。',
+    defaultProfileChanged: '请重新连接后再更改默认库。',
+    defaultDatabaseUnavailable: '所选数据库已不可用，请刷新数据库列表后重试。',
     dropBusy: '目标正在使用，请等待查询结束或结束事务后再试。',
     dropSessionChanged: '数据库连接已断开或变更，请重新选择目标。',
     queryCancelled: '查询已取消',

@@ -170,6 +170,32 @@ it('does not clear a reconnected SSH session on stale close or cancellation even
   expect(workspace.scopeReady.value).toBe(false)
 })
 
+it('retries all offline hosts and keeps the open scope when one attempt fails', async () => {
+  const { workspace, api } = setup()
+  await workspace.openScope({ connectionIds: ['a', 'b', 'c'] })
+  const id = workspace.sessionId.value
+  workspace.sessions.value = { c: 'ssh-c' }
+  api.aiOpenWorkspaceConnection.mockClear().mockRejectedValueOnce(new Error('Test link failure'))
+
+  await workspace.openScope({ id })
+
+  expect(api.aiOpenWorkspaceConnection.mock.calls).toEqual([['a'], ['b']])
+  expect(workspace.sessions.value).toEqual({ b: 'ssh-b', c: 'ssh-c' })
+  expect(workspace.error.value).toContain('server-a')
+  expect(workspace.scopeReady.value).toBe(false)
+  expect(workspace.selectionLocked.value).toBe(false)
+
+  api.aiOpenWorkspaceConnection.mockClear()
+  await workspace.openScope({ id })
+
+  expect(api.aiOpenWorkspaceConnection.mock.calls).toEqual([['a']])
+  expect(workspace.sessionId.value).toBe(id)
+  expect(api.aiOpenWorkspaceScope).toHaveBeenCalledTimes(1)
+  expect(mocks.load).toHaveBeenCalledTimes(1)
+  expect(workspace.scopeReady.value).toBe(true)
+  expect(workspace.error.value).toBe('')
+})
+
 it('keeps navigation locked while legacy history is loading after SSH has connected', async () => {
   const { workspace } = setup()
   const history = deferred<void>()

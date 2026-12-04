@@ -19,13 +19,11 @@ const props = defineProps<{
   hasSelection: boolean
   canRunStatement: boolean
   hasSql: boolean
-  isSaved: boolean
 }>()
 
 const emit = defineEmits<{
   run: [scope: RunScope]
   explain: []
-  saveQuery: []
   cancel: []
 }>()
 
@@ -145,20 +143,19 @@ onBeforeUnmount(() => {
       <button
         v-if="loading && canCancel"
         type="button"
-        class="ui-btn ui-btn-sm ui-btn-danger-solid run-stop"
+        class="ui-icon-btn ui-icon-btn-sm ui-icon-btn-danger run-stop"
         :disabled="cancelling"
         :aria-label="cancelLabel"
         :aria-busy="cancelling"
         :title="cancelling ? cancelLabel : t('database.query.cancelTitle')"
         @click="emit('cancel')"
       >
-        <AppIcon name="stop" size="sm" />
-        {{ cancelLabel }}
+        <AppIcon :name="cancelling ? 'refresh' : 'stop'" size="sm" />
       </button>
       <button
         v-else
         type="button"
-        class="ui-btn ui-btn-sm ui-btn-primary run-main"
+        class="ui-icon-btn ui-icon-btn-sm run-main"
         :disabled="!scopeEnabled(defaultScope)"
         :aria-label="runLabel"
         :title="`${runLabel} · Ctrl+Enter`"
@@ -166,21 +163,19 @@ onBeforeUnmount(() => {
         @contextmenu.prevent="toggleScopeMenu"
       >
         <AppIcon name="play" size="sm" />
-        {{ t('database.query.run') }}
       </button>
       <button
         ref="scopeButton"
         type="button"
-        class="ui-btn ui-btn-sm run-scope"
+        class="ui-btn ui-btn-xs run-scope"
         :disabled="scopeDisabled"
-        :aria-label="t('database.query.runMenu')"
+        :aria-label="`${t('database.query.runMenu')} · ${scopeLabel}`"
         :title="`${t('database.query.runMenu')} · ${runLabel}`"
         aria-haspopup="menu"
         :aria-expanded="showScopeMenu"
         @click="toggleScopeMenu"
       >
         {{ scopeLabel }}
-        <AppIcon name="chevron-down" size="xs" />
       </button>
     </div>
     <button
@@ -192,17 +187,6 @@ onBeforeUnmount(() => {
       @click="emit('explain')"
     >
       <AppIcon name="query-plan" size="sm" />
-    </button>
-    <button
-      type="button"
-      class="ui-icon-btn ui-icon-btn-sm"
-      :class="{ 'is-saved': isSaved }"
-      :disabled="!hasSql"
-      :aria-label="t('database.query.saveQuery')"
-      :title="t('database.query.saveQueryTitle')"
-      @click="emit('saveQuery')"
-    >
-      <AppIcon :name="isSaved ? 'star-fill' : 'star'" size="sm" />
     </button>
     <Teleport to="body">
       <div
@@ -257,27 +241,21 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   flex-shrink: 0;
-}
-
-.query-actions {
   gap: 4px;
 }
 
-.run-main,
+.run-main {
+  --icon-button-color: var(--accent);
+}
+
 .run-stop {
-  border-start-end-radius: 0;
-  border-end-end-radius: 0;
+  --icon-button-color: var(--danger);
 }
 
 .run-scope {
-  border-inline-start: 0;
-  border-start-start-radius: 0;
-  border-end-start-radius: 0;
+  font-size: var(--query-toolbar-label-size, var(--font-ui));
   font-weight: 600;
-  white-space: nowrap;
-}
-
-.is-saved {
-  color: var(--warning);
+  line-height: var(--line-ui);
+  min-height: calc(1lh + 4px);
 }
 </style>

@@ -13,12 +13,18 @@ import {
 import type { SettingsDraft } from '@/composables/settings/useSettingsDraft'
 import { PASTE_CONFIRM_MAX_CHARS_OPTIONS } from '@/utils/terminal/terminalPaste'
 import {
+  MAX_TERMINAL_HIGHLIGHT_RULES,
   TERMINAL_HIGHLIGHT_COLORS,
-  cloneDefaultTerminalHighlightRules,
   validateTerminalHighlightPattern,
   type TerminalHighlightColor,
   type TerminalHighlightRule,
 } from '@shared/terminalHighlight'
+import {
+  TERMINAL_HIGHLIGHT_PRESETS,
+  TERMINAL_HIGHLIGHT_PRESET_IDS,
+  missingTerminalHighlightRules,
+  type TerminalHighlightPresetId,
+} from '@shared/terminalHighlightPresets'
 import AppIcon from '../icons/AppIcon.vue'
 import { ElMessage } from 'element-plus/es/components/message/index'
 import { appConfirm } from '@/composables/app/useAppDialog'
@@ -50,8 +56,12 @@ const previewPaletteColors = computed<Record<TerminalHighlightColor, string>>(()
 const editingRuleId = ref<string | null>(null)
 const ruleForm = ref<TerminalHighlightRule | null>(null)
 const ruleError = ref('')
+const selectedPreset = ref<TerminalHighlightPresetId>('general')
+const highlightSample = ref<string>()
+const ruleLimitReached = computed(() => props.draft.terminalHighlightRules.length >= MAX_TERMINAL_HIGHLIGHT_RULES)
 
 function startAddRule() {
+  if (ruleLimitReached.value) return
   editingRuleId.value = '__new__'
   ruleError.value = ''
   ruleForm.value = {
@@ -96,6 +106,10 @@ function saveRuleForm() {
     pattern: form.pattern.trim(),
   }
   if (editingRuleId.value === '__new__') {
+    if (ruleLimitReached.value) {
+      ruleError.value = t('settingsTerminal.highlightRuleLimit', { count: MAX_TERMINAL_HIGHLIGHT_RULES })
+      return
+    }
     props.draft.terminalHighlightRules = [normalized, ...props.draft.terminalHighlightRules]
   } else {
     props.draft.terminalHighlightRules = props.draft.terminalHighlightRules.map(item =>
@@ -120,8 +134,41 @@ function deleteRule(id: string) {
   if (editingRuleId.value === id) cancelRuleEdit()
 }
 
-function resetHighlightRules() {
-  props.draft.terminalHighlightRules = cloneDefaultTerminalHighlightRules()
+function appendHighlightPreset() {
+  const id = selectedPreset.value
+  const current = props.draft.terminalHighlightRules
+  const rules = missingTerminalHighlightRules(current, id)
+  if (!rules.length) {
+    highlightSample.value = TERMINAL_HIGHLIGHT_PRESETS[id].sample
+    ElMessage.info(t('settingsTerminal.highlightPresetAlreadyAdded'))
+    return
+  }
+  if (current.length + rules.length > MAX_TERMINAL_HIGHLIGHT_RULES) {
+    ElMessage.warning(t('settingsTerminal.highlightRuleLimit', { count: MAX_TERMINAL_HIGHLIGHT_RULES }))
+    return
+  }
+  props.draft.terminalHighlightRules = [...current, ...rules]
+  highlightSample.value = TERMINAL_HIGHLIGHT_PRESETS[id].sample
+}
+
+async function replaceWithHighlightPreset() {
+  const id = selectedPreset.value
+  const preset = TERMINAL_HIGHLIGHT_PRESETS[id]
+  if (props.draft.terminalHighlightRules.length || ruleForm.value) {
+    try {
+      await appConfirm({
+        title: t('settingsTerminal.highlightPresetReplace'),
+        message: t('settingsTerminal.highlightPresetReplaceMessage', { name: t(`settingsTerminal.highlightPresets.${id}.name`) }),
+        detail: t('settingsTerminal.highlightPresetReplaceDetail'),
+        confirmText: t('settingsTerminal.highlightPresetReplace'),
+        tone: 'warning',
+      })
+    } catch {
+      return
+    }
+  }
+  props.draft.terminalHighlightRules = preset.rules.map(rule => ({ ...rule }))
+  highlightSample.value = preset.sample
   cancelRuleEdit()
 }
 
@@ -299,6 +346,7 @@ async function clearCommandHistory() {
           :font-family="draft.terminalFontFamily"
           :highlight-enabled="draft.terminalHighlightEnabled"
           :highlight-rules="draft.terminalHighlightRules"
+          :highlight-sample="highlightSample"
         />
         <div class="settings-hint" style="margin-top: 8px">
           {{ t('settingsTerminal.previewHint') }}
@@ -307,15 +355,9 @@ async function clearCommandHistory() {
         <div class="highlight-section" data-setting="terminal.highlight">
           <div class="highlight-header">
             <div class="settings-label" style="margin: 0">{{ t('settingsTerminal.highlightTitle') }}</div>
-            <div class="highlight-header-actions">
-              <button type="button" class="ui-btn ui-btn-ghost ui-btn-xs" @click="resetHighlightRules">
-                {{ t('settingsTerminal.highlightReset') }}
-              </button>
-              <button type="button" class="ui-btn ui-btn-xs" @click="startAddRule">
-                <AppIcon name="plus" size="xs" />
-                <span>{{ t('settingsTerminal.highlightAdd') }}</span>
-              </button>
-            </div>
+            <button type="button" class="ui-btn ui-btn-sm" :disabled="ruleLimitReached" @click="startAddRule">
+              {{ t('settingsTerminal.highlightAdd') }}
+            </button>
           </div>
 
           <label class="settings-check" style="margin-top: 8px">
@@ -323,6 +365,28 @@ async function clearCommandHistory() {
             <span>{{ t('settingsTerminal.highlightToggle') }}</span>
           </label>
           <div class="settings-hint">{{ t('settingsTerminal.highlightHint') }}</div>
+
+          <div class="highlight-preset">
+            <label class="highlight-preset-picker">
+              <span>{{ t('settingsTerminal.highlightPreset') }}</span>
+              <select v-model="selectedPreset" class="ui-select ui-input-sm" aria-describedby="terminal-highlight-preset-summary">
+                <option v-for="preset in TERMINAL_HIGHLIGHT_PRESET_IDS" :key="preset" :value="preset">
+                  {{ t(`settingsTerminal.highlightPresets.${preset}.name`) }}
+                </option>
+              </select>
+            </label>
+            <div class="highlight-preset-actions">
+              <button type="button" class="ui-btn ui-btn-sm" @click="appendHighlightPreset">
+                {{ t('settingsTerminal.highlightPresetAppend') }}
+              </button>
+              <button type="button" class="ui-btn ui-btn-ghost ui-btn-sm" @click="replaceWithHighlightPreset">
+                {{ t('settingsTerminal.highlightPresetReplace') }}
+              </button>
+            </div>
+          </div>
+          <p id="terminal-highlight-preset-summary" class="settings-hint highlight-preset-summary">
+            {{ t(`settingsTerminal.highlightPresets.${selectedPreset}.description`) }}
+          </p>
 
           <div v-if="ruleForm" class="highlight-editor">
             <div class="highlight-editor-grid">
@@ -452,11 +516,25 @@ async function clearCommandHistory() {
   gap: 8px;
 }
 
-.highlight-header-actions {
+.highlight-preset {
   display: flex;
-  align-items: center;
-  gap: 6px;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
 }
+
+.highlight-preset-picker {
+  display: grid;
+  flex: 1 1 170px;
+  min-width: 0;
+  gap: var(--space-1);
+  font-size: var(--font-ui);
+}
+
+.highlight-preset-picker .ui-select { width: 100%; }
+.highlight-preset-actions { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+.highlight-preset-summary { margin-bottom: 0; }
 
 .highlight-editor {
   margin-top: 10px;

@@ -12,6 +12,7 @@ const props = defineProps<{
   pressure: AiContextPressure
   sourceLabel: string
   compactionCount: number
+  warning: boolean
   canCompact: boolean
 }>()
 const emit = defineEmits<{ compact: [] }>()
@@ -23,7 +24,7 @@ const { open, show, close, toggle, hideLater, clearHideTimer, afterHide } = useA
 const ratio = computed(() => props.pressure.windowTokens > 0 ? props.pressure.usedTokens / props.pressure.windowTokens : 0)
 const percent = computed(() => Math.round(ratio.value * 1000) / 10)
 const percentLabel = computed(() => new Intl.NumberFormat(locale.value, { style: 'percent', maximumFractionDigits: 1 }).format(ratio.value))
-const tone = computed(() => ratio.value >= 0.95 ? 'danger' : ratio.value >= 0.8 ? 'warn' : 'ok')
+const tone = computed(() => props.pressure.usedTokens >= props.pressure.inputBudgetTokens ? 'danger' : props.warning ? 'warn' : 'ok')
 const compactUsage = computed(() => `${formatCompactTokenCount(props.pressure.usedTokens)} / ${formatCompactTokenCount(props.pressure.windowTokens)} tok`)
 const count = (n: number) => `${new Intl.NumberFormat(locale.value).format(n)} tok`
 const description = computed(() => `${t('ai.contextInfo.title')} · ${compactUsage.value} · ${percentLabel.value}。${t('ai.contextCompactAt', { tokens: props.pressure.thresholdTokens })}。${t('ai.contextMeterHint')}`)
@@ -43,7 +44,7 @@ function compact() { close(); emit('compact') }
             <circle class="context-meter-track" cx="12" cy="12" r="9" />
             <circle class="context-meter-fill" cx="12" cy="12" r="9" pathLength="100" :stroke-dasharray="`${Math.min(100, ratio * 100)} 100`" transform="rotate(-90 12 12)" />
           </svg>
-          <span class="context-meter-percent">{{ percentLabel }}</span>
+          <span class="context-meter-label">{{ t('ai.contextShortLabel') }} <span class="context-meter-percent">{{ percentLabel }}</span></span>
         </button>
       </span>
     </template>
@@ -66,7 +67,7 @@ function compact() { close(); emit('compact') }
 
 <style scoped>
 .context-meter-trigger { display: inline-flex; flex: 0 0 auto; }
-.composer-context-meter { display: inline-flex; align-items: center; justify-content: center; gap: 4px; height: 34px; padding: 0 5px; border: 1px solid transparent; border-radius: var(--radius-sm); color: var(--text-secondary); background: transparent; font: inherit; font-size: var(--font-caption); cursor: pointer; }
+.composer-context-meter { display: inline-flex; align-items: center; justify-content: center; gap: 4px; height: var(--control-h-sm); padding: 0 5px; border: 1px solid transparent; border-radius: var(--radius-sm); color: var(--text-secondary); background: transparent; font: inherit; font-size: var(--font-caption); cursor: pointer; }
 .composer-context-meter:hover, .composer-context-meter.active { background: var(--hover-bg); color: var(--text-primary); border-color: var(--border-color); }
 .composer-context-meter.warn { color: var(--warning); }
 .composer-context-meter.danger { color: var(--danger); }
@@ -74,7 +75,7 @@ function compact() { close(); emit('compact') }
 .composer-context-meter svg { width: 18px; height: 18px; fill: none; stroke-width: 3; flex-shrink: 0; }
 .context-meter-track { stroke: var(--border-color); }
 .context-meter-fill { stroke: currentColor; }
-.context-meter-percent { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.context-meter-label { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .context-info { color: var(--text-primary); font-size: var(--font-ui-sm); }
 .context-info-heading { display: flex; justify-content: space-between; gap: 12px; }
 .context-info-heading strong { font-weight: 500; }

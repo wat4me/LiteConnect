@@ -10,7 +10,7 @@ import type {
   SplitPreviewPayload,
   SplitSwapPayload,
 } from '@/domain/session/types'
-import type { SplitMode, SplitSide } from '@/domain/terminal/types'
+import type { SplitMode, SplitSide, TerminalAiSnapshot } from '@/domain/terminal/types'
 import {
   getSessionSshAddress,
   getTerminalLabel,
@@ -81,6 +81,7 @@ const emit = defineEmits<{
   (e: 'cd-command', sessionId: string, command: string): void
   (e: 'pwd-output', sessionId: string, pwd: string): void
   (e: 'ai-selection', text: string, mode: 'send' | 'insert'): void
+  (e: 'new-ai-draft', snapshot: TerminalAiSnapshot): void
   (e: 'save-as-snippet', command: string): void
   (e: 'split-preview', payload: SplitPreviewPayload | null): void
   (e: 'split-commit', payload: { mode: 'horizontal' | 'vertical'; side: SplitSide; sessionId: string }): void
@@ -658,6 +659,7 @@ function onSplitDividerMousedown(e: MouseEvent) {
             @pwd-output="(sid, pwd) => emit('pwd-output', sid, pwd)"
             @reconnect="emit('reconnect', $event)"
             @ai-selection="(text, mode) => emit('ai-selection', text, mode)"
+            @new-ai-draft="emit('new-ai-draft', $event)"
             @save-as-snippet="(cmd) => emit('save-as-snippet', cmd)"
           />
         </div>

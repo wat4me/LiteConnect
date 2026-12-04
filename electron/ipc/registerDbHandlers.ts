@@ -9,7 +9,7 @@ import { SqlScriptImportService } from '../db/export/scriptImportService'
 import { assessSqlRisk } from '../../shared/sqlRisk'
 import { prepareDbQueryRequest } from '../db/sql/prepareDbQuery'
 import { dbErrorPayload, toIpcDbError } from '../db/dbError'
-import type { DbDropReply, DbDropTarget, DbQueryReply, DbQueryResult } from '../../shared/types/database'
+import type { DbDropReply, DbDropTarget, DbExportDatabaseRequest, DbQueryReply, DbQueryResult } from '../../shared/types/database'
 import { DEFAULT_DB_PORT, normalizeDbEngine } from '../db/types'
 import { normalizeExtraOptions } from '../../shared/dbConnectionUrl'
 import {
@@ -323,6 +323,19 @@ export function registerDbHandlers(
     await dbManager.useDatabase(sessionId, database.trim())
   })
 
+  ipcMain.handle('db:setDefaultQueryDatabase', async (_e, sessionId: string, database: string | null) => {
+    if (!isValidUUID(sessionId)) throw new Error('Invalid session id')
+    if (database !== null && (typeof database !== 'string' || !database.trim() || database.includes('\0'))) throw new Error('Invalid database')
+    await ensureStore()
+    const live = dbManager.getSession(sessionId)
+    if (!live) throw new Error(t('db.defaultProfileChanged'))
+    if (database !== null && !(await dbManager.listDatabases(sessionId)).includes(database)) {
+      throw new Error(t('db.defaultDatabaseUnavailable'))
+    }
+    if (!dbManager.getSession(sessionId)) throw new Error(t('db.defaultProfileChanged'))
+    return dbStore.setDefaultQueryDatabase(live.connectionId, live.profileUpdatedAt, database)
+  })
+
   ipcMain.handle(
     'db:createDatabase',
     async (
@@ -348,7 +361,7 @@ export function registerDbHandlers(
     const saved = live && dbStore.getConnection(live.connectionId)
     try {
       const result = await dbManager.dropObject(sessionId, target)
-      if (target.kind === 'database' && saved?.database === target.database && saved.updatedAt === live?.profileUpdatedAt) {
+      if (target.kind === 'database' && saved && saved.updatedAt === live?.profileUpdatedAt) {
         try {
           await dbStore.clearDroppedDefault(saved, target.database)
         } catch {
@@ -459,7 +472,7 @@ export function registerDbHandlers(
   })
 
   // ── Streaming export (DB-012) ──
-  ipcMain.handle('db:exportTable', async (_e, input: any) => {
+  ipcMain.handle('db:exportTable', async (event, input: any) => {
     if (!input || typeof input !== 'object') throw new Error('Invalid export request')
     if (!isValidUUID(input.sessionId)) throw new Error('Invalid session id')
     if (typeof input.database !== 'string' || !input.database.trim()) {
@@ -476,7 +489,14 @@ export function registerDbHandlers(
       maxRows: typeof input.maxRows === 'number' ? input.maxRows : undefined,
       defaultFileName:
         typeof input.defaultFileName === 'string' ? input.defaultFileName : undefined,
-    })
+    }, event.sender)
+  })
+
+  ipcMain.handle('db:exportDatabase', async (event, input: DbExportDatabaseRequest) => {
+    if (!input || !isValidUUID(input.sessionId)) throw new Error('Invalid session id')
+    if (typeof input.database !== 'string' || !input.database.trim()) throw new Error('Invalid database')
+    if (input.format !== undefined && input.format !== 'csv' && input.format !== 'sql') throw new Error('Invalid export format')
+    return exportService.exportDatabase({ sessionId: input.sessionId, database: input.database, format: input.format }, event.sender)
   })
 
   ipcMain.handle('db:cancelExport', async (_e, exportId: string) => {

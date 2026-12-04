@@ -40,6 +40,9 @@ describe('theme highlights and preset compatibility', () => {
     { theme: 'solarized-light', palette: 'auto', expected: 4.5 },
     { theme: 'nord', palette: 'auto', expected: 1 },
     { theme: 'catppuccin-mocha', palette: 'auto', expected: 1 },
+    { theme: 'mist-blue', palette: 'auto', expected: 4.5 },
+    { theme: 'pine', palette: 'auto', expected: 1 },
+    { theme: 'dusk-plum', palette: 'auto', expected: 1 },
   ] as const)('uses the actual terminal palette for contrast protection: $theme / $palette', async ({ theme, palette, expected }) => {
     const { getTerminalMinimumContrastRatio } = await import('./useTheme')
     expect(getTerminalMinimumContrastRatio(theme, undefined, palette)).toBe(expected)
@@ -110,6 +113,7 @@ describe('theme highlights and preset compatibility', () => {
 
   it.each([
     ['nord', '#2e3440'], ['catppuccin-mocha', '#1e1e2e'], ['solarized-light', '#fdf6e3'],
+    ['mist-blue', '#f7faff'], ['pine', '#181f1c'], ['dusk-plum', '#241e2c'],
   ] as const)('restores %s at startup and uses its colors for automatic and manual terminal palettes', async (id, background) => {
     storage.set('liteconnect-theme', id)
     const { useTheme, getTerminalColors } = await import('./useTheme')
@@ -118,6 +122,18 @@ describe('theme highlights and preset compatibility', () => {
     expect(updateTitleBar).toHaveBeenLastCalledWith(id)
     expect(getTerminalColors(id).background).toBe(background)
     expect(getTerminalColors('dark', undefined, id)).toEqual(getTerminalColors(id))
+  })
+
+  it.each([
+    ['dark', '#242220', '#f3eee7', '#dea17b'],
+    ['light', '#fcfdfd', '#1c2b30', '#116970'],
+    ['eyecare', '#f7f3e8', '#42392d', '#476346'],
+    ['mist-blue', '#f7faff', '#1c2b4a', '#3158a6'],
+    ['pine', '#181f1c', '#e6f0e8', '#79c69a'],
+    ['dusk-plum', '#241e2c', '#f3e9f2', '#e5a6cb'],
+  ] as const)('matches the %s interface colors in the automatic terminal palette', async (theme, background, foreground, cursor) => {
+    const { getTerminalColors } = await import('./useTheme')
+    expect(getTerminalColors(theme)).toMatchObject({ background, foreground, cursor })
   })
 
   it('restores persisted custom colors and live accent-derived highlights at startup', async () => {

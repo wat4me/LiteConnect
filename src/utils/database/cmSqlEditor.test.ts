@@ -360,8 +360,11 @@ describe('isCmDarkTheme', () => {
     expect(isCmDarkTheme('light')).toBe(false)
     expect(isCmDarkTheme('eyecare')).toBe(false)
     expect(isCmDarkTheme('solarized-light')).toBe(false)
+    expect(isCmDarkTheme('mist-blue')).toBe(false)
     expect(isCmDarkTheme('nord')).toBe(true)
     expect(isCmDarkTheme('catppuccin-mocha')).toBe(true)
+    expect(isCmDarkTheme('pine')).toBe(true)
+    expect(isCmDarkTheme('dusk-plum')).toBe(true)
   })
 })
 

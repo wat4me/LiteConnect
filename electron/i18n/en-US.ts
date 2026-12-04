@@ -35,6 +35,9 @@ export default {
     unnamed: 'Untitled',
     unnamedProvider: 'Untitled provider',
     exportWriteFailed: 'Could not write the export file',
+    exportNoTables: 'There are no tables to export',
+    exportSqlMysqlOnly: 'SQL export requires an active MySQL connection',
+    exportNoTableDdl: 'Could not read the definition of table {table}',
     importFailed: 'Import failed: {error}',
   },
   x11: {
@@ -157,6 +160,8 @@ export default {
     selectPrivateKey: 'Choose a private key file',
     selectSqlScript: 'Choose an SQL file',
     exportTable: 'Export table data',
+    exportDatabase: 'Choose a folder for database CSV files',
+    exportDatabaseSql: 'Save MySQL table structure and data',
   },
   snippet: {
     noImportable: 'No snippets were found to import',
@@ -176,6 +181,8 @@ export default {
   db: {
     dropProtected: 'This database or schema is protected.',
     dropInvalidTarget: 'The database object to delete could not be identified exactly.',
+    defaultProfileChanged: 'Reconnect this connection before changing its default database.',
+    defaultDatabaseUnavailable: 'The database is unavailable. Refresh the database list and try again.',
     dropBusy: 'The target is in use. Wait for the query or finish the transaction and try again.',
     dropSessionChanged: 'The database connection changed. Select the target again.',
     queryCancelled: 'Query canceled',

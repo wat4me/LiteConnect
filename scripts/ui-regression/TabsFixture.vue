@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, provide, ref } from 'vue'
 import TabBar from '../../src/components/app/TabBar.vue'
+import AppTitlebar from '../../src/components/app/AppTitlebar.vue'
+import AppWorkspaceShell from '../../src/components/app/AppWorkspaceShell.vue'
 import TerminalWorkspace from '../../src/components/terminal/TerminalWorkspace.vue'
 import { useSessionManager } from '../../src/composables/session/useSessionManager'
 import { useTerminalPwd } from '../../src/composables/terminal/useTerminalPwd'
@@ -112,40 +114,46 @@ const latencyMap = { 'host-0': 66, 'host-1': 185, 'host-13': 238, 'host-14': 66 
 
 <template>
   <div class="tabs-fixture">
-    <TabBar
-      :groups="groups"
-      :active-group-id="activeGroupId"
-      :recent-connections="[]"
-      :latency-map="latencyMap"
-      latency-enabled
-      :home-active="isHomeActive"
-      :ai-tab-visible="aiTabVisible"
-      :ai-tab-active="aiTabActive"
-      @select="onSelectGroup"
-      @select-ai="aiTabActive = true"
-    />
-    <TerminalWorkspace
-      :active-group="activeGroup"
-      :active-session="activeSession"
-      :all-sessions="allSessions"
-      :live-session-ids="liveSessionIds"
-      :connections="connections"
-      :unread-sessions="unreadSessions"
-      split-mode="none"
-      :split-ratio="0.5"
-      :is-split="false"
-      :is-resizing="false"
-      preview-mode="none"
-      :preview-active="false"
-      :preview-side="null"
-      :preview-session-id="null"
-      :divider-size="5"
-      :split-primary-session-id="null"
-      :secondary-session-id="null"
-      :secondary-side="null"
-      @add-session="createSession"
-      @select-session="onSelectSession"
-    />
+    <AppTitlebar app-mode="ssh" :show-settings-page="false" :module-menu="false">
+      <template #tabs>
+        <TabBar
+          :groups="groups"
+          :active-group-id="activeGroupId"
+          :recent-connections="[]"
+          :latency-map="latencyMap"
+          latency-enabled
+          :home-active="isHomeActive"
+          :ai-tab-visible="aiTabVisible"
+          :ai-tab-active="aiTabActive"
+          @select="onSelectGroup"
+          @select-ai="aiTabActive = true"
+        />
+      </template>
+    </AppTitlebar>
+    <AppWorkspaceShell app-mode="ssh" :show-settings-page="false">
+      <TerminalWorkspace
+        :active-group="activeGroup"
+        :active-session="activeSession"
+        :all-sessions="allSessions"
+        :live-session-ids="liveSessionIds"
+        :connections="connections"
+        :unread-sessions="unreadSessions"
+        split-mode="none"
+        :split-ratio="0.5"
+        :is-split="false"
+        :is-resizing="false"
+        preview-mode="none"
+        :preview-active="false"
+        :preview-side="null"
+        :preview-session-id="null"
+        :divider-size="5"
+        :split-primary-session-id="null"
+        :secondary-session-id="null"
+        :secondary-side="null"
+        @add-session="createSession"
+        @select-session="onSelectSession"
+      />
+    </AppWorkspaceShell>
   </div>
 </template>
 

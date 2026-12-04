@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { Readable } from 'stream'
 import { MySqlDriver } from './mysql'
 
@@ -6,6 +6,37 @@ import { MySqlDriver } from './mysql'
  * Export cancel must destroy physical connection (mysql2 stream.destroy does not stop protocol).
  */
 describe('MySqlDriver.exportTableStream cancel', () => {
+  it('streams raw dump columns and restores the pooled connection time zone', async () => {
+    const driver = new MySqlDriver()
+    const bytes = Buffer.from([0, 255])
+    const values = [bytes, '2025-10-01 00:00:00.123456', '{"n":18446744073709551615}']
+    const columns = ['payload', 'created_at', 'json_data']
+    const query = vi.fn(async sql => sql.startsWith('SELECT') ? [[{ timeZone: 'SYSTEM' }]] : [])
+    const rawQuery = vi.fn((options: { typeCast: (field: { type: string; string: () => string; buffer: () => Buffer }, next: () => unknown) => unknown }) => {
+      const field = { type: 'JSON', string: () => values[2] as string, buffer: () => bytes }
+      expect(options.typeCast(field, () => null)).toBe(values[2])
+      expect(options.typeCast({ ...field, type: 'GEOMETRY' }, () => null)).toBe(bytes)
+      return { stream: () => Readable.from([values]) }
+    })
+    const release = vi.fn()
+    const conn = { query, connection: { query: rawQuery }, release, destroy: vi.fn() }
+    ;(driver as any).sessions.set('s1', { pool: { getConnection: async () => conn } })
+    const onRow = vi.fn()
+    const result = await driver.exportTableStream('s1', 'db', 'orders', {
+      format: 'csv', maxRows: 1, mysqlDumpColumns: columns, isCancelled: () => false, onRow,
+    })
+    expect(result.rowsWritten).toBe(1)
+    expect(result.truncated).toBe(false)
+    expect(rawQuery).toHaveBeenCalledWith(expect.objectContaining({
+      sql: 'SELECT `payload`, `created_at`, `json_data` FROM `db`.`orders`', dateStrings: true, rowsAsArray: true,
+    }))
+    expect(onRow.mock.calls[0][0]).toEqual({ payload: bytes, created_at: values[1], json_data: values[2] })
+    expect(query.mock.calls).toEqual([
+      ['SELECT @@SESSION.time_zone AS timeZone'], ['SET SESSION time_zone = ?', ['+00:00']], ['SET SESSION time_zone = ?', ['SYSTEM']],
+    ])
+    expect(release).toHaveBeenCalledOnce()
+  })
+
   it('cancel destroys connection and does not release', async () => {
     const driver = new MySqlDriver()
     const released: string[] = []

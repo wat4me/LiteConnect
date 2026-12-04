@@ -6,12 +6,15 @@ import { resolveAppIcon, windowAppId } from './appIcon'
 import { isAppTheme, type PresetAppTheme } from '../../shared/appTheme'
 
 const titleBarThemes: Record<PresetAppTheme, { color: string; symbolColor: string }> = {
-  dark: { color: '#1f1e1d', symbolColor: '#d2cfc6' },
-  light: { color: '#f9f9f8', symbolColor: '#63635e' },
-  eyecare: { color: '#ece5d8', symbolColor: '#8a7f70' },
+  dark: { color: '#1b1917', symbolColor: '#d8cfc5' },
+  light: { color: '#edf2f3', symbolColor: '#4e6268' },
+  eyecare: { color: '#ebe6d7', symbolColor: '#605849' },
   nord: { color: '#272d38', symbolColor: '#d8dee9' },
   'catppuccin-mocha': { color: '#181825', symbolColor: '#bac2de' },
   'solarized-light': { color: '#eee8d5', symbolColor: '#4c646c' },
+  'mist-blue': { color: '#e8effa', symbolColor: '#445774' },
+  pine: { color: '#111815', symbolColor: '#a8beb0' },
+  'dusk-plum': { color: '#1b1621', symbolColor: '#c4aec5' },
 }
 
 export { titleBarThemes }

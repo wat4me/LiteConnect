@@ -33,7 +33,7 @@ import AiChatView from './AiChatView.vue'
 import AiRecentConversations from './AiRecentConversations.vue'
 import AiExecutionHistory from './AiExecutionHistory.vue'
 import AiKnowledge from './AiKnowledge.vue'
-import { formatTokenCount, modelContextSource } from '@shared/aiContext'
+import { modelContextSource } from '@shared/aiContext'
 import { aiToolSchemaTokens } from '@shared/aiContextPressure'
 import { aiToolGroupsFromHistory, normalizeAiToolGroups } from '@shared/aiToolCatalog'
 import { flattenConversationForApi } from '@shared/aiMessages'
@@ -221,7 +221,8 @@ function resizeComposer() {
   const form = el.closest('form')!
   const formStyle = getComputedStyle(form)
   const toolbarHeight = form.querySelector('.composer-actions')?.getBoundingClientRect().height || 30
-  const statusHeight = panel.querySelector('.composer-context-warning')?.getBoundingClientRect().height || 0
+  const statusHeight = Array.from(form.querySelectorAll('.composer-context-warning, .composer-context-budget'))
+    .reduce((height, status) => height + status.getBoundingClientRect().height, 0)
   const filesHeight = form.querySelector('.composer-context-files')?.getBoundingClientRect().height || 0
   const imagesHeight = form.querySelector('.composer-images')?.getBoundingClientRect().height || 0
   const reminderHeight = form.querySelector('.composer-long-session')?.getBoundingClientRect().height || 0
@@ -455,30 +456,13 @@ const contextPressure = computed(() => {
     toolGroups: toolGroups.value, toolPermission: settings.value.toolPermission,
   }).pressure
 })
-const contextUsedTokens = computed(() => contextPressure.value.usedTokens)
-const contextBudgetTokens = computed(() => contextPressure.value.windowTokens)
-
-const contextRatio = computed(() => {
-  const budget = contextBudgetTokens.value
-  if (budget <= 0) return 0
-  return Math.min(1, Math.max(0, contextUsedTokens.value / budget))
+const showContextWarning = computed(() => {
+  if (!props.workspace || !displayModelName.value) return false
+  const { usedTokens, thresholdTokens } = contextPressure.value
+  return usedTokens >= thresholdTokens
 })
-
-const contextTone = computed<'ok' | 'warn' | 'danger'>(() => {
-  if (contextRatio.value >= 0.95) return 'danger'
-  if (contextRatio.value >= 0.8) return 'warn'
-  return 'ok'
-})
-
-/** Show the same next-request estimate the backend uses, including the draft. */
-const showContextMeter = computed(() => props.workspace && contextRatio.value >= 0.7)
-
-const contextMeterTitle = computed(() =>
-  t('ai.contextUsage', {
-    used: formatTokenCount(contextUsedTokens.value),
-    budget: formatTokenCount(contextBudgetTokens.value),
-  }),
-)
+const canCompactContext = computed(() => !!messages.value.length && props.executionAvailable
+  && !loading.value && !clearingConversation.value && !savingComposer.value && !newConversationBusy.value)
 const contextSourceLabel = computed(() => {
   const info = modelContextSource({
     ...contextModelConfig.value, id: displayModelName.value,
@@ -488,7 +472,7 @@ const contextSourceLabel = computed(() => {
 })
 
 async function handleCompactContext() {
-  if (loading.value || clearingConversation.value || savingComposer.value || newConversationBusy.value || !props.executionAvailable) return
+  if (!canCompactContext.value) return
   await compactContext(props.sessionId)
 }
 
@@ -737,6 +721,13 @@ async function writeCodeToTerminal(action: 'fill' | 'run', code: string) {
         @keydown="onComposerKeydown"
         @paste="onImagePaste"
       />
+      <div v-if="showContextWarning" class="composer-context-budget">
+        <span role="status">{{ t('ai.contextBudgetWarning') }}</span>
+        <button v-if="messages.length" type="button" class="ui-btn ui-btn-ghost ui-btn-sm"
+          :disabled="!canCompactContext" @click="handleCompactContext">
+          {{ t('ai.compactContextAction') }}
+        </button>
+      </div>
       <div class="composer-actions">
         <div class="composer-actions-right">
           <div class="model-switcher-wrap">
@@ -762,7 +753,7 @@ async function writeCodeToTerminal(action: 'fill' | 'run', code: string) {
             <AiContextMeter
               v-if="workspace && displayModelName" :key="reminderKey"
               :pressure="contextPressure" :source-label="contextSourceLabel" :compaction-count="compactionCount"
-              :can-compact="!loading && !savingComposer && !newConversationBusy && !!messages.length && props.executionAvailable"
+              :warning="showContextWarning" :can-compact="canCompactContext"
               @compact="handleCompactContext"
             />
           </div>
@@ -778,12 +769,11 @@ async function writeCodeToTerminal(action: 'fill' | 'run', code: string) {
           >
             <AppIcon name="stop" size="sm" />
           </button>
-          <button v-else type="submit" class="send-btn" :aria-label="t('ai.sendMessage')" :disabled="!canSend">
+          <button v-else type="submit" class="send-btn" :aria-label="t('ai.sendMessage')" :title="t('ai.sendMessage')" :disabled="!canSend">
             <AppIcon name="send" size="sm" />
           </button>
         </div>
       </div>
-      <span v-if="showContextMeter" class="composer-context-warning" :class="contextTone" :title="contextMeterTitle" role="status">{{ t('ai.contextPercent', { n: Math.round(contextRatio * 100) }) }}</span>
     </form>
     </div>
 
@@ -798,7 +788,6 @@ async function writeCodeToTerminal(action: 'fill' | 'run', code: string) {
         :style="modelSwitcherStyle"
         @keydown="onModelMenuKeydown"
       >
-        <div v-if="workspace" class="model-context-info">{{ contextMeterTitle }} · {{ Math.round(contextRatio * 100) }}%</div>
         <AiModelMenuItems
           :groups="modelSwitcherGroups" :provider-api="providerApi" :conversation-api="conversationApi"
           :api-busy="conversationApiBusy" @model="switchModel" @api="switchConversationApi"

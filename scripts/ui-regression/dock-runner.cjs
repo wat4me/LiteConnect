@@ -7,6 +7,7 @@ const artifacts = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'litecon
 app.setPath('userData', path.join(artifacts, 'profile'))
 let database, window, stage = 'starting', failSave = false, saveCount = 0
 const aiTerminal = new URL(process.env.LITECONNECT_UI_TEST_URL).searchParams.has('aiTerminal')
+const terminalContext = new URL(process.env.LITECONNECT_UI_TEST_URL).searchParams.has('terminalContext')
 const timeout = setTimeout(() => { console.error('Dock UI timed out', { stage, artifacts }); app.exit(1) }, 360000)
 app.whenReady().then(async () => {
   const bundle = path.join(artifacts, 'runtime.mjs')
@@ -117,7 +118,7 @@ app.whenReady().then(async () => {
       assert.deepEqual(label, { text: 'Production', title: 'Production (ops@production.test:22)' })
     }
     const fill = (selector, value) => run(`(() => {const input=document.querySelector(${JSON.stringify(selector)});input.value=${JSON.stringify(value)};input.dispatchEvent(new Event('input',{bubbles:true}))})()`)
-    const openTerminalMenu = () => run(`document.querySelector('.terminal-wrapper').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2,clientX:500,clientY:120}))`)
+    const openTerminalMenu = () => run(`[...document.querySelectorAll('.terminal-wrapper')].find(wrapper => wrapper.checkVisibility()).dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,button:2,clientX:500,clientY:120}))`)
     const clickMenuItem = label => run(`[...document.querySelectorAll('.ui-menu-item')].find(item=>item.textContent.trim()===${JSON.stringify(label)}).click()`)
     const useTerminalSelection = async (action = '放入 AI 输入框') => {
       await openTerminalMenu()
@@ -142,6 +143,72 @@ app.whenReady().then(async () => {
     await domClick('.smart-item[data-view="all"]')
     await wait(`document.querySelector('${productionRow}')`)
     assert.equal(await run('document.querySelectorAll(".select-check[aria-checked=true]").length'), 0)
+
+    if (terminalContext) {
+      stage = 'connecting production and staging terminals'
+      const stagingRow = '.connection-row:has(.conn-name-text[title="Staging"])'
+      const stagingTab = '.tab[data-host-drop-id="staging"]'
+      await domClick(`${productionRow} .action-btn.connect`)
+      await wait('document.querySelector(".host-key-dialog button.ui-btn-primary")?.checkVisibility()')
+      await domClick('.host-key-dialog button.ui-btn-primary')
+      await wait('[...document.querySelectorAll(".el-message")].some(message => message.textContent.includes("首次启动可能需要几秒"))')
+      await run('window.__dock.finishX11Preparation()')
+      await wait(`document.querySelector('${productionTab}[data-active-tab="true"]')?.checkVisibility() && document.querySelector('${terminal}')?.checkVisibility()`)
+      await domClick('.home-btn')
+      await wait(`document.querySelector('${stagingRow}')?.checkVisibility()`)
+      await domClick(`${stagingRow} .action-btn.connect`)
+      await wait('window.__dock.calls.terminalConnects.at(-1) === "staging"')
+      await run('window.__dock.finishStagingConnect()')
+      await wait(`document.querySelector('${stagingTab}[data-active-tab="true"]')?.checkVisibility() && window.__dock.calls.dataSubscriptions === 2`)
+
+      stage = 'preserving a multi-host draft while attaching the staging terminal'
+      await domClick('.home-btn')
+      await wait(`document.querySelector('${stagingRow}')?.checkVisibility()`)
+      await domClick(`${productionRow} .select-check`)
+      await domClick(`${stagingRow} .select-check`)
+      await domClick('.selection-bar-actions .ui-btn-primary')
+      await wait(`document.querySelector('${draftInput}')?.checkVisibility() && document.querySelectorAll('.ai-draft-host-chip').length === 2`)
+      await fill(draftInput, '保留多服务器问题')
+      await domClick(stagingTab)
+      await wait(`document.querySelector('${stagingTab}[data-active-tab="true"]')?.checkVisibility() && [...document.querySelectorAll('${terminal}')].some(screen => screen.checkVisibility())`)
+      await run('window.__dock.terminalOutput("\\x1b]7;file://production.test/srv/production\\x07\\r\\nproduction-only-output\\r\\n", "terminal-production-1")')
+      await run('window.__dock.terminalOutput("\\x1b]7;file://staging.test/srv/staging\\x07\\r\\nstaging-only-output\\r\\n", "terminal-staging")')
+      await tick()
+      const writesBeforeSnapshot = await run('window.__dock.calls.writes.length')
+      await openTerminalMenu()
+      await clickMenuItem('用此终端新建 AI 会话')
+      const attachment = '.ai-draft-terminal-attachment'
+      await wait(`document.querySelector('${attachment} summary')?.checkVisibility()`)
+      await domClick(`${attachment} summary`)
+      await wait(`document.querySelector('${attachment} code')?.textContent.includes('/srv/staging') && document.querySelector('${attachment} textarea')?.value.includes('staging-only-output')`)
+      assert.equal(await run(`document.querySelector('${attachment} textarea').value.includes('production-only-output')`), false)
+      assert.equal(await run('window.__dock.calls.aiRequests.length'), 0, 'Opening the draft sends nothing to the model')
+      assert.equal(await run('window.__dock.calls.writes.length'), writesBeforeSnapshot, 'Reading cwd does not write to either shell')
+      assert.equal(await run('document.querySelectorAll(".ai-rail-draft").length'), 2)
+      await fill(`${attachment} textarea`, 'reviewed staging output')
+      await fill(draftInput, '分析这段终端输出')
+      await domClick('.ai-draft-send')
+      await wait('window.__dock.calls.aiRequests.length === 1')
+      const request = await run('window.__dock.calls.aiRequests.at(-1)')
+      assert.equal(request.sessionId, 'ai-staging')
+      const lastPrompt = request.messages.filter(item => item.role === 'user').at(-1).content
+      assert.match(lastPrompt, /分析这段终端输出[\s\S]*Staging \(ops@staging\.test:22\)[\s\S]*\/srv\/staging[\s\S]*reviewed staging output/)
+      assert.doesNotMatch(lastPrompt, /production-only-output|\/srv\/production|staging-only-output/)
+      await run('window.__dock.finishAiReply()')
+      await domClick('.ai-rail-draft')
+      await wait(`document.querySelector('${draftInput}')?.value === '保留多服务器问题' && document.querySelectorAll('.ai-draft-host-chip').length === 2`)
+      assert.equal(await run(`!!document.querySelector('${attachment}')`), false, 'The unrelated draft never receives terminal data')
+      await domClick('.ai-draft-send')
+      await wait('window.__dock.calls.aiRequests.length === 2')
+      const scopeRequest = await run('window.__dock.calls.aiRequests.at(-1)')
+      assert.equal(scopeRequest.sessionId, 'workspace:dock-fixture')
+      assert.equal(scopeRequest.messages.filter(item => item.role === 'user').at(-1).content, '保留多服务器问题')
+      await run('window.__dock.finishAiReply()')
+      assert.deepEqual(await run('window.__dock.calls.terminalConnects'), ['production', 'staging'])
+      assert.equal(await run('window.__dockError || null'), null)
+      console.log(JSON.stringify({ passed: true, flow: stage, artifacts }))
+      clearTimeout(timeout); window.destroy(); runtime.closeAppDatabase(); app.quit(); return
+    }
 
     stage = 'connecting a terminal from an unsent AI draft'
     const productionAi = `${productionRow} .action-btn.ai`
@@ -348,9 +415,16 @@ app.whenReady().then(async () => {
       `${dockHost} .ai-open-terminal svg`, `${dockHost} .ai-execution-history-trigger svg`,
       `${tool('files')} svg`, '.titlebar-icon-btn:not(.active) svg', '.app-module-button[data-module="database"] svg',
     ]
-    for (const [theme, color] of [['light', 'rgb(99, 99, 94)'], ['eyecare', 'rgb(138, 127, 112)'], ['dark', 'rgb(210, 207, 198)']]) {
+    for (const theme of ['light', 'eyecare', 'dark']) {
       await run(`window.__dock.theme('${theme}', 'zh-CN')`)
-      await wait(`${JSON.stringify(icons)}.every(selector => getComputedStyle(document.querySelector(selector)).stroke === '${color}')`)
+      await wait(`(() => {
+        const probe = document.createElement('span')
+        probe.style.color = 'var(--icon-button-color, var(--text-secondary))'
+        document.body.append(probe)
+        const color = getComputedStyle(probe).color
+        probe.remove()
+        return ${JSON.stringify(icons)}.every(selector => getComputedStyle(document.querySelector(selector)).stroke === color)
+      })()`)
     }
     await click(terminal)
     window.webContents.invalidate()
@@ -527,6 +601,7 @@ app.whenReady().then(async () => {
     assert.ok(await run(`window.__sshRecentTerminal === ${visibleStagingTerminal}`), 'The original SSH terminal stays visible')
     assert.deepEqual(await run('window.__dock.calls.terminalConnects'), ['production', 'staging'])
     assert.deepEqual(await run('window.__dock.calls.aiWorkspaceConnects'), workspaceConnects)
+
     stage = 'closing the standalone AI tab while an SSH terminal stays active'
     await wait(`document.querySelector('${aiTab}[data-active-tab="false"]')?.checkVisibility()`)
     await domClick(`${aiTab} .tab-close`)

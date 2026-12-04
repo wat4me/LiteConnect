@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref, shallowRef } from 'vue'
 import SettingsView from '../../src/views/SettingsView.vue'
+import AppDialogHost from '../../src/components/app/AppDialogHost.vue'
+import AppTitlebar from '../../src/components/app/AppTitlebar.vue'
 import LeftToolbar from '../../src/components/workspace/LeftToolbar.vue'
 import { createEmptyDraft } from '../../src/composables/settings/useSettingsDraft'
 import { useSidebarState } from '../../src/composables/workspace/useSidebarState'
@@ -22,6 +24,7 @@ const settingsListeners = new Set<(change: AppSettingsChange) => void>()
 const params = new URLSearchParams(location.search)
 let failRead = params.has('failSettings')
 const initialSettings = params.has('bootstrapSettings') ? { ...saved, terminalFontSize: 17 } as unknown as AppSettingsAll : undefined
+const settingsSnapshot = shallowRef(initialSettings)
 const patches: object[] = []
 const settingsRef = ref<InstanceType<typeof SettingsView> | null>(null)
 const closes = ref(0)
@@ -42,12 +45,23 @@ function notify(value: AppRuntimeSettings) {
   onRuntimeSettingsChanged: (listener: (value: AppRuntimeSettings) => void) => { listeners.add(listener); return () => listeners.delete(listener) },
   updateTitleBar: async () => {},
   getConnections: async () => [], getAppInfo: async () => ({ version: 'test', platform: 'win32-x64' }),
+  onUpdateStatus: () => () => {},
+  getUpdateStatus: async () => null,
+  getAutoUpdateEnabled: async () => false,
+  getAppResourceStats: async () => ({
+    collectedAt: Date.now(), processes: [], features: [], totalWorkingSetBytes: 1024,
+    sshSessionCount: 0, sftpChannelCount: 0, dbSessionCount: 0,
+    windows: { main: true, database: false, detached: 0 },
+  }),
   getX11ServerStatus: async () => ({ platform: 'win32', ready: true, bundled: true, resolvedExecutablePath: 'VcXsrv.exe' }),
   onGlobalHotkeyFailed: () => () => {},
 }
 const theme = useTheme()
 onMounted(() => {
-  settingsListeners.add(({ settings, changed }) => applyAppSettings(settings, changed))
+  settingsListeners.add(({ settings, changed }) => {
+    settingsSnapshot.value = settings
+    applyAppSettings(settings, changed)
+  })
   ;(window as any).__settings = {
     saved: () => structuredClone(saved),
     patches: () => structuredClone(patches),
@@ -69,13 +83,21 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="settings-harness">
-    <LeftToolbar :ai-active="false" :files-active="false" :monitor-active="monitorVisible" :monitor-enabled="monitorEnabled"
-      :batch-active="false" :snippets-active="false" :show-ai-unread="false" @toggle-monitor="monitorVisible = !monitorVisible" />
-    <SettingsView ref="settingsRef" initial-tab="database" :initial-settings="initialSettings" @close="closes++" />
+  <div class="settings-fixture">
+    <AppTitlebar app-mode="ssh" :module-menu="false" :show-settings-page="true"
+      :show-resources="settingsSnapshot?.titlebarResourcesVisible === true"
+      :show-shortcuts="settingsSnapshot?.titlebarShortcutsVisible === true" />
+    <div class="settings-harness">
+      <LeftToolbar :ai-active="false" :files-active="false" :monitor-active="monitorVisible" :monitor-enabled="monitorEnabled"
+        :batch-active="false" :snippets-active="false" :show-ai-unread="false" @toggle-monitor="monitorVisible = !monitorVisible" />
+      <SettingsView ref="settingsRef" initial-tab="database" :initial-settings="initialSettings"
+        @settings-snapshot="settingsSnapshot = $event" @close="closes++" />
+    </div>
+    <AppDialogHost />
   </div>
 </template>
 
 <style scoped>
-.settings-harness { display: flex; height: 100%; min-width: 0; overflow: hidden; background: var(--bg-primary); }
+.settings-fixture { display: flex; flex-direction: column; height: 100%; background: var(--bg-primary); }
+.settings-harness { display: flex; flex: 1; min-height: 0; min-width: 0; overflow: hidden; }
 </style>

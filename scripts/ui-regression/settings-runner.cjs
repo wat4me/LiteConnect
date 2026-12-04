@@ -82,6 +82,33 @@ app.whenReady().then(async () => {
   await run('window.__settings.remoteSnapshot({uiDensity:"standard",uiFontSize:"standard"},["uiDensity","uiFontSize"])')
   await wait('document.querySelector("#appearance-ui-density").value==="standard" && document.querySelector("#appearance-ui-font-size").value==="standard"')
   assert.deepEqual(await uiSizes(), defaultSizes, 'A remote window can restore both defaults')
+  stage = 'independent title bar tools and the About resources panel'
+  const resourcesButton = '[data-titlebar-action="resources"]'
+  const shortcutsButton = '[data-onboarding="shortcuts-help"]'
+  const buttonExists = selector => `!!document.querySelector(${JSON.stringify(selector)})`
+  assert.equal(await run(`${buttonExists(resourcesButton)} || ${buttonExists(shortcutsButton)}`), false)
+  await click('[data-setting="appearance.titlebarResources"] [role="switch"]')
+  assert.equal(await run(buttonExists(resourcesButton)), false, 'The title bar uses saved settings')
+  await click('.settings-footer .ui-btn-primary')
+  await wait(`${settingsSaved} && ${buttonExists(resourcesButton)}`)
+  assert.equal(await run(buttonExists(shortcutsButton)), false)
+  assert.deepEqual(await run('window.__settings.patches().at(-1)'), { titlebarResourcesVisible: true })
+  await click('[data-setting="appearance.titlebarShortcuts"] [role="switch"]')
+  await click('.settings-footer .ui-btn-primary')
+  await wait(`${settingsSaved} && ${buttonExists(shortcutsButton)}`)
+  assert.deepEqual(await run('window.__settings.patches().at(-1)'), { titlebarShortcutsVisible: true })
+  await click(resourcesButton)
+  await wait('!!document.querySelector(".titlebar-resource-popup .resources-total")')
+  await run('window.__settings.remoteSnapshot({titlebarResourcesVisible:false,titlebarShortcutsVisible:false},["titlebarResourcesVisible","titlebarShortcutsVisible"])')
+  await wait(`!(${buttonExists(resourcesButton)} || ${buttonExists(shortcutsButton)} || document.querySelector('.titlebar-resource-popup'))`)
+  await click('.nav-list .nav-group:last-child .nav-item:last-child')
+  await wait('!!document.querySelector(".about-resources")')
+  assert.equal(await run('document.querySelector(".about-resources").open'), false)
+  assert.equal(await run('!!document.querySelector(".about-resources .app-resources")'), false)
+  await click('.about-resources summary')
+  await wait('!!document.querySelector(".about-resources .resources-total")')
+  await click('.about-resources summary')
+  await wait('!document.querySelector(".about-resources .app-resources")')
   stage = 'monitor setting saves and closes its panel'
   await run('document.querySelectorAll(".nav-list .nav-item")[5].click()')
   await wait('!!document.querySelector("[data-setting=\\"network.monitor\\"]")')
@@ -135,25 +162,84 @@ app.whenReady().then(async () => {
   fs.writeFileSync(path.join(artifacts, 'database-settings.png'), (await window.webContents.capturePage()).toPNG())
   stage = 'previewing and saving built-in appearance themes'
   await click('.nav-list .nav-item')
-  await wait('document.querySelectorAll(".theme-option").length === 7')
-  for (const [theme, background, metaSize] of [
+  await wait('document.querySelectorAll(".theme-option").length === 10')
+  for (const [theme, background, metaSize, accent, foreground] of [
+    ['dark', 'rgb(36, 34, 32)', '11px', 'rgb(222, 161, 123)', 'rgb(33, 23, 18)'],
+    ['light', 'rgb(252, 253, 253)', '10px', 'rgb(17, 105, 112)', 'rgb(255, 255, 255)'],
+    ['eyecare', 'rgb(247, 243, 232)', '10px', 'rgb(71, 99, 70)', 'rgb(255, 255, 255)'],
     ['nord', 'rgb(46, 52, 64)', '11px'],
     ['catppuccin-mocha', 'rgb(30, 30, 46)', '11px'],
     ['solarized-light', 'rgb(253, 246, 227)', '10px'],
+    ['mist-blue', 'rgb(247, 250, 255)', '10px', 'rgb(49, 88, 166)', 'rgb(255, 255, 255)'],
+    ['pine', 'rgb(24, 31, 28)', '11px', 'rgb(121, 198, 154)', 'rgb(17, 24, 21)'],
+    ['dusk-plum', 'rgb(36, 30, 44)', '11px', 'rgb(229, 166, 203)', 'rgb(27, 22, 33)'],
   ]) {
     const swatch = `.theme-swatch[data-theme="${theme}"]`
     await click(`.theme-option:has(${swatch})`)
     await wait(`document.querySelector('.ui-preview')?.dataset.theme === '${theme}' && getComputedStyle(document.querySelector('.ui-preview .ui-preview-meta')).fontSize === '${metaSize}'`)
     assert.equal(await run(`getComputedStyle(document.querySelector('${swatch}')).backgroundColor`), background)
+    if (accent) {
+      await wait(`(() => {const button=getComputedStyle(document.querySelector('.ui-preview-btn'));return button.backgroundColor === '${accent}' && button.color === '${foreground}'})()`)
+    }
     assert.notEqual(await run('document.documentElement.dataset.theme'), theme, 'The preview shows the pending theme before saving')
     await click('.settings-footer .ui-btn-primary')
     await wait(`document.documentElement.dataset.theme === '${theme}' && !document.querySelector('.settings-fields').disabled`)
     assert.deepEqual(await run('window.__settings.patches().at(-1)'), { theme })
+    if (accent) {
+      assert.equal(await run(`getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() === getComputedStyle(document.querySelector('.ui-preview')).getPropertyValue('--accent').trim()`), true, 'The applied palette matches its preview')
+    }
     await run('document.querySelector(".theme-options").scrollIntoView({block:"center"})')
     await window.webContents.capturePage()
     fs.writeFileSync(path.join(artifacts, `appearance-${theme}.png`), (await window.webContents.capturePage()).toPNG())
   }
+  stage = 'choosing the new standalone terminal palettes'
+  await run('document.querySelectorAll(".nav-list .nav-item")[2].click()')
+  await wait('!!document.querySelector(\'option[value="mist-blue"]\')')
+  for (const [id, name] of [['mist-blue', '雾蓝'], ['pine', '松林'], ['dusk-plum', '暮紫']]) {
+    const option = `option[value="${id}"]`
+    assert.equal(await run(`document.querySelector('${option}')?.textContent.trim()`), name)
+  }
+  await run(`(() => {const select=document.querySelector('option[value="mist-blue"]').parentElement;select.value='mist-blue';select.dispatchEvent(new Event('change',{bubbles:true}))})()`)
+  await click('.settings-footer .ui-btn-primary')
+  await wait(`window.__settings.patches().at(-1)?.terminalPalette === 'mist-blue' && !document.querySelector('.settings-fields').disabled`)
+  assert.equal(await run('document.documentElement.dataset.theme'), 'dusk-plum')
+  stage = 'adding and replacing terminal keyword presets'
+  const selectHighlightPreset = id => run(`(() => {const select=document.querySelector('.highlight-preset-picker select');select.value=${JSON.stringify(id)};select.dispatchEvent(new Event('change',{bubbles:true}))})()`)
+  const highlightNames = () => run('Array.from(document.querySelectorAll(".highlight-rule-name"), row => row.textContent.trim())')
+  await wait('document.querySelectorAll(".highlight-preset-picker select option").length === 6')
+  await click('.highlight-header button')
+  await input('.highlight-editor-grid .highlight-field:first-child input', 'Custom maintenance')
+  await input('.highlight-editor-grid .highlight-field:last-child input', 'MAINTENANCE')
+  await click('.highlight-editor-footer .ui-btn-primary')
+  const originalNames = await highlightNames()
+  assert.equal(originalNames[0], 'Custom maintenance')
+  await selectHighlightPreset('http')
+  await click('.highlight-preset-actions button:first-child')
+  const appendedNames = await highlightNames()
+  assert.deepEqual(appendedNames.slice(0, originalNames.length), originalNames)
+  assert.equal(appendedNames.length, originalNames.length + 4)
+  await click('.highlight-preset-actions button:first-child')
+  assert.deepEqual(await highlightNames(), appendedNames)
+  await wait('document.querySelector(".terminal-preview-wrap .xterm-rows")?.textContent.includes("503")')
+  await click('.settings-footer .ui-btn-primary')
+  await wait('window.__settings.saved().terminalHighlightRules?.some(rule => rule.name === "HTTP method") && !document.querySelector(".settings-fields").disabled')
+  assert.equal(await run('window.__settings.saved().terminalHighlightRules[0].pattern'), 'MAINTENANCE')
+  await selectHighlightPreset('database')
+  await click('.highlight-preset-actions button:last-child')
+  await wait('!!document.querySelector(".app-dialog")')
+  await click('.app-dialog-actions button:first-child')
+  await wait('!document.querySelector(".app-dialog")')
+  assert.deepEqual(await highlightNames(), appendedNames)
+  await click('.highlight-preset-actions button:last-child')
+  await wait('!!document.querySelector(".app-dialog")')
+  await click('.app-dialog-actions button:last-child')
+  await wait('document.querySelectorAll(".highlight-rule-name").length === 4')
+  assert.deepEqual(await highlightNames(), ['Connection and query failures', 'Lock waits and slow queries', 'Transaction state', 'SQLSTATE'])
+  await wait('document.querySelector(".terminal-preview-wrap .xterm-rows")?.textContent.includes("SQLSTATE[40P01]")')
+  await click('.settings-footer .ui-btn-primary')
+  await wait('window.__settings.saved().terminalHighlightRules?.length === 4 && !document.querySelector(".settings-fields").disabled')
+  assert.equal(await run('window.__settings.saved().terminalHighlightRules.at(-1)?.id'), 'preset-db-state')
   assert.equal(await run('window.__settingsError || null'), null)
-  console.log(JSON.stringify({ passed: true, layouts, flows: ['settings snapshot during stalled refresh', 'failed read/retry/leave', 'advanced search/reveal/save', 'independent UI sizes and remote defaults', 'monitor hide/show and panel close', 'remote-window setting notification', 'dirty draft rebase', 'partial save preserves external changes', 'save-in-progress close guard', 'built-in theme previews and saves'], artifacts }))
+  console.log(JSON.stringify({ passed: true, layouts, flows: ['settings snapshot during stalled refresh', 'failed read/retry/leave', 'advanced search/reveal/save', 'independent UI sizes and remote defaults', 'title bar tools and About resources', 'monitor hide/show and panel close', 'remote-window setting notification', 'dirty draft rebase', 'partial save preserves external changes', 'save-in-progress close guard', 'built-in theme previews and saves'], artifacts }))
   clearTimeout(timeout); window.destroy(); app.quit()
 }).catch(error => { console.error(error, { stage, artifacts }); clearTimeout(timeout); window?.destroy(); app.exit(1) })

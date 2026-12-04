@@ -30,11 +30,13 @@ export type DbNavMenuDeps = {
   openDataTab: (connectionId: string, database: string, table: string) => void
   openStructureTab: (connectionId: string, database: string, table: string) => void
   exportTableCsv: (connectionId: string, database: string, table: string) => Promise<void>
+  exportDatabase: (connectionId: string, database: string, format: 'csv' | 'sql') => Promise<void>
   importSqlScript: (target: { connectionId: string; database: string }) => Promise<void>
   dialectOf: (connectionId: string | null | undefined) => SqlDialect
   getLiveSession: (connectionId: string | null | undefined) => DbSessionInfo | null
   getConnectionName: (connectionId: string) => string
-  getSavedDefaultDatabase: (live: DbSessionInfo) => string | undefined
+  clearsSavedDefault: (live: DbSessionInfo, database: string) => boolean
+  setDefaultQueryDatabase: (connectionId: string, database: string | null) => Promise<void>
   canDrop: (connectionId: string, database: string, table?: string) => boolean
   onDrop: (live: DbSessionInfo, target: DbDropTarget, nextDatabase: string | null, table?: string) => Promise<void>
 }
@@ -182,7 +184,7 @@ export function useDbNavMenu(deps: DbNavMenuDeps) {
     const operation = { kind: target.kind, connectionName: live.connectionName, object }
     dropPending.value = true
     try {
-      const clearsDefault = target.kind === 'database' && deps.getSavedDefaultDatabase(live) === target.database
+      const clearsDefault = target.kind === 'database' && deps.clearsSavedDefault(live, target.database)
       const detail = t(target.kind === 'database' ? 'database.drop.databaseDetail' : 'database.drop.tableDetail', { name })
       await appPrompt({
         title: t(target.kind === 'database' ? 'database.drop.databaseTitle' : 'database.drop.tableTitle'),
@@ -255,6 +257,7 @@ export function useDbNavMenu(deps: DbNavMenuDeps) {
         case 'copyHost': return copyText(`${conn.host}:${conn.port}`, t('database.msg.copiedHost'))
         case 'createDatabase': return openCreateDatabase(conn)
         case 'newQuery': return deps.openQueryTab('', undefined, conn.id)
+        case 'clearDefaultQueryDatabase': return deps.setDefaultQueryDatabase(conn.id, null)
         case 'refreshDatabases': {
           if (!deps.getLiveSession(conn.id)) return
           deps.focusConnection(conn.id)
@@ -270,8 +273,12 @@ export function useDbNavMenu(deps: DbNavMenuDeps) {
     if (menu.kind === 'db') {
       switch (action) {
         case 'newQuery': return deps.openQueryTab('', database, connectionId)
+        case 'setDefaultQueryDatabase': return deps.setDefaultQueryDatabase(connectionId, database)
+        case 'clearDefaultQueryDatabase': return deps.setDefaultQueryDatabase(connectionId, null)
         case 'createTableSql': return deps.openQueryTab(createTableTemplateSql(database, dialect), database, connectionId)
         case 'runSqlFile': return deps.importSqlScript({ connectionId, database })
+        case 'exportDatabaseCsv': return deps.exportDatabase(connectionId, database, 'csv')
+        case 'exportDatabaseSql': return deps.exportDatabase(connectionId, database, 'sql')
         case 'copyDbName': return copyText(database, t('database.msg.copiedDb'))
         case 'dropDatabase': return dropObject(connectionId, { kind: 'database', database })
         case 'refreshTables': {

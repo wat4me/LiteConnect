@@ -16,6 +16,7 @@ const props = defineProps<{
   fontFamily: string
   highlightEnabled?: boolean
   highlightRules?: TerminalHighlightRule[]
+  highlightSample?: string
 }>()
 
 const containerRef = ref<HTMLElement | null>(null)
@@ -38,9 +39,10 @@ const SAMPLE = [
 function writeSample() {
   if (!terminal) return
   terminal.reset()
+  const sample = props.highlightSample ?? SAMPLE
   const rendered = props.highlightRules
-    ? highlightTerminalText(SAMPLE, props.highlightRules, props.highlightEnabled !== false)
-    : SAMPLE
+    ? highlightTerminalText(sample, props.highlightRules, props.highlightEnabled !== false)
+    : sample
   terminal.write(rendered)
 }
 
@@ -91,7 +93,7 @@ watch(
 )
 
 watch(
-  () => [props.highlightEnabled, props.highlightRules] as const,
+  () => [props.highlightEnabled, props.highlightRules, props.highlightSample] as const,
   () => writeSample(),
   { deep: true },
 )

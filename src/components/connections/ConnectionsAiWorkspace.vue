@@ -4,7 +4,7 @@ import { useI18n } from 'vue-i18n'
 import type { Connection } from '@shared/types/connection'
 import type { AiWorkspaceConversationItem } from '@shared/aiWorkspaceConversations'
 import type { AiPendingAction } from '@/utils/ai/pendingAction'
-import type { AiComposerSelectionRequest, AiTerminalConversation } from '@/domain/ai/chat'
+import type { AiComposerSelectionRequest, AiTerminalAttachment, AiTerminalConversation } from '@/domain/ai/chat'
 import type { AiOpenAiProtocol } from '@shared/types/ai'
 import AppIcon from '@/components/icons/AppIcon.vue'
 import AiWorkspaceChatPane from '@/components/ai/AiWorkspaceChatPane.vue'
@@ -124,20 +124,33 @@ watch(narrow, value => { if (!value) railOpen.value = false })
 function closeRailIfFloating() { if (narrow.value) railOpen.value = false }
 
 /* ---------- Draft: a conversation that connects when its first message is sent ---------- */
-type Draft = { id: number; connectionIds: string[]; text: string; openAiProtocol?: AiOpenAiProtocol }
-type DraftAction = { kind: 'send'; text: string; keepInput: boolean } | { kind: 'resume'; threadId: string }
-const draft = ref<Draft | null>(null)
+type Draft = {
+  id: number
+  connectionIds: string[]
+  text: string
+  status: 'idle' | 'connecting' | 'error'
+  error: string
+  openAiProtocol?: AiOpenAiProtocol
+  terminalSourceId?: string
+  terminalAttachment?: AiTerminalAttachment
+}
+type DraftAction = { kind: 'send'; text: string; selection?: string } | { kind: 'resume'; threadId: string }
+const drafts = ref<Draft[]>([])
+const activeDraftId = ref<number>()
+const draft = computed(() => drafts.value.find(item => item.id === activeDraftId.value))
 const promotedDraft = ref<{ id: number; sessionId: string; threadId: string }>()
 const draftVisible = ref(false)
-const draftStatus = ref<'idle' | 'connecting' | 'error'>('idle')
-const draftError = ref('')
+const draftStatus = computed(() => draft.value?.status || 'idle')
 const pendingDraftAction = ref<{ id: number; connectionIds: string[]; action: DraftAction }>()
 const sendRequest = ref<AiComposerSelectionRequest | null>(null)
 let connectingDraft = false
 let requestSeq = 0
 let draftSeq = 0
 
-const draftHosts = computed(() => (draft.value?.connectionIds || []).flatMap(id => connections.value.find(host => host.id === id) || []))
+function hostsForDraft(item?: Draft) {
+  return (item?.connectionIds || []).flatMap(id => connections.value.find(host => host.id === id) || [])
+}
+const draftHosts = computed(() => hostsForDraft(draft.value))
 const selectedPickerHosts = computed(() => pickerSelection.value.flatMap(id => connections.value.find(host => host.id === id) || []))
 const draftRecent = computed(() => {
   const ids = draft.value?.connectionIds
@@ -158,22 +171,39 @@ function sameIds(a: string[], b: string[]) {
   return a.length === b.length && a.every(id => b.includes(id))
 }
 
-function showDraft(connectionIds: string[]) {
-  showSchedules.value = false
-  if (!draft.value || !sameIds(draft.value.connectionIds, connectionIds)) {
-    draft.value = { id: ++draftSeq, connectionIds: [...connectionIds], text: '' }
-    draftStatus.value = 'idle'
-    draftError.value = ''
+function showDraft(connectionIds: string[], terminalAttachment?: AiTerminalAttachment) {
+  const ordinary = terminalAttachment ? undefined : drafts.value.find(item => !item.terminalSourceId)
+  if (ordinary && sameIds(ordinary.connectionIds, connectionIds)) {
+    selectDraft(ordinary.id)
+    return
   }
-  draftVisible.value = true
-  closeRailIfFloating()
-  void nextTick(() => draftRef.value?.focus())
+  if (ordinary) discardDraft(ordinary.id)
+  const item: Draft = {
+    id: ++draftSeq, connectionIds: [...connectionIds], text: '', status: 'idle', error: '',
+    terminalSourceId: terminalAttachment?.sessionId, terminalAttachment,
+  }
+  drafts.value.push(item)
+  selectDraft(item.id)
 }
 
-function discardDraft() {
-  if (draftStatus.value === 'connecting') return
-  draft.value = null
-  draftVisible.value = false
+function discardDraft(id: number) {
+  if (pendingDraftAction.value?.id === id) return
+  drafts.value = drafts.value.filter(item => item.id !== id)
+  if (activeDraftId.value === id) {
+    activeDraftId.value = undefined
+    draftVisible.value = false
+  }
+}
+
+function updateTerminalAttachment(value?: AiTerminalAttachment) {
+  if (draft.value && draftStatus.value !== 'connecting') draft.value.terminalAttachment = value
+}
+
+function openDraftFromTerminal(attachment: AiTerminalAttachment): boolean {
+  if (!connections.value.some(host => host.id === attachment.connectionId)) return false
+  closeHostPicker()
+  showDraft([attachment.connectionId], attachment)
+  return true
 }
 
 function removeDraftHost(connectionId: string) {
@@ -193,28 +223,35 @@ function finishDraftAction() {
     : !!activeScope.value && sameIds(activeScope.value.connectionIds, pending.connectionIds)
   const { action } = pending
   if (connectingDraft || selectionLocked.value) return
+  let failure = error.value || pickerError.value
   if (matches && current?.id === pending.id && id && !browsing.value) {
     const state = getSessionState(id)
-    if (action.kind === 'send' || state.activeThreadId === action.threadId) {
+    // A failed thread creation must never append a terminal snapshot to an existing conversation.
+    const terminalThreadReady = !current.terminalSourceId || (!failure && !state.loading && !state.messages.length
+      && state.threads.some(thread => thread.id === state.activeThreadId && thread.messageCount === 0))
+    if (action.kind === 'send' ? terminalThreadReady : state.activeThreadId === action.threadId) {
       if (single) promotedDraft.value = { id: current.id, sessionId: id, threadId: state.activeThreadId }
+      pendingDraftAction.value = undefined
+      current.status = 'idle'
       if (action.kind === 'send') {
-        if (action.keepInput) state.input = current.text
-        sendRequest.value = { id: ++requestSeq, sessionId: id, text: action.text, mode: 'send', openAiProtocol: current.openAiProtocol }
-        draft.value = null
+        if (action.selection !== undefined) state.input = current.text
+        sendRequest.value = {
+          id: ++requestSeq, sessionId: id, threadId: current.terminalSourceId ? state.activeThreadId : undefined,
+          text: action.text, mode: 'send', openAiProtocol: current.openAiProtocol,
+        }
+        discardDraft(current.id)
       }
       draftVisible.value = false
-      pendingDraftAction.value = undefined
-      draftStatus.value = 'idle'
       return
     }
+    if (action.kind === 'send' && !terminalThreadReady) failure ||= t(state.loading ? 'ai.busy' : 'ai.newConversationFailed')
   }
-  if (current?.id === pending.id && action.kind === 'send' && action.keepInput) {
-    current.text = current.text ? `${current.text}\n${action.text}` : action.text
+  if (current?.id === pending.id) {
+    if (action.kind === 'send' && action.selection !== undefined) current.text = current.text ? `${current.text}\n${action.selection}` : action.selection
+    current.status = failure ? 'error' : 'idle'
+    current.error = failure
   }
   pendingDraftAction.value = undefined
-  const message = error.value || pickerError.value
-  draftStatus.value = message ? 'error' : 'idle'
-  draftError.value = message
 }
 
 watch([pendingDraftAction, sessionId, selectionLocked, browsing], finishDraftAction)
@@ -222,8 +259,8 @@ watch([pendingDraftAction, sessionId, selectionLocked, browsing], finishDraftAct
 async function connectDraft(action: DraftAction, open: () => Promise<unknown>) {
   const current = draft.value
   if (!current || connectingDraft || pendingDraftAction.value) return
-  draftStatus.value = 'connecting'
-  draftError.value = ''
+  current.status = 'connecting'
+  current.error = ''
   error.value = ''
   pickerError.value = ''
   pendingDraftAction.value = { id: current.id, connectionIds: draftHosts.value.map(host => host.id), action }
@@ -237,11 +274,29 @@ async function connectDraft(action: DraftAction, open: () => Promise<unknown>) {
 }
 
 async function sendDraft(selection?: string) {
+  const attachment = draft.value?.terminalAttachment
   const text = (selection ?? draft.value?.text)?.trim()
   const hosts = draftHosts.value
   if (!text || !hosts.length || selectionLocked.value || !configured.value) return
-  await connectDraft({ kind: 'send', text, keepInput: selection !== undefined }, () =>
+  if (attachment && (hosts.length !== 1 || hosts[0].id !== attachment.connectionId)) return
+  const content = attachment ? messageWithTerminalAttachment(text, hosts[0], attachment) : text
+  await connectDraft({ kind: 'send', text: content, selection }, () =>
     hosts.length === 1 ? startChat(hosts[0], '', true) : openScope({ connectionIds: hosts.map(host => host.id) }))
+}
+
+function messageWithTerminalAttachment(text: string, host: Connection, attachment: AiTerminalAttachment) {
+  const details = [t('connections.aiDraftTerminalHeading', {
+    host: `${host.name} (${host.username}@${host.host}:${host.port})`, terminal: attachment.terminalLabel,
+  })]
+  if (attachment.cwd) details.push(t('connections.aiDraftTerminalPwd', { path: attachment.cwd }))
+  if (attachment.truncated) details.push(t('connections.aiDraftTerminalTruncated'))
+  if (attachment.output.trim()) {
+    let fenceLength = 3
+    for (const match of attachment.output.matchAll(/`{3,}/g)) fenceLength = Math.max(fenceLength, match[0].length + 1)
+    const fence = '`'.repeat(fenceLength)
+    details.push(`${fence}text\n${attachment.output}\n${fence}`)
+  }
+  return `${text}\n\n${details.join('\n')}`
 }
 
 async function cancelDraftConnect() {
@@ -291,10 +346,13 @@ async function selectHistory(item: AiWorkspaceConversationItem) {
   await openHistory(item)
 }
 
-function selectDraft() {
+function selectDraft(id: number) {
+  if (pendingDraftAction.value) return
   showSchedules.value = false
+  activeDraftId.value = id
   draftVisible.value = true
   closeRailIfFloating()
+  void nextTick(() => draftRef.value?.focus())
 }
 
 function newConversation() {
@@ -312,7 +370,8 @@ function startFromPicker(connectionIds: string[]) {
   const hosts = connectionIds.flatMap(id => connections.value.find(host => host.id === id) || [])
   closeHostPicker()
   if (!hosts.length) return
-  if (draft.value && draftStatus.value !== 'connecting') draft.value = null
+  const ordinary = drafts.value.find(item => !item.terminalSourceId)
+  if (ordinary) discardDraft(ordinary.id)
   void openForConnections(hosts)
 }
 
@@ -411,7 +470,7 @@ function onKeydown(event: KeyboardEvent) {
   if (railOpen.value) { railOpen.value = false; event.preventDefault() }
 }
 
-const busy = computed(() => loading.value || selectionLocked.value)
+const busy = computed(() => loading.value || selectionLocked.value || !!pendingDraftAction.value)
 
 defineExpose({
   busy,
@@ -420,6 +479,7 @@ defineExpose({
   pendingCount: pendingConversationCount,
   openCount: computed(() => currentConversations.value.length),
   openForConnections,
+  openDraftFromTerminal,
   showSessions: () => {
     showSchedules.value = false
     if (narrow.value && view.value === 'empty') railOpen.value = true
@@ -490,24 +550,24 @@ defineExpose({
               <AppIcon name="bell" size="xs" />{{ pendingConversationCount }}
             </span>
           </div>
-          <div v-if="draft" class="ai-rail-row" :class="{ active: view === 'draft' }">
-            <button type="button" class="ai-rail-item ai-rail-draft" :aria-current="view === 'draft' ? 'page' : undefined" @click="selectDraft">
+          <div v-for="item in drafts" :key="item.id" class="ai-rail-row" :class="{ active: view === 'draft' && item.id === activeDraftId }">
+            <button type="button" class="ai-rail-item ai-rail-draft" :disabled="!!pendingDraftAction" :aria-current="view === 'draft' && item.id === activeDraftId ? 'page' : undefined" @click="selectDraft(item.id)">
               <AppIcon name="edit" size="xs" class="ai-rail-draft-icon" />
               <span class="ai-rail-main">
-                <span class="ai-rail-title">{{ draft.text.trim() || t('connections.aiDraftRailTitle') }}</span>
-                <span class="ai-rail-meta">{{ draftHosts.map(host => host.name).join(t('ai.workspace.scopeHostSeparator')) }}</span>
+                <span class="ai-rail-title">{{ item.text.trim() || t(item.terminalSourceId ? 'connections.aiDraftTerminalRailTitle' : 'connections.aiDraftRailTitle') }}</span>
+                <span class="ai-rail-meta">{{ hostsForDraft(item).map(host => host.name).join(t('ai.workspace.scopeHostSeparator')) }}</span>
               </span>
             </button>
             <button
               type="button"
               class="ui-icon-btn ui-icon-btn-ghost ui-icon-btn-sm ui-icon-btn-close ai-rail-close"
-              :disabled="draftStatus === 'connecting'"
+              :disabled="pendingDraftAction?.id === item.id"
               :title="t('connections.aiDraftDiscard')"
               :aria-label="t('connections.aiDraftDiscard')"
-              @click="discardDraft"
+              @click="discardDraft(item.id)"
             ><AppIcon name="close" size="xs" /></button>
           </div>
-          <p v-if="!draft && !currentConversations.length" class="ai-rail-empty">{{ t('ai.workspace.noCurrentChats') }}</p>
+          <p v-if="!drafts.length && !currentConversations.length" class="ai-rail-empty">{{ t('ai.workspace.noCurrentChats') }}</p>
           <div
             v-for="item in currentConversations"
             :key="item.sessionId || item.connectionId"
@@ -609,6 +669,7 @@ defineExpose({
       <Teleport :to="terminalPanel?.host" :disabled="!docked">
         <ConnectionsAiDraft
           v-if="view === 'draft' && draft"
+          :key="draft.id"
           ref="draftRef"
           v-model:text="draftText"
           v-model:open-ai-protocol="draftApi"
@@ -616,7 +677,9 @@ defineExpose({
           :status="draftStatus"
           :resuming-history="pendingDraftAction?.action.kind === 'resume'"
           :terminal-connected="!!terminalPanel?.sessionId"
-          :error="draftError"
+          :error="draft.error"
+          :terminal-attachment="draft.terminalAttachment"
+          @update:terminal-attachment="updateTerminalAttachment"
           :configured="configured"
           :recent="draftRecent"
           :locked="selectionLocked && draftStatus !== 'connecting'"

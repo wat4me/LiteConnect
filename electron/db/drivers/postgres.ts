@@ -905,8 +905,8 @@ export class PostgresDriver implements DbDriver {
     assertIdent(database)
     // table may be schema.table
     const parts = table.includes('.') ? table.split('.') : ['public', table]
-    const schema = parts.length > 1 ? parts[0] : 'public'
-    const tableName = parts.length > 1 ? parts.slice(1).join('.') : table
+    const schema = options.identity?.schema ?? (parts.length > 1 ? parts[0] : 'public')
+    const tableName = options.identity?.name ?? (parts.length > 1 ? parts.slice(1).join('.') : table)
     assertIdent(schema)
     assertIdent(tableName)
 

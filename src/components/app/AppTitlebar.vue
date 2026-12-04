@@ -10,6 +10,8 @@ import type { AppMode } from '@/composables/app/useAppNavigation'
 const props = withDefaults(defineProps<{
   appMode: AppMode
   showSettingsPage: boolean
+  showResources?: boolean
+  showShortcuts?: boolean
   /** The module menu duplicates the module rail; show it only where the rail is absent. */
   moduleMenu?: boolean
 }>(), { moduleMenu: true })
@@ -126,6 +128,10 @@ watch(
     resourceOpen.value = false
   },
 )
+
+watch(() => props.showResources, visible => {
+  if (!visible) resourceOpen.value = false
+})
 </script>
 
 <template>
@@ -184,6 +190,7 @@ watch(
 
       <div class="titlebar-right">
         <button
+          v-if="showShortcuts"
           type="button"
           class="titlebar-icon-btn"
           data-onboarding="shortcuts-help"
@@ -194,9 +201,11 @@ watch(
           <AppIcon name="help-circle" size="sm" />
         </button>
         <button
+          v-if="showResources"
           ref="resourceButtonRef"
           type="button"
           class="titlebar-icon-btn"
+          data-titlebar-action="resources"
           :class="{ active: resourceOpen }"
           :aria-pressed="resourceOpen"
           :title="t('app.openResources')"
@@ -208,6 +217,7 @@ watch(
         <button
           type="button"
           class="titlebar-icon-btn"
+          data-onboarding="settings"
           :class="{ active: showSettingsPage }"
           :aria-pressed="showSettingsPage"
           :title="showSettingsPage ? t('app.closeSettings') : t('app.openSettings')"

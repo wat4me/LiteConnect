@@ -566,7 +566,7 @@ onMounted(() => {
   background: var(--accent);
 }
 
-.mcp-switch[aria-checked='true']::before { background: #fff; }
+.mcp-switch[aria-checked='true']::before { background: var(--accent-foreground); }
 .mcp-switch:disabled { opacity: .5; cursor: not-allowed; }
 
 .mcp-port-input {
@@ -612,7 +612,7 @@ onMounted(() => {
 
 .directory-rule-list { list-style: none; margin: 0; padding: 0; }
 .directory-rule { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 0; border-top: 1px solid var(--border-color); }
-.directory-rule-scope { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; font-size: var(--font-ui-sm); }
+.directory-rule-scope { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; font-size: var(--font-ui); }
 .directory-rule-scope span { color: var(--text-secondary); }
 .directory-rule > button { flex-shrink: 0; }
 
@@ -691,7 +691,7 @@ onMounted(() => {
   gap: 8px;
   padding: 10px 12px;
   color: var(--text-primary);
-  font-size: var(--font-ui-sm);
+  font-size: var(--font-ui);
   font-weight: 600;
   cursor: pointer;
   user-select: none;
@@ -739,13 +739,12 @@ onMounted(() => {
   border-radius: 7px;
   border: 1px solid var(--border-color);
   color: var(--text-secondary);
-  font-size: var(--font-caption);
+  font-size: var(--font-ui);
   line-height: 1.45;
 }
 
 .active-policy strong {
   color: var(--text-primary);
-  font-size: var(--font-ui-sm);
 }
 
 .active-policy[data-tone='deny'] {
@@ -777,7 +776,7 @@ onMounted(() => {
   justify-content: space-between;
   gap: 12px;
   color: var(--text-primary);
-  font-size: var(--font-ui-sm);
+  font-size: var(--font-ui);
   font-weight: 600;
 }
 
@@ -785,6 +784,10 @@ onMounted(() => {
   color: var(--text-secondary);
   font-size: var(--font-caption);
   font-weight: 400;
+}
+
+.command-policy-body .mcp-hint {
+  font-size: var(--font-ui);
 }
 
 .policy-section .mcp-hint {
@@ -804,7 +807,7 @@ onMounted(() => {
   background: var(--bg-secondary);
   color: var(--text-primary);
   font-family: var(--font-mono, 'Cascadia Code', 'Fira Code', Consolas, monospace);
-  font-size: var(--font-caption);
+  font-size: var(--font-ui);
 }
 
 .command-chip-list code {
@@ -825,7 +828,7 @@ onMounted(() => {
   display: grid;
   gap: 8px;
   align-items: start;
-  font-size: var(--font-caption);
+  font-size: var(--font-ui);
   line-height: 1.45;
   color: var(--text-secondary);
 }

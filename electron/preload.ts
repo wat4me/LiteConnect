@@ -699,6 +699,7 @@ contextBridge.exposeInMainWorld('LiteConnect', {
     },
   ) => ipcRenderer.invoke('db:browseTable', sessionId, database, table, page, pageSize, options),
   dbUseDatabase: (sessionId: string, database: string) => ipcRenderer.invoke('db:useDatabase', sessionId, database),
+  dbSetDefaultQueryDatabase: (sessionId: string, database: string | null) => ipcRenderer.invoke('db:setDefaultQueryDatabase', sessionId, database),
   dbCreateDatabase: (
     sessionId: string,
     name: string,
@@ -755,16 +756,10 @@ contextBridge.exposeInMainWorld('LiteConnect', {
     maxRows?: number
     defaultFileName?: string
   }) => ipcRenderer.invoke('db:exportTable', input),
+  dbExportDatabase: (input: import('../shared/types/database').DbExportDatabaseRequest) => ipcRenderer.invoke('db:exportDatabase', input),
   dbCancelExport: (exportId: string) => ipcRenderer.invoke('db:cancelExport', exportId),
   onDbExportProgress: (
-    callback: (data: {
-      exportId: string
-      rowsWritten: number
-      bytesWritten: number
-      phase: string
-      error?: string
-      filePath?: string
-    }) => void,
+    callback: (data: import('../shared/types/database').DbExportProgress) => void,
   ) => {
     const listener = (_event: any, data: any) => callback(data)
     ipcRenderer.on('db:exportProgress', listener)

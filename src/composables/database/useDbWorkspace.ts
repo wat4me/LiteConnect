@@ -174,9 +174,14 @@ export function useDbWorkspace(options: {
     dialectOf: connectionsApi.dialectOf,
     getLiveSession: connectionsApi.getLiveSession,
     getConnectionName: tabsApi.connectionNameOf,
-    getSavedDefaultDatabase: (live) => connectionsApi.connections.value.find((conn) =>
-      conn.id === live.connectionId && conn.updatedAt === live.profileUpdatedAt)?.database,
+    clearsSavedDefault: (live, database) => {
+      const saved = connectionsApi.connections.value.find((conn) =>
+        conn.id === live.connectionId && conn.updatedAt === live.profileUpdatedAt)
+      return !!saved && (saved.defaultQueryDatabase === database || (saved.engine !== 'oracle' && saved.database === database))
+    },
+    setDefaultQueryDatabase: connectionsApi.setDefaultQueryDatabase,
     exportTableCsv: tabsApi.exportTableCsv,
+    exportDatabase: tabsApi.exportDatabase,
     importSqlScript: options.importSqlScript,
     canDrop,
     onDrop,
@@ -334,6 +339,8 @@ export function useDbWorkspace(options: {
     form: connectionsApi.form,
     editingId: connectionsApi.editingId,
     saving: connectionsApi.saving,
+    defaultQueryDatabaseOf: connectionsApi.defaultQueryDatabaseOf,
+    savingDefaultQueryDatabase: connectionsApi.savingDefaultQueryDatabase,
     testing: connectionsApi.testing,
     testHint: connectionsApi.testHint,
     closeForm: connectionsApi.closeForm,

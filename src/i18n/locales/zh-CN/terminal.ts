@@ -19,6 +19,7 @@ export default {
     clearScrollbackTitle: '清空本地终端历史缓冲，滚动历史将不可恢复',
     sendToAi: '发送给 AI',
     insertToAi: '放入 AI 输入框',
+    newAiDraftFromTerminal: '用此终端新建 AI 会话',
     saveAsSnippet: '存为命令片段',
     pasteConfirmTitle: '确认粘贴',
     pasteConfirmMessage: '即将粘贴 {lines} 行（{chars} 字符）。确认发送到终端？',

@@ -171,7 +171,7 @@ function onMoreAction(id: string) {
   padding: 0 3px;
   border-radius: 7px;
   background: var(--accent);
-  color: #fff;
+  color: var(--accent-foreground);
   font-size: 9px;
   font-weight: 700;
   line-height: 14px;

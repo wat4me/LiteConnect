@@ -38,6 +38,18 @@ export const SETTINGS_SEARCH_CATALOG: SettingsSearchEntry[] = [
     keywords: ['密度', '紧凑', 'icon size'],
   },
   {
+    id: 'appearance.titlebarResources',
+    tab: 'appearance',
+    titleKey: 'settingsAppearance.titlebarResources',
+    keywords: ['标题栏', '本机占用', '隐藏', 'title bar'],
+  },
+  {
+    id: 'appearance.titlebarShortcuts',
+    tab: 'appearance',
+    titleKey: 'settingsAppearance.titlebarShortcuts',
+    keywords: ['标题栏', '隐藏', 'title bar'],
+  },
+  {
     id: 'appearance.bgImage',
     tab: 'appearance',
     titleKey: 'settingsAppearance.bgImage',
@@ -328,6 +340,12 @@ export const SETTINGS_SEARCH_CATALOG: SettingsSearchEntry[] = [
     titleKey: 'settings.tabs.about',
     hintKey: 'settings.tabs.aboutDesc',
     keywords: ['版本'],
+  },
+  {
+    id: 'about.resources',
+    tab: 'about',
+    titleKey: 'about.resources',
+    keywords: ['性能', '内存', '资源', 'performance'],
   },
   {
     id: 'about.updates',

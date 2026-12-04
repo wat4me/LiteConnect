@@ -191,154 +191,157 @@ defineExpose({
 </script>
 
 <template>
-  <div class="query-context-bar" :class="{ 'picker-open': showDbPicker, tx: inTransaction }">
-    <div class="context-target">
-      <div class="query-conn-chip" :title="connectionMeta || connectionName">
-        <span
-          class="session-dot"
-          :class="{ alive: sessionAlive }"
-          :title="sessionAlive ? t('database.query.sessionAlive') : t('database.query.sessionDead')"
-        />
-        <span class="query-conn-name">{{ connectionName }}</span>
+  <div class="query-context-bar" :class="{ tx: inTransaction }">
+    <div class="context-primary">
+      <div class="context-execution">
+        <slot name="run" />
       </div>
+      <div class="context-target">
+        <div class="query-conn-chip" :title="connectionMeta || connectionName">
+          <span
+            class="session-dot"
+            :class="{ alive: sessionAlive }"
+            :title="sessionAlive ? t('database.query.sessionAlive') : t('database.query.sessionDead')"
+          />
+          <span class="query-conn-name">{{ connectionName }}</span>
+        </div>
 
-      <span class="query-ctx-sep" aria-hidden="true">/</span>
+        <span class="query-ctx-sep" aria-hidden="true">/</span>
 
-      <div ref="dbPickerWrapRef" class="db-picker-wrap">
-        <button
-          ref="dbPickerButton"
-          type="button"
-          class="ui-btn ui-btn-ghost ui-btn-xs db-picker-btn"
-          :class="{ open: showDbPicker, empty: !database }"
-          :disabled="dbSwitchDisabled"
-          :title="dbSwitchTitle"
-          :aria-expanded="showDbPicker"
-          :aria-label="`${t('database.query.database')} · ${database || t('database.query.pickDatabase')}`"
-          @click.stop="openDbPicker"
-        >
-          <span class="db-picker-label">{{ t('database.query.database') }}</span>
-          <span class="db-picker-value">{{ database || t('database.query.pickDatabase') }}</span>
-          <AppIcon name="chevron-down" size="xs" class="db-picker-caret" />
-        </button>
-        <div v-if="showDbPicker" class="db-picker-panel" @click.stop>
-          <div class="db-picker-conn-hint">{{ t('database.query.connectionHint', { name: connectionName }) }}</div>
-          <div class="db-picker-search-field">
-            <input
-              ref="dbPickerSearchRef"
-              v-model="dbPickerFilter"
-              class="ui-input ui-input-sm db-picker-search"
-              type="text"
-              :placeholder="t('database.query.searchDatabase')"
-              @keydown="onDbPickerKeydown"
-            />
-            <button
-              v-if="dbPickerFilter"
-              type="button"
-              class="ui-icon-btn ui-icon-btn-sm ui-icon-btn-ghost ui-icon-btn-close db-picker-search-clear"
-              :title="t('common.clear')"
-              :aria-label="t('common.clear')"
-              @click="dbPickerFilter = ''; dbPickerSearchRef?.focus()"
-            >
-              <AppIcon name="close" size="xs" />
-            </button>
-          </div>
-          <div class="db-picker-list">
-            <button
-              type="button"
-              class="db-picker-item muted"
-              :class="{ active: !database }"
-              @click="clearPickerDb"
-            >
-              {{ t('database.query.noDatabase') }}
-            </button>
-            <button
-              v-for="db in filteredPickerDbs"
-              :key="db"
-              type="button"
-              class="db-picker-item"
-              :class="{ active: database === db }"
-              @click="selectPickerDb(db)"
-            >
-              {{ db }}
-            </button>
-            <div v-if="filteredPickerDbs.length === 0" class="db-picker-empty">
-              {{ dbPickerFilter ? t('database.query.noMatchDb') : t('database.query.noDatabases') }}
+        <div ref="dbPickerWrapRef" class="db-picker-wrap">
+          <button
+            ref="dbPickerButton"
+            type="button"
+            class="ui-btn ui-btn-xs db-picker-btn"
+            :class="{ open: showDbPicker, empty: !database }"
+            :disabled="dbSwitchDisabled"
+            :title="database ? `${database} · ${dbSwitchTitle}` : dbSwitchTitle"
+            :aria-expanded="showDbPicker"
+            :aria-label="`${t('database.query.database')} · ${database || t('database.query.pickDatabase')}`"
+            @click.stop="openDbPicker"
+          >
+            <span class="db-picker-label">{{ t('database.query.database') }}</span>
+            <span class="db-picker-value">{{ database || t('database.query.pickDatabase') }}</span>
+          </button>
+          <div v-if="showDbPicker" class="db-picker-panel" @click.stop>
+            <div class="db-picker-conn-hint">{{ t('database.query.connectionHint', { name: connectionName }) }}</div>
+            <div class="db-picker-search-field">
+              <input
+                ref="dbPickerSearchRef"
+                v-model="dbPickerFilter"
+                class="ui-input ui-input-sm db-picker-search"
+                type="text"
+                :placeholder="t('database.query.searchDatabase')"
+                @keydown="onDbPickerKeydown"
+              />
+              <button
+                v-if="dbPickerFilter"
+                type="button"
+                class="ui-icon-btn ui-icon-btn-sm ui-icon-btn-ghost ui-icon-btn-close db-picker-search-clear"
+                :title="t('common.clear')"
+                :aria-label="t('common.clear')"
+                @click="dbPickerFilter = ''; dbPickerSearchRef?.focus()"
+              >
+                <AppIcon name="close" size="xs" />
+              </button>
+            </div>
+            <div class="db-picker-list">
+              <button
+                type="button"
+                class="db-picker-item muted"
+                :class="{ active: !database }"
+                @click="clearPickerDb"
+              >
+                {{ t('database.query.noDatabase') }}
+              </button>
+              <button
+                v-for="db in filteredPickerDbs"
+                :key="db"
+                type="button"
+                class="db-picker-item"
+                :class="{ active: database === db }"
+                @click="selectPickerDb(db)"
+              >
+                {{ db }}
+              </button>
+              <div v-if="filteredPickerDbs.length === 0" class="db-picker-empty">
+                {{ dbPickerFilter ? t('database.query.noMatchDb') : t('database.query.noDatabases') }}
+              </div>
             </div>
           </div>
         </div>
       </div>
     </div>
-    <div class="context-transaction">
-      <span
-        class="ctx-chip mode"
-        :class="{ active: inTransaction }"
-        :title="commitModeLabel"
-      >
-        {{ commitModeLabel }}
-        <template v-if="inTransaction"> · {{ durationText }}</template>
-      </span>
-
-      <div class="ctx-tx-actions">
-        <button
-          v-if="!inTransaction"
-          type="button"
-          class="ui-btn ui-btn-xs"
-          :disabled="loading || !sessionAlive || readOnly"
-          :title="readOnly ? t('database.query.readOnlyNoTx') : t('database.tx.beginTitle')"
-          @click="emit('beginTx')"
+    <div class="context-secondary">
+      <div class="context-transaction">
+        <span
+          class="ctx-chip mode"
+          :class="{ active: inTransaction }"
+          :title="commitModeLabel"
         >
-          {{ t('database.tx.begin') }}
-        </button>
-        <template v-else>
+          {{ commitModeLabel }}
+          <template v-if="inTransaction"> · {{ durationText }}</template>
+        </span>
+
+        <div class="ctx-tx-actions">
           <button
+            v-if="!inTransaction"
             type="button"
             class="ui-btn ui-btn-xs"
-            :disabled="loading || !sessionAlive"
-            @click="emit('commitTx')"
+            :disabled="loading || !sessionAlive || readOnly"
+            :title="readOnly ? t('database.query.readOnlyNoTx') : t('database.tx.beginTitle')"
+            @click="emit('beginTx')"
           >
-            {{ t('database.tx.commit') }}
+            {{ t('database.tx.begin') }}
           </button>
-          <button
-            type="button"
-            class="ui-btn ui-btn-xs ui-btn-danger"
-            :disabled="loading || !sessionAlive"
-            @click="emit('rollbackTx')"
-          >
-            {{ t('database.tx.rollback') }}
-          </button>
-        </template>
-      </div>
+          <template v-else>
+            <button
+              type="button"
+              class="ui-btn ui-btn-xs"
+              :disabled="loading || !sessionAlive"
+              @click="emit('commitTx')"
+            >
+              {{ t('database.tx.commit') }}
+            </button>
+            <button
+              type="button"
+              class="ui-btn ui-btn-xs ui-btn-danger"
+              :disabled="loading || !sessionAlive"
+              @click="emit('rollbackTx')"
+            >
+              {{ t('database.tx.rollback') }}
+            </button>
+          </template>
+        </div>
 
-      <span
-        v-if="readOnly"
-        class="ctx-chip ro on"
-        :title="t('database.query.readOnlyOn')"
-      >
-        {{ t('database.query.readOnlyBadge') }}
-      </span>
-    </div>
-    <div class="context-actions">
-      <slot name="run" />
+        <span
+          v-if="readOnly"
+          class="ctx-chip ro on"
+          :title="t('database.query.readOnlyOn')"
+        >
+          {{ t('database.query.readOnlyBadge') }}
+        </span>
+      </div>
       <div class="query-utilities">
+        <slot name="save" />
         <div ref="savedPickerWrapRef" class="saved-picker-wrap">
           <button
             ref="savedPickerButton"
             type="button"
-            class="ui-btn ui-btn-ghost ui-btn-sm saved-picker-btn"
-            :class="{ open: showSavedPicker }"
+            class="ui-icon-btn ui-icon-btn-sm saved-picker-btn"
+            :class="{ active: showSavedPicker }"
             :title="t('database.query.viewSavedScripts')"
+            :aria-label="t('database.query.viewSavedScripts')"
             :aria-expanded="showSavedPicker"
             @click.stop="toggleSavedPicker"
           >
-            <AppIcon name="folder" size="xs" />
-            <span class="saved-picker-text">{{ t('database.query.savedScriptsBtn') }}</span>
-            <span class="saved-badge-count" v-if="savedQueries.length > 0">{{ savedQueries.length }}</span>
-            <AppIcon name="chevron-down" size="xs" class="db-picker-caret" />
+            <AppIcon name="folder" size="sm" />
           </button>
 
           <div v-if="showSavedPicker" class="saved-picker-panel" @click.stop>
             <div class="saved-picker-head">
               <strong>{{ t('database.query.savedTitle') }}</strong>
+              <span v-if="savedQueries.length" class="saved-badge-count">{{ savedQueries.length }}</span>
             </div>
             <div class="saved-picker-list">
               <div v-if="savedQueries.length === 0" class="saved-picker-empty">
@@ -408,11 +411,11 @@ defineExpose({
 
 <style scoped>
 .query-context-bar {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
+  --query-toolbar-label-size: calc(14px * var(--ui-font-scale));
+  display: flex;
   align-items: center;
-  gap: 6px 14px;
-  padding: 7px 12px;
+  gap: 4px 14px;
+  padding: 5px 12px;
   background: var(--bg-secondary);
   border-bottom: 1px solid var(--border-color);
   flex-shrink: 0;
@@ -422,9 +425,10 @@ defineExpose({
   z-index: 20;
 }
 
+.context-primary,
+.context-secondary,
 .context-target,
 .context-transaction,
-.context-actions,
 .query-utilities {
   display: flex;
   align-items: center;
@@ -432,41 +436,25 @@ defineExpose({
   min-width: 0;
 }
 
-.context-actions {
+.context-primary,
+.context-secondary {
   gap: 10px;
-  justify-content: space-between;
 }
 
+.context-primary {
+  flex: 1;
+}
+
+.context-execution,
+.context-secondary,
+.query-utilities {
+  flex-shrink: 0;
+}
+
+.context-target,
 .query-utilities {
   border-inline-start: 1px solid var(--border-color);
-  padding-inline-start: 6px;
-}
-
-@container db-query (max-width: 960px) {
-  .query-context-bar {
-    grid-template-columns: minmax(0, 1fr) auto;
-  }
-
-  .context-actions {
-    grid-column: 1 / -1;
-    border-top: 1px solid var(--border-color);
-    padding-top: 6px;
-  }
-
-  .query-utilities {
-    border-inline-start: 0;
-    padding-inline-start: 0;
-  }
-}
-
-@container db-query (max-width: 530px) {
-  .query-context-bar {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .db-picker-label {
-    display: none;
-  }
+  padding-inline-start: 8px;
 }
 
 .query-context-bar.tx {
@@ -479,7 +467,8 @@ defineExpose({
   height: 24px;
   padding: 0 6px;
   border-radius: 4px;
-  font-size: var(--font-ui-sm);
+  font-size: var(--font-ui);
+  line-height: var(--line-ui);
   color: var(--text-secondary);
   white-space: nowrap;
 }
@@ -487,6 +476,10 @@ defineExpose({
 .ctx-chip.mode.active {
   color: var(--warning);
   font-weight: 700;
+}
+
+.ctx-chip.mode:not(.active) {
+  padding-inline: 0;
 }
 
 .ctx-chip.ro {
@@ -505,6 +498,13 @@ defineExpose({
   flex-shrink: 0;
 }
 
+.ctx-tx-actions .ui-btn,
+.db-picker-btn {
+  font-size: var(--query-toolbar-label-size);
+  line-height: var(--line-ui);
+  min-height: calc(1lh + 4px);
+}
+
 .query-conn-chip {
   display: inline-flex;
   align-items: center;
@@ -513,6 +513,7 @@ defineExpose({
   padding-inline-start: 2px;
   font-size: var(--font-ui);
   min-width: 0;
+  max-width: min(180px, 48%);
 }
 
 .query-conn-name {
@@ -547,7 +548,7 @@ defineExpose({
 .db-picker-wrap {
   position: relative;
   flex-shrink: 1;
-  max-width: min(260px, 45%);
+  max-width: min(240px, 64%);
   min-width: 0;
 }
 
@@ -579,11 +580,6 @@ defineExpose({
   color: var(--text-secondary);
   font-family: inherit;
   font-weight: 500;
-}
-
-.db-picker-caret {
-  font-size: 10px;
-  color: var(--text-secondary);
 }
 
 .db-picker-panel {
@@ -676,11 +672,6 @@ defineExpose({
   flex-shrink: 0;
 }
 
-.saved-picker-btn.open {
-  color: var(--text-primary);
-  background: var(--tab-selected-surface);
-}
-
 .saved-badge-count {
   flex-shrink: 0;
   display: inline-flex;
@@ -715,6 +706,10 @@ defineExpose({
 }
 
 .saved-picker-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   padding: 6px 10px 4px;
   font-size: 11px;
   font-weight: 700;
@@ -799,5 +794,39 @@ defineExpose({
   overflow: hidden;
   text-overflow: ellipsis;
   opacity: 0.8;
+}
+
+@container db-query (max-width: 840px) {
+  .query-context-bar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .context-primary,
+  .context-secondary {
+    justify-content: space-between;
+  }
+
+  .context-transaction {
+    flex-wrap: wrap;
+    row-gap: 3px;
+  }
+
+  .context-target,
+  .query-utilities {
+    border-inline-start: 0;
+    padding-inline-start: 0;
+  }
+
+  .db-picker-panel {
+    inset-inline-start: auto;
+    inset-inline-end: 0;
+  }
+}
+
+@container db-query (max-width: 480px) {
+  .db-picker-label {
+    display: none;
+  }
 }
 </style>

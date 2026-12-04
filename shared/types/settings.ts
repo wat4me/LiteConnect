@@ -37,6 +37,8 @@ export type AppSettingsAll = {
   uiDensity?: UiDensity
   /** Size of interface labels and menu text. */
   uiFontSize?: UiDensity
+  titlebarResourcesVisible?: boolean
+  titlebarShortcutsVisible?: boolean
   customColors: { fontColor: string; bgColor: string } | null
   downloadPath: string
   configuredDownloadPath: string
