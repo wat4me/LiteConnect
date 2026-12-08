@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { Readable } from 'stream'
+import { once } from 'node:events'
 import { MySqlDriver } from './mysql'
 
 /**
@@ -113,5 +114,23 @@ describe('MySqlDriver.exportTableStream cancel', () => {
     if (pushTimer) clearTimeout(pushTimer)
     expect(destroyed.length).toBeGreaterThanOrEqual(1)
     expect(released).toEqual([])
+  })
+
+  it('waits for the final row write even if the source has ended', async () => {
+    const driver = new MySqlDriver()
+    const source = Readable.from([{ id: 1 }])
+    const release = vi.fn()
+    const conn = { connection: { query: () => ({ stream: () => source }) }, release, destroy: vi.fn() }
+    ;(driver as any).sessions.set('s1', { pool: { getConnection: async () => conn } })
+    const write = Promise.withResolvers<void>()
+    const exportResult = driver.exportTableStream('s1', 'db', 'items', {
+      maxRows: 100, format: 'csv', isCancelled: () => false, onRow: () => write.promise,
+    })
+    await once(source, 'end')
+    await new Promise(resolve => setImmediate(resolve))
+    expect(release).not.toHaveBeenCalled()
+    write.resolve()
+    await expect(exportResult).resolves.toMatchObject({ rowsWritten: 1 })
+    expect(release).toHaveBeenCalledOnce()
   })
 })

@@ -895,6 +895,8 @@ export class MySqlDriver implements DbDriver {
         }
         const stream = queryCmd.stream({ highWaterMark: 64, objectMode: true })
         let settled = false
+        let rowPending = false
+        let streamEnded = false
         const finish = (fn: () => void) => {
           if (settled) return
           settled = true
@@ -958,16 +960,19 @@ export class MySqlDriver implements DbDriver {
           rowsWritten++
           const maybe = options.onRow(out, columns)
           if (maybe && typeof (maybe as Promise<void>).then === 'function') {
+            rowPending = true
             stream.pause()
             void Promise.resolve(maybe)
               .then(() => {
-                if (!settled) {
-                  if (options.isCancelled()) {
-                    abortExport(
-                      Object.assign(new Error('Export cancelled'), { code: 'EXPORT_CANCELLED' }),
-                    )
-                    return
-                  }
+                rowPending = false
+                if (settled) return
+                if (options.isCancelled()) {
+                  abortExport(
+                    Object.assign(new Error('Export cancelled'), { code: 'EXPORT_CANCELLED' }),
+                  )
+                } else if (streamEnded) {
+                  finish(resolve)
+                } else {
                   stream.resume()
                 }
               })
@@ -990,7 +995,8 @@ export class MySqlDriver implements DbDriver {
         })
 
         stream.on('end', () => {
-          finish(() => resolve())
+          streamEnded = true
+          if (!rowPending) finish(resolve)
         })
       })
 

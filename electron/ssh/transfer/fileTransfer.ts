@@ -3,6 +3,7 @@ import * as fs from 'fs'
 import * as path from 'path'
 import type { ActiveTransfer, Session, SftpTransferOptions } from '../types'
 import { t } from '../../i18n'
+import { tryPipelinedDownload } from './pipelinedDownload'
 
 export type FileTransferDeps = {
   getSession: (sessionId: string) => Session | undefined
@@ -19,8 +20,8 @@ export function sftpDownload(
   onProgress: (transferred: number, total: number) => void,
   options?: SftpTransferOptions,
 ): Promise<void> {
-  const session = deps.getSession(sessionId)
-  if (!session?.sftp) return Promise.reject(new Error(t('sftp.notInitialized')))
+  const sftp = deps.getSession(sessionId)?.sftp
+  if (!sftp) return Promise.reject(new Error(t('sftp.notInitialized')))
   const resume = options?.resume === true
   const keepPartial = options?.keepPartial !== false
   const isCancelled = options?.isCancelled ?? (() => false)
@@ -37,7 +38,7 @@ export function sftpDownload(
       reject(err)
     }
 
-    session.sftp!.stat(remotePath, (statErr, stats) => {
+    sftp.stat(remotePath, (statErr, stats) => {
       if (cancelled()) {
         abort(new TransferCancelledError())
         return
@@ -77,10 +78,8 @@ export function sftpDownload(
         return
       }
 
-      const readStream = session.sftp!.createReadStream(
-        remotePath,
-        startOffset > 0 ? { start: startOffset } : {},
-      )
+      const readStream = tryPipelinedDownload(sftp, remotePath, startOffset, totalSize)
+        ?? sftp.createReadStream(remotePath, startOffset > 0 ? { start: startOffset } : {})
       const writeStream = fs.createWriteStream(
         localPath,
         startOffset > 0 ? { flags: 'a' } : {},
@@ -89,69 +88,50 @@ export function sftpDownload(
       transfer.writeStream = writeStream
 
       let transferred = startOffset
-      if (startOffset > 0) onProgress(transferred, totalSize)
-
-      let settled = false
-      const settle = (err?: Error) => {
-        if (settled) return
-        settled = true
-        deps.activeTransfers.delete(transferId)
-        if (err) reject(err)
-        else resolve()
-      }
+      let failure: Error | undefined
+      let localOpened = false
+      writeStream.once('open', () => { localOpened = true })
 
       readStream.on('data', (chunk: Buffer) => {
-        if (isCancelled() && !transfer.cancelled) {
+        if (cancelled()) {
           transfer.cancelled = true
           deps.destroyStreams(transfer)
+          return
         }
         transferred += chunk.length
         onProgress(transferred, totalSize)
       })
 
       const cleanupPartial = () => {
-        if (keepPartial || transfer.keepPartial) return
+        if (!localOpened || transfer.keepPartial) return
         try {
           fs.unlinkSync(localPath)
         } catch {}
       }
 
       readStream.on('error', (err: Error) => {
-        writeStream.close()
-        if (cancelled()) {
-          settle(new TransferCancelledError())
-        } else {
-          cleanupPartial()
-          settle(new Error(`Download error: ${err.message}`))
-        }
+        failure ??= new Error(`Download error: ${err.message}`)
+        deps.destroyStreams(transfer)
       })
 
       writeStream.on('error', (err) => {
+        failure ??= new Error(`Write error: ${err.message}`)
         readStream.destroy()
-        settle(cancelled() ? new TransferCancelledError() : new Error(`Write error: ${err.message}`))
       })
 
-      writeStream.on('finish', () => {
-        if (cancelled()) {
-          cleanupPartial()
-          settle(new TransferCancelledError())
-        } else {
-          settle()
-        }
-      })
-
-      // A cancel destroys both streams without 'finish' or 'error'; 'close' is the only signal left.
+      // Wait for the local handle to close before deleting a discarded partial file.
       writeStream.on('close', () => {
-        if (settled) return
-        if (cancelled()) {
-          cleanupPartial()
-          settle(new TransferCancelledError())
-        } else {
-          settle(new Error('Download error: local file closed before the transfer finished'))
-        }
+        if (cancelled()) failure = new TransferCancelledError()
+        else if (!writeStream.writableFinished) failure ??= new Error('Download error: local file closed before the transfer finished')
+        if (failure) cleanupPartial()
+        if (deps.activeTransfers.get(transferId) === transfer) deps.activeTransfers.delete(transferId)
+        if (failure) reject(failure)
+        else resolve()
       })
 
-      readStream.pipe(writeStream)
+      if (startOffset > 0) onProgress(transferred, totalSize)
+      if (cancelled()) deps.destroyStreams(transfer)
+      else readStream.pipe(writeStream)
     })
   })
 }

@@ -36,9 +36,40 @@ function mysqlLiteral(value: unknown): string {
   return `'${value.replace(/'/g, "''")}'`
 }
 
-export function mysqlInsertWriter(table: string, columns: string[]) {
+const MAX_INSERT_ROWS = 100
+const MAX_INSERT_BYTES = 256 * 1024
+
+export function mysqlInsertWriter(
+  table: string,
+  columns: string[],
+  write: (sql: string, rows: number) => Promise<void>,
+) {
   const prefix = columns.length
     ? `INSERT INTO ${quoteIdentMysql(table)} (${columns.map(quoteIdentMysql).join(', ')}) VALUES `
     : `INSERT INTO ${quoteIdentMysql(table)} () VALUES `
-  return (row: Record<string, unknown>) => `${prefix}(${columns.map(name => mysqlLiteral(row[name])).join(', ')});\n`
+  const separator = ',\n'
+  const suffix = ';\n'
+  const overhead = Buffer.byteLength(prefix + suffix)
+  let bytes = overhead
+  const tuples: string[] = []
+
+  async function flush() {
+    if (!tuples.length) return
+    await write(prefix + tuples.join(separator) + suffix, tuples.length)
+    tuples.length = 0
+    bytes = overhead
+  }
+
+  async function append(row: Record<string, unknown>) {
+    const tuple = `(${columns.map(name => mysqlLiteral(row[name])).join(', ')})`
+    const tupleBytes = Buffer.byteLength(tuple)
+    if (tuples.length && bytes + separator.length + tupleBytes > MAX_INSERT_BYTES) await flush()
+    if (tuples.length) bytes += separator.length
+    tuples.push(tuple)
+    bytes += tupleBytes
+    // Keep an oversized individual row exportable as its own statement.
+    if (tuples.length >= MAX_INSERT_ROWS || bytes >= MAX_INSERT_BYTES) await flush()
+  }
+
+  return { append, flush }
 }

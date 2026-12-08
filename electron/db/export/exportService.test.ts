@@ -106,8 +106,9 @@ describe('DbExportService resource cleanup', () => {
     expect(body).toContain('SET SESSION FOREIGN_KEY_CHECKS = 0;')
     expect(body).toContain('CREATE TABLE `orders`')
     expect(body).toContain('`computed` INT GENERATED ALWAYS AS (1) STORED')
-    expect(body).toContain("INSERT INTO `orders` (`payload`, `stamp`, `label`, `rank`) VALUES (X'00ff', '2025-10-01 03:04:05.123456', 'O''Reilly', '18446744073709551615');")
-    expect(body).toContain("(X'', NULL, CONVERT(X'433a5c74656d700a' USING utf8mb4), 0);")
+    const insert = "INSERT INTO `orders` (`payload`, `stamp`, `label`, `rank`) VALUES (X'00ff', '2025-10-01 03:04:05.123456', 'O''Reilly', '18446744073709551615'),\n"
+      + "(X'', NULL, CONVERT(X'433a5c74656d700a' USING utf8mb4), 0)"
+    expect(body).toContain(insert + ';')
     expect(body).not.toContain('order_report')
     expect(body).toContain('SET SESSION FOREIGN_KEY_CHECKS = @liteconnect_fk;')
     expect(notify).toHaveBeenLastCalledWith(expect.objectContaining({ phase: 'done', tablesCompleted: 1, totalTables: 1, rowsWritten: 2 }))
@@ -120,7 +121,9 @@ describe('DbExportService resource cleanup', () => {
     const selection = await importer.rememberFile(path)
     await importer.start(database.sessionId, selection.token, 'destination')
     await vi.waitFor(() => expect(importProgress).toHaveBeenLastCalledWith(expect.objectContaining({ state: 'completed' })))
-    expect(query).toHaveBeenCalledWith(database.sessionId, expect.stringContaining("'O''Reilly'"), expect.objectContaining({ database: 'destination' }))
+    expect(query.mock.calls.filter(([, sql]: unknown[]) => String(sql).startsWith('INSERT INTO'))).toEqual([
+      [database.sessionId, insert, expect.objectContaining({ database: 'destination' })],
+    ])
   })
 
   it.each([false, true])('keeps an existing SQL file on failure or cancel (cancelled=%s)', async cancelled => {

@@ -131,17 +131,26 @@ export class DbExportService {
         if (!ddl.trim() || !columns.length) throw new Error(t('common.exportNoTableDdl', { table: name }))
         await write(`\n${ddl.trim().replace(/;$/u, '')};\n`)
         const names = columns.filter(column => !/\b(?:STORED|VIRTUAL) GENERATED\b/i.test(column.extra)).map(column => column.name)
-        const insert = mysqlInsertWriter(name, names)
+        let lastPublishedRows = rowsWritten
+        const insert = mysqlInsertWriter(name, names, async (statement, rows) => {
+          checkCancelled()
+          await write(statement)
+          rowsWritten += rows
+          if (rowsWritten - lastPublishedRows >= 200) {
+            lastPublishedRows = rowsWritten
+            publish()
+          }
+        })
         const result = await this.dbManager.exportTableStream(input.sessionId, input.database, name, {
           format: 'csv', maxRows: Number.POSITIVE_INFINITY, mysqlDumpColumns: names,
           isCancelled: () => state.cancelled,
           onRow: async row => {
             checkCancelled()
-            await write(insert(row))
-            if (++rowsWritten % 200 === 0) publish()
+            await insert.append(row)
           },
         })
         if (result.truncated) throw new Error(t('common.exportWriteFailed'))
+        await insert.flush()
         tablesCompleted++
       }
       checkCancelled()
