@@ -685,8 +685,9 @@ export class SSHManager {
     remotePath: string,
     buffer: Buffer,
     maxBytes = 5 * 1024 * 1024,
+    expected?: Buffer | null,
   ): Promise<void> {
-    return this.sftp.sftpWriteBuffer(sessionId, remotePath, buffer, maxBytes)
+    return this.sftp.sftpWriteBuffer(sessionId, remotePath, buffer, maxBytes, expected)
   }
 
   async sftpRename(sessionId: string, oldPath: string, newPath: string): Promise<void> {

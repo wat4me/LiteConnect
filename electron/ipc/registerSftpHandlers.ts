@@ -82,6 +82,8 @@ export function registerSftpHandlers(sshManager: SSHManager): void {
     if (!isStrictPath(remotePath)) throw new Error('Invalid path')
     if (typeof content !== 'string' || !options || typeof options.revision !== 'string' || !/^[a-f0-9]{64}$/.test(options.revision)) throw new Error('Invalid editor save')
     if (options.backup !== undefined && typeof options.backup !== 'boolean') throw new Error('Invalid backup option')
+    if (options.inPlace !== undefined && (typeof options.inPlace !== 'boolean' || (options.inPlace && !options.backup))) throw new Error('Invalid save mode')
+    if (options.backupDirectory !== undefined && (!options.inPlace || !isStrictPath(options.backupDirectory) || !path.posix.isAbsolute(options.backupDirectory))) throw new Error('Invalid backup directory')
     return sshManager.sftpSaveEditor(sessionId, remotePath, content, options, SFTP_EDITOR_MAX_BYTES)
   })
 

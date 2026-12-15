@@ -644,6 +644,53 @@ describe('SshMcpRuntime', () => {
     expect(ssh.sftpReadFileRange).toHaveBeenCalled()
   })
 
+  it('rejects a changed file after approval even if the old fragment still matches', async () => {
+    const { runtime, ssh } = makeRuntime()
+    const input = { sessionId: SESSION_ID, path: '/x' }
+    const fileApproval = await runtime.captureFileApproval(input)
+    vi.mocked(ssh.sftpReadFileRange).mockResolvedValueOnce({ buffer: Buffer.from('file-else'), size: 9, eof: true })
+    const changed = await runtime.call('edit_file', { ...input, oldString: 'file', newString: 'new' }, { fileApproval })
+    expect(changed.isError).toBe(true)
+    expect(ssh.sftpWriteBuffer).not.toHaveBeenCalled()
+    const swapped = await runtime.call('write_file', { ...input, path: '/y', content: 'new' }, { fileApproval })
+    expect(swapped.isError).toBe(true)
+    expect(ssh.sftpWriteBuffer).not.toHaveBeenCalled()
+    await runtime.call('write_file', { ...input, content: 'new' }, { fileApproval })
+    expect(ssh.sftpWriteBuffer).toHaveBeenCalledWith(SESSION_ID, '/x', Buffer.from('new'), Buffer.from('file-body'))
+  })
+
+  it('keeps CRLF and the final newline in complete approval reads', async () => {
+    const body = Buffer.from('a\r\nb\r\n')
+    const { runtime } = makeRuntime({
+      sftpReadFileRange: async () => ({ buffer: body, size: body.length, eof: true }),
+    })
+    const result = await runtime.call('read_file', { sessionId: SESSION_ID, path: '/x', lineNumbers: false })
+    expect(result.structuredContent).toMatchObject({ content: body.toString(), truncated: false })
+  })
+
+  it('decodes characters split across SFTP chunks without replacement characters', async () => {
+    const body = Buffer.from('a\n'.repeat(4095) + 'x中\n')
+    const { runtime } = makeRuntime({
+      sftpReadFileRange: async (_, __, offset, length) => ({
+        buffer: body.subarray(offset, offset + length), size: body.length, eof: offset + length >= body.length,
+      }),
+    })
+    const result = await runtime.call('read_file', { sessionId: SESSION_ID, path: '/x', startLine: 4096, lineNumbers: false })
+    expect(result.structuredContent).toMatchObject({ content: 'x中' })
+  })
+
+  it.each([Buffer.from([0xd6, 0xd0]), Buffer.from([0])])('rejects invalid text beyond the first chunk', async tail => {
+    const body = Buffer.concat([Buffer.alloc(8192, 97), tail])
+    const { runtime, ssh } = makeRuntime({
+      sftpReadFileRange: async (_, __, offset, length) => ({
+        buffer: body.subarray(offset, offset + length), size: body.length, eof: offset + length >= body.length,
+      }),
+    })
+    const result = await runtime.call('edit_file', { sessionId: SESSION_ID, path: '/x', oldString: 'a', newString: 'b', replaceAll: true })
+    expect(result.structuredContent).toMatchObject({ code: 'NOT_A_TEXT_FILE' })
+    expect(ssh.sftpWriteBuffer).not.toHaveBeenCalled()
+  })
+
   it('replaces a unique match with edit_file and writes the whole file back', async () => {
     const written: Buffer[] = []
     const { runtime } = makeRuntime({

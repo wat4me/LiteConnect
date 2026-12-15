@@ -18,7 +18,7 @@ import { classifyCommand, validateMcpCommand } from '../../../shared/mcp/classif
 import { MCP_SCHEDULE_MAX_DELAY_MS, MCP_SCHEDULE_MIN_DELAY_MS, MCP_SCHEDULE_NOTE_MAX_CHARS } from '../../../shared/mcp/limits'
 import { clampJobTimeout, parseStdin } from '../../mcp/args'
 import { formatLocalDateTime, parseLocalDateTime } from '../../../shared/localTime'
-import type { McpCallOptions } from '../../mcp/ports'
+import type { FileApproval, UploadApproval, McpCallOptions } from '../../mcp/ports'
 
 const SCHEDULE_FAILURES: Record<string, string> = {
   SCHEDULE_LIMIT: 'Too many scheduled commands are pending; wait for some to run or cancel them with cancel_job.',
@@ -79,6 +79,8 @@ export async function executeAiToolCall(call: AiFunctionToolCall, opts: AiToolEx
       }
       const expectedExecSession = rememberedSession ?? (rememberApproval === true ? execApproval?.target : undefined)
       const callOptions: McpCallOptions = {
+        ...(uploadApproval ? { uploadApproval } : {}),
+        ...(fileApproval ? { fileApproval } : {}),
         approvalMode: expectedExecSession ? 'deny-destructive' : 'auto', signal, transferContext: opts.transferContext,
         ...(expectedExecSession ? { expectedExecSession } : {}),
       }
@@ -174,9 +176,23 @@ export async function executeAiToolCall(call: AiFunctionToolCall, opts: AiToolEx
     (call.function.name === 'write_file' || call.function.name === 'edit_file')
   const needsKnowledgeDiffPreview = call.function.name === 'knowledge_save' &&
     (gate.action === 'allow' || gate.action === 'ask')
-  if (needsRemoteDiffPreview) send({ type: 'model-status', value: 'tool-prepare' })
+  const needsUploadApproval = gate.action === 'ask' && call.function.name === 'upload_file'
+  if (needsRemoteDiffPreview || needsUploadApproval) send({ type: 'model-status', value: 'tool-prepare' })
+  let fileApproval: FileApproval | undefined
+  let uploadApproval: UploadApproval | undefined
+  if (needsRemoteDiffPreview || needsUploadApproval) {
+    try {
+      if (needsUploadApproval) uploadApproval = await sshMcpRuntime.captureUploadApproval(mcpArgs, signal)
+      else fileApproval = await sshMcpRuntime.captureFileApproval(mcpArgs)
+    } catch {
+      return localResult(t('sftp.cannotPreview'), true, 'blocked')
+    }
+  }
+  const snapshot = fileApproval?.bytes
   const diffPreview = needsRemoteDiffPreview
-    ? await buildFileChangeDiffPreview(sshMcpRuntime, call.function.name, mcpArgs)
+    ? snapshot === null ? { summary: t('sftp.newOnly'), diff: '' }
+      : mcpArgs.encoding === 'base64' || snapshot?.includes(0) ? { summary: t('sftp.binaryPreview'), diff: '' }
+      : await buildFileChangeDiffPreview(sshMcpRuntime, call.function.name, mcpArgs, snapshot)
     : needsKnowledgeDiffPreview
       ? await opts.knowledge?.previewSave?.(mcpArgs).catch(() => undefined)
       : undefined
@@ -196,7 +212,8 @@ export async function executeAiToolCall(call: AiFunctionToolCall, opts: AiToolEx
       args: callArgs,
       risk: gate.risk,
       target: targetLabel,
-      reason: gate.reason,
+      reason: (needsRemoteDiffPreview || needsUploadApproval) && snapshot !== null && uploadApproval?.digest !== null
+        ? gate.reason + AI_TOOL_REASON_SEPARATOR + t('sftp.metadataWarning') : gate.reason,
       ...(gate.action === 'ask' && execApproval ? { canRememberApproval: true } : {}),
       ...(gate.action === 'ask' && directory ? { directoryApproval: directory.rule } : {}),
       ...(diffPreview

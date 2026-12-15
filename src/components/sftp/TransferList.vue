@@ -61,6 +61,7 @@ function getProgress(item: TransferItem): number {
             <template v-else-if="item.phase === 'preparing'">
               {{ t('sftp.transferPreparingDirs', { done: item.preparedDirs ?? 0, total: item.totalDirs ?? 0 }) }}
             </template>
+            <template v-else-if="direction === 'download' && id.includes('-r-') && !item.total">{{ t('sftp.resumeChecking') }}</template>
             <template v-else>{{ formatBytes(item.transferred) }} / {{ formatBytes(item.total) }}</template>
             <span v-if="!item.waitingForConflict && item.phase !== 'scanning' && item.phase !== 'preparing' && getSpeed && getSpeed(id) > 0" class="transfer-speed">· {{ formatSpeed(getSpeed(id)) }}</span>
             <span
@@ -80,7 +81,7 @@ function getProgress(item: TransferItem): number {
           <span v-else-if="item.status === 'skipped'" class="transfer-detail transfer-detail-skip">
             {{ t('sftp.transferSkipped') }}
           </span>
-          <span v-else class="transfer-detail transfer-detail-err">
+          <span v-else class="transfer-detail transfer-detail-err" :title="item.error">
             {{ item.error || t('sftp.transferError') }}
           </span>
         </div>
@@ -114,9 +115,9 @@ function getProgress(item: TransferItem): number {
         v-if="canResumeTransfer(item)"
         class="transfer-action resume ui-btn ui-btn-xs ui-btn-ghost"
         @click.stop="emit('resume', id)"
-        :title="t('sftp.resume')"
+        :title="t(direction === 'upload' ? 'sftp.retryUploadTip' : 'sftp.resumeCheck')"
       >
-        {{ t('sftp.resumeShort') }}
+        {{ t(direction === 'upload' ? 'sftp.retryUpload' : 'sftp.resumeShort') }}
       </button>
       <button
         v-if="item.status === 'error' || item.status === 'skipped' || item.status === 'partial'"

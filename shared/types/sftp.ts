@@ -82,7 +82,7 @@ export interface TransferItem {
 }
 
 export interface SftpEditorSnapshot { content: string; revision: string }
-export interface SftpEditorSaveOptions { revision: string; backup?: boolean }
+export interface SftpEditorSaveOptions { revision: string; backup?: boolean; inPlace?: boolean; backupDirectory?: string }
 export type SftpEditorSaveResult =
   | { status: 'conflict'; revision: string }
   | { status: 'saved'; revision: string; backupPath?: string }

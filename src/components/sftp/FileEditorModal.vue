@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { ref, watch, onMounted, onBeforeUnmount, nextTick, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { appConfirm } from '@/composables/app/useAppDialog'
+import { appConfirm, appPrompt } from '@/composables/app/useAppDialog'
+import { restoreEditorEndings } from '@/composables/sftp/editorLineEndings'
 import AppIcon from '../icons/AppIcon.vue'
 
 const props = defineProps<{
@@ -32,7 +33,7 @@ const dirty = ref(false)
 /** A failed read leaves nothing to edit; saving then would truncate the remote file to whatever was typed. */
 const loadFailed = ref(false)
 /** The textarea normalises to LF; remember the file's own style so saving does not rewrite every line. */
-let lineEnding: '\n' | '\r\n' = '\n'
+let originalText = ''
 /** Guards against a slow load for a previous file landing after a newer one. */
 let loadSeq = 0
 
@@ -81,8 +82,8 @@ async function loadFile() {
     revision.value = snapshot.revision
     conflictRevision.value = ''
     backupPath.value = ''
-    lineEnding = raw.includes('\r\n') ? '\r\n' : '\n'
-    content.value = raw.replace(/\r\n/g, '\n')
+    originalText = raw
+    content.value = raw.replace(/\r\n?/g, '\n')
     dirty.value = false
   } catch (err: any) {
     if (seq !== loadSeq) return
@@ -98,15 +99,15 @@ async function loadFile() {
   }
 }
 
-async function saveFile(expectedRevision = revision.value) {
+async function saveFile(expectedRevision = revision.value, inPlace = false, backupDirectory?: string) {
   if (saving.value || loading.value || loadFailed.value || !dirty.value) return
   saving.value = true
   error.value = ''
   try {
-    const text = lineEnding === '\r\n' ? content.value.replace(/\r?\n/g, '\r\n') : content.value
+    const text = restoreEditorEndings(originalText, content.value)
     const sid = props.sessionId
     const path = props.remotePath
-    const result = await window.LiteConnect.sftpEditorSave(sid, path, text, { revision: expectedRevision, backup: backupBeforeSave.value })
+    const result = await window.LiteConnect.sftpEditorSave(sid, path, text, { revision: expectedRevision, backup: inPlace || backupBeforeSave.value, inPlace, backupDirectory })
     if (sid !== props.sessionId || path !== props.remotePath) return
     if (result.status === 'conflict') {
       conflictRevision.value = result.revision
@@ -115,13 +116,27 @@ async function saveFile(expectedRevision = revision.value) {
     revision.value = result.revision
     conflictRevision.value = ''
     backupPath.value = result.backupPath || ''
-    dirty.value = (lineEnding === '\r\n' ? content.value.replace(/\r?\n/g, '\r\n') : content.value) !== text
+    originalText = text
+    dirty.value = content.value !== text.replace(/\r\n?/g, '\n')
     emit('saved')
   } catch (err: any) {
     error.value = err.message || t('sftp.saveFailed')
   } finally {
     saving.value = false
   }
+}
+
+async function saveInPlace() {
+  const seq = loadSeq
+  let directory: string
+  try {
+    directory = await appPrompt({
+      title: t('sftp.inPlace'), message: t('sftp.inPlaceWarning'), detail: t('sftp.backupDirectory'),
+      required: false, inputPlaceholder: t('sftp.sameDirectory'), confirmText: t('sftp.inPlace'), danger: true, tone: 'warning',
+      validate: value => !value || (value.startsWith('/') && !value.split('/').includes('..')) || t('sftp.backupDirectory'),
+    })
+  } catch { return }
+  if (seq === loadSeq && !conflictRevision.value) await saveFile(revision.value, true, directory || undefined)
 }
 
 async function overwriteConflict() {
@@ -207,6 +222,10 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
+      <div v-if="dirty" class="editor-note" role="note">
+        {{ t('sftp.metadataWarning') }}
+        <button type="button" class="ui-btn ui-btn-xs" :disabled="saving || loading || loadFailed || !!conflictRevision" @click="saveInPlace">{{ t('sftp.inPlace') }}</button>
+      </div>
       <div v-if="conflictRevision" class="editor-error" role="alert">
         <p>{{ t('sftp.editorConflictMessage') }}</p>
         <div class="editor-conflict-actions">
@@ -313,7 +332,18 @@ onBeforeUnmount(() => {
   background: var(--accent);
 }
 
+.editor-note {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 16px;
+  color: var(--text-secondary);
+  border-bottom: 1px solid var(--border-color);
+  font-size: 12px;
+}
 .editor-error {
+  overflow-wrap: anywhere;
   padding: 8px 16px;
   font-size: 12px;
   color: var(--danger);

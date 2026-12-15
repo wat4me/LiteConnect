@@ -57,3 +57,12 @@ it('cancels tool transfers without offering file-panel resume or reporting a res
   callbacks.get('error')!('ssh', 'manual', 'failed')
   expect(canResumeTransfer(store.transfers.get('manual')!)).toBe(true)
 })
+
+it('retries a staged upload from zero with a fresh conflict decision', () => {
+  const { callbacks, api } = setup()
+  callbacks.get('start')!('ssh', 'upload', 'a.txt', 'C:/a.txt', 'upload', '/dir/a.txt', 'file')
+  callbacks.get('progress')!('ssh', 'upload', 40, 100)
+  callbacks.get('error')!('ssh', 'upload', 'failed')
+  expect(store.resumeTransfer('upload')).toBe(true)
+  expect(api.sftpUpload).toHaveBeenCalledWith('ssh', 'C:/a.txt', '/dir', 'a.txt', expect.any(String), { conflict: 'ask' })
+})

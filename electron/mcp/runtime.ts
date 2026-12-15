@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto'
+import { t } from '../i18n'
+import { MCP_MAX_TRANSFER_BYTES, MCP_MAX_WRITE_FILE_BYTES } from '../../shared/mcp/limits'
 import { decideCommandPolicy, policyErrorMessage } from '../../shared/mcp/policy'
 import { classifyCommand } from '../../shared/mcp/classify'
 import { SSH_MCP_TOOLS } from '../../shared/mcp/tools'
@@ -14,7 +17,7 @@ import { isSshMcpToolName } from '../../shared/mcp/types'
 import { isValidUUID } from '../utils/validation'
 import { McpJobStore } from './execJobs'
 import { PtySessionStore } from './ptySessions'
-import type { McpCallOptions, SshMcpRuntimeOptions, SshMcpSessionPort } from './ports'
+import type { FileApproval, UploadApproval, McpCallOptions, SshMcpRuntimeOptions, SshMcpSessionPort } from './ports'
 import { mapThrown, toolError } from './errors'
 import { resultError, resultOk, type McpRuntimeHost } from './runtimeHost'
 import {
@@ -41,7 +44,7 @@ import { globTool, grepTool } from './tools/search'
 import { ptyClose, ptyOpen, ptyRead, ptyResize, ptyWrite } from './tools/pty'
 import { serviceControl } from './tools/service'
 import { DIRECTORY_APPROVAL_MISMATCH_EXIT, DIRECTORY_APPROVAL_READY, directoryApprovalCommand, directoryRule, type DirectoryOperation } from './directoryApprovals'
-import { clampTimeout } from './args'
+import { clampTimeout, requireRemotePath } from './args'
 
 export class SshMcpRuntime {
   private readonly ssh: SshMcpSessionPort
@@ -225,6 +228,49 @@ export class SshMcpRuntime {
     this.lastToolAt.clear()
   }
 
+  // This snapshot stays in the main process. It never comes from model arguments.
+  async captureFileApproval(input: Record<string, unknown>): Promise<FileApproval> {
+    const { sessionId, generation } = this.requireSession(input.sessionId)
+    const path = requireRemotePath(input.path)
+    return this.withSftp(sessionId, generation, async () => {
+      let size: number
+      try {
+        size = (await this.ssh.sftpStat(sessionId, path)).size
+      } catch (error) {
+        if (Number((error as NodeJS.ErrnoException).code) === 2) return { sessionId, generation, path, bytes: null }
+        throw error
+      }
+      if (size > MCP_MAX_WRITE_FILE_BYTES) throw new Error(t('sftp.cannotPreview'))
+      const read = await this.ssh.sftpReadFileRange(sessionId, path, 0, MCP_MAX_WRITE_FILE_BYTES)
+      if (!read.eof || read.buffer.length !== size || read.size !== size) throw new Error(t('sftp.cannotPreview'))
+      return { sessionId, generation, path, bytes: read.buffer }
+    })
+  }
+
+  async captureUploadApproval(input: Record<string, unknown>, signal: AbortSignal): Promise<UploadApproval> {
+    const { sessionId, generation } = this.requireSession(input.sessionId)
+    const path = requireRemotePath(input.remotePath)
+    return this.withSftp(sessionId, generation, async () => {
+      let size: number
+      try {
+        size = (await this.ssh.sftpStat(sessionId, path)).size
+      } catch (error) {
+        if (Number((error as NodeJS.ErrnoException).code) === 2) return { sessionId, generation, path, digest: null }
+        throw error
+      }
+      if (!Number.isSafeInteger(size) || size < 0 || size > MCP_MAX_TRANSFER_BYTES) throw new Error(t('sftp.cannotPreview'))
+      const hash = createHash('sha256')
+      for (let offset = 0; offset < size;) {
+        signal.throwIfAborted()
+        const read = await this.ssh.sftpReadFileRange(sessionId, path, offset, Math.min(size - offset, 1024 * 1024))
+        if (!read.buffer.length || read.size !== size) throw new Error(t('sftp.cannotPreview'))
+        hash.update(read.buffer)
+        offset += read.buffer.length
+      }
+      return { sessionId, generation, path, digest: hash.digest('hex') }
+    })
+  }
+
   async call(
     name: unknown,
     args: unknown,
@@ -238,6 +284,13 @@ export class SshMcpRuntime {
     const approvalMode = opts?.approvalMode ?? this.getApprovalMode?.() ?? this.approvalMode
     const host = this.host()
     try {
+      const approval = opts?.fileApproval
+      if (approval) {
+        if (input.sessionId !== approval.sessionId || requireRemotePath(input.path) !== approval.path) {
+          return this.error('TOOL_FAILED', t('sftp.changedBeforeSave'))
+        }
+        this.assertGeneration(approval.sessionId, approval.generation)
+      }
       switch (name) {
         case 'list_connections':
           return this.ok(listConnections(host))
@@ -267,12 +320,19 @@ export class SshMcpRuntime {
         case 'glob':
           return await globTool(host, input)
         case 'write_file':
-          return await writeFileTool(host, input)
+          return await writeFileTool(host, input, approval?.bytes)
         case 'edit_file':
-          return await editFileTool(host, input)
+          return await editFileTool(host, input, approval?.bytes)
         case 'download_file':
           return await downloadFile(host, input, opts)
         case 'upload_file':
+          if (opts?.uploadApproval) {
+            const target = opts.uploadApproval
+            if (input.sessionId !== target.sessionId || requireRemotePath(input.remotePath) !== target.path) {
+              return this.error('TOOL_FAILED', t('sftp.changedBeforeSave'))
+            }
+            this.assertGeneration(target.sessionId, target.generation)
+          }
           return await uploadFile(host, input, opts)
         case 'list_dir':
           return await listDir(host, input)

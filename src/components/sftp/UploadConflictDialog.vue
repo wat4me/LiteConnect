@@ -65,6 +65,7 @@ function onKeydown(event: KeyboardEvent) {
           <label><input v-model="action" type="radio" value="overwrite" name="upload-conflict-action" />{{ t('sftp.uploadConflictOverwrite') }}</label>
           <label><input v-model="action" type="radio" value="skip" name="upload-conflict-action" />{{ t('sftp.uploadConflictSkip') }}</label>
         </div>
+        <p v-if="action === 'overwrite'" role="note">{{ t('sftp.metadataWarning') }}</p>
         <label class="upload-conflict-remember"><input v-model="applyToAll" type="checkbox" />{{ t('sftp.uploadConflictApplyAll') }}</label>
         <div class="upload-conflict-actions">
           <button type="button" class="ui-btn" :disabled="sending" @click="respond(true)">{{ t('sftp.uploadConflictCancelBatch') }}</button>

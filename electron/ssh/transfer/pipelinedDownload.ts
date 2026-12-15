@@ -14,6 +14,7 @@ export function tryPipelinedDownload(
   path: string,
   start: number,
   size: number,
+  stopAtSize = false,
 ): Readable | undefined {
   if (!Number.isSafeInteger(size) || size - start < CHUNK_BYTES * READ_AHEAD || busyChannels.has(sftp)) return
 
@@ -88,6 +89,11 @@ export function tryPipelinedDownload(
         error instanceof Error ? error : new Error(String(error)),
       ))
       nextOffset += length
+    }
+    if (stopAtSize && pending.length === 0 && nextOffset >= size) {
+      reachedEof = true
+      stream.push(null)
+      return
     }
     const next = pending.shift()
     // Check EOF past the originally reported size so a growing file still streams to EOF.

@@ -80,6 +80,7 @@ watch(() => [props.visible, props.sessionId, props.remotePath] as const, ([visib
       </div>
       <p v-if="preview">{{ t('sftp.directorySyncSkipped', { count: preview.skipped }) }}</p>
       <label><input v-model="allowOverwrite" type="checkbox" :disabled="busy" /> {{ t('sftp.directorySyncOverwrite') }}</label>
+      <p v-if="allowOverwrite" role="note">{{ t('sftp.metadataWarning') }}</p>
       <footer>
         <button type="button" class="ui-icon-btn sync-refresh" :title="t('sftp.directorySyncRefresh')" :aria-label="t('sftp.directorySyncRefresh')" :disabled="busy" @click="compare(preview?.localPath)"><AppIcon name="refresh" size="sm" /></button>
         <button type="button" class="ui-btn" @click="emit('close')">{{ t('common.close') }}</button>

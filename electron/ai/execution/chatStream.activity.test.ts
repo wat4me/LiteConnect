@@ -48,7 +48,10 @@ it.each(['write_file', 'edit_file'])('announces remote preview preparation befor
   const reply = runAiChatStream({
     settings, requestId, sessionId,
     messages: [{ role: 'user', content: 'update configuration' }],
-    sshMcpRuntime: { call } as unknown as SshMcpRuntime,
+    sshMcpRuntime: { call, captureFileApproval: async () => {
+      await call('read_file')
+      return { sessionId, generation: 1, path: args.path, bytes: Buffer.from('old\n') }
+    } } as unknown as SshMcpRuntime,
     emit: event => events.push(event),
     onToolApprovalRequested: approvalRequested,
   })

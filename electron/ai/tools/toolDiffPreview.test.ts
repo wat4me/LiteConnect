@@ -21,6 +21,13 @@ function fakeRuntime(content: string | null, eof = true) {
 }
 
 describe('buildWriteFileDiffPreview', () => {
+  it('does not treat a clipped last block as the whole file', async () => {
+    const runtime = { call: async () => ({ isError: false, structuredContent: { content: 'first', eof: true, truncated: true } }) }
+    const preview = await buildWriteFileDiffPreview(runtime, { sessionId: 's', path: '/x', content: 'second' })
+    expect(preview?.diff).toBe('')
+    expect(preview?.summary).toBeTruthy()
+  })
+
   it('localizes approval warnings and summaries without translating file contents', async () => {
     setMainLocale('en-US')
     const warning = await buildWriteFileDiffPreview(fakeRuntime(null), { sessionId: 's1', path: '/app/config', content: '配置内容\n' })

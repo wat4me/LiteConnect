@@ -82,6 +82,7 @@ export interface ActiveTransfer {
 export type DirFailPolicy = 'continue' | 'stop'
 
 export interface SftpTransferOptions {
+  expectedDigest?: string | null
   /** Resume from existing partial file when sizes allow */
   resume?: boolean
   /** On cancel / error keep partial for later resume (default true when resume enabled) */

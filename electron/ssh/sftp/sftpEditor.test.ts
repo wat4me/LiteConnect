@@ -1,15 +1,10 @@
 import { createHash } from 'node:crypto'
-import { EventEmitter } from 'node:events'
 import { describe, expect, it, vi } from 'vitest'
 import { SftpSession } from './sftpSession'
 import type { Session } from '../types'
 const revision = (value: string) => createHash('sha256').update(value).digest('hex')
 function setup() {
-  const channel = { createWriteStream: vi.fn(() => {
-    const stream = new EventEmitter() as EventEmitter & { end: (buffer: Buffer) => void }
-    stream.end = () => queueMicrotask(() => stream.emit('close'))
-    return stream
-  }) }
+  const channel = { writeFile: vi.fn((_path: string, _data: Buffer, _opts: unknown, done: (err?: Error) => void) => done()) }
   const api = new SftpSession(() => ({ sftp: channel } as unknown as Session))
   const read = vi.spyOn(api, 'sftpReadFile').mockResolvedValue('original')
   const write = vi.spyOn(api, 'sftpWriteFile').mockResolvedValue()
@@ -25,7 +20,7 @@ describe('guarded SFTP editor save', () => {
   it('saves only with the latest revision and returns the new revision', async () => {
     const { api, write } = setup()
     expect(await api.sftpSaveEditor('s', '/x', 'draft', { revision: revision('original') }, 1024)).toEqual({ status: 'saved', revision: revision('draft'), backupPath: undefined })
-    expect(write).toHaveBeenCalledWith('s', '/x', 'draft', 1024)
+    expect(write).toHaveBeenCalledWith('s', '/x', 'draft', 1024, Buffer.from('original'))
   })
   it('rejects oversized UTF-8 draft before touching the remote file', async () => {
     const { api, read, write } = setup()
@@ -35,20 +30,23 @@ describe('guarded SFTP editor save', () => {
   })
   it('aborts the overwrite if backup fails', async () => {
     const { api, write, channel } = setup()
-    channel.createWriteStream.mockImplementation(() => {
-      const stream = new EventEmitter() as EventEmitter & { end: () => void }
-      stream.end = () => queueMicrotask(() => stream.emit('error', new Error('permission denied')))
-      return stream
-    })
+    channel.writeFile.mockImplementation((_, __, ___, done) => done(new Error('permission denied')))
     await expect(api.sftpSaveEditor('s', '/x', 'draft', { revision: revision('original'), backup: true }, 1024)).rejects.toThrow('permission denied')
     expect(write).not.toHaveBeenCalled()
   })
   it('backs up exclusively with private permissions and rechecks after backup', async () => {
     const { api, read, write, channel } = setup()
-    read.mockResolvedValueOnce('original').mockResolvedValueOnce('external edit')
+    read.mockResolvedValueOnce('original').mockResolvedValueOnce('original').mockResolvedValueOnce('external edit')
     const result = await api.sftpSaveEditor('s', '/x', 'draft', { revision: revision('original'), backup: true }, 1024)
     expect(result.status).toBe('conflict')
-    expect(channel.createWriteStream).toHaveBeenCalledWith(expect.stringMatching(/^\/x\.liteconnect-backup-/), { flags: 'wx', mode: 0o600 })
+    expect(channel.writeFile).toHaveBeenCalledWith(expect.stringMatching(/^\/x\.liteconnect-backup-/), Buffer.from('original'), { flag: 'wx', mode: 0o600 }, expect.any(Function))
+    expect(write).not.toHaveBeenCalled()
+  })
+  it('refuses in-place saving if the backup contents differ', async () => {
+    const { api, read, write } = setup()
+    read.mockResolvedValueOnce('original').mockResolvedValueOnce('damaged')
+    await expect(api.sftpSaveEditor('s', '/x', 'draft', { revision: revision('original'), backup: true, inPlace: true }, 1024))
+      .rejects.toThrow(/Backup mismatch/)
     expect(write).not.toHaveBeenCalled()
   })
   it('serializes app saves so two windows cannot both save against one revision', async () => {

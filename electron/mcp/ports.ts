@@ -5,9 +5,11 @@ import type { TransferConflictStrategy } from '../../shared/types/sftp'
 import type { DirectoryApprovalStore } from '../../shared/mcp/directoryApprovals'
 
 export type McpTransferContext = { ownerId: number; conversationId: string; threadId: string }
-export type McpTransferOptions = { signal?: AbortSignal; transferContext?: McpTransferContext }
+export type UploadApproval = McpExecSession & { path: string; digest: string | null }
+export type McpTransferOptions = { uploadApproval?: UploadApproval; signal?: AbortSignal; transferContext?: McpTransferContext }
 export type McpExecSession = Pick<SessionSnapshot, 'sessionId' | 'generation'>
-export type McpCallOptions = McpTransferOptions & { approvalMode?: ApprovalMode; expectedExecSession?: McpExecSession }
+export type FileApproval = McpExecSession & { path: string; bytes: Buffer | null }
+export type McpCallOptions = McpTransferOptions & { fileApproval?: FileApproval; approvalMode?: ApprovalMode; expectedExecSession?: McpExecSession }
 export type McpDownloadSettings = { directory: string; conflict: TransferConflictStrategy }
 export type McpLocalEnvironment = { platform: NodeJS.Platform; defaultDownloadDirectory?: string }
 export type McpDownloadResult = { localPath: string; skipped?: boolean }
@@ -23,7 +25,7 @@ export interface McpFileTransferPort {
   sftpUpload(
     sessionId: string, localPath: string, remotePath: string, transferId: string,
     onProgress: (transferred: number, total: number) => void,
-    options?: { keepPartial?: boolean; isCancelled?: () => boolean },
+    options?: { keepPartial?: boolean; isCancelled?: () => boolean; expectedDigest?: string | null },
   ): Promise<void>
   cancelTransfer(transferId: string): boolean
 }
@@ -56,7 +58,7 @@ export type SshMcpSessionPort = {
     length: number,
   ): Promise<{ buffer: Buffer; size: number; eof: boolean }>
   sftpWriteFile(sessionId: string, remotePath: string, content: string, maxBytes: number): Promise<void>
-  sftpWriteBuffer(sessionId: string, remotePath: string, buffer: Buffer): Promise<void>
+  sftpWriteBuffer(sessionId: string, remotePath: string, buffer: Buffer, expected?: Buffer | null): Promise<void>
   sftpDownload(sessionId: string, remotePath: string, localPath: string | undefined, options?: McpTransferOptions): Promise<void | McpDownloadResult>
   sftpUpload(sessionId: string, localPath: string, remotePath: string, options?: McpTransferOptions): Promise<void>
   sftpStat(sessionId: string, remotePath: string): Promise<{

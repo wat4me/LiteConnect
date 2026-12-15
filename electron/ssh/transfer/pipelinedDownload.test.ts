@@ -20,7 +20,8 @@ function makeRemote(reportedSize = data.length) {
   const replied: number[] = []
   const firstBatch = Promise.withResolvers<void>()
   const close = vi.fn((_file: Buffer, done: () => void) => setImmediate(done))
-  const createReadStream = vi.fn(() => Readable.from([data]))
+  const createReadStream = vi.fn((_path: string, options: { start?: number; end?: number }) =>
+    Readable.from([data.subarray(options.start ?? 0, options.end == null ? undefined : options.end + 1)]))
   const sftp = {
     stat: (_path: string, done: (error: null, stats: { size: number }) => void) => done(null, { size: reportedSize }),
     open: (_path: string, _mode: string, done: (error: null, file: Buffer) => void) => {
@@ -70,7 +71,23 @@ describe('pipelined SFTP downloads', () => {
       expect(progress.at(-1)).toBe(data.length)
       expect(progress.every((bytes, index) => index === 0 || bytes > progress[index - 1])).toBe(true)
       expect(remote.sftp.close).toHaveBeenCalledOnce()
-      expect(remote.sftp.createReadStream).not.toHaveBeenCalled()
+      expect(remote.sftp.createReadStream).toHaveBeenCalledWith('/file', { start: 0, end: offset - 1 })
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('verifies a large prefix with pipelined reads bounded to the partial length', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'liteconnect-resume-'))
+    try {
+      const output = join(dir, 'partial')
+      const size = 1200000
+      await writeFile(output, data.subarray(0, size))
+      const remote = makeRemote()
+      await remote.runner.sftpDownload('session', '/file', output, 'transfer', () => {}, { resume: true })
+      expect(remote.peak()).toBe(32)
+      expect(Math.max(...remote.positions)).toBeLessThan(size)
+      expect((await readFile(output)).equals(data)).toBe(true)
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
@@ -98,7 +115,7 @@ describe('pipelined SFTP downloads', () => {
       } else {
         await expect(readFile(output)).rejects.toMatchObject({ code: 'ENOENT' })
       }
-      expect(remote.sftp.createReadStream).toHaveBeenCalledOnce()
+      expect(remote.sftp.createReadStream).toHaveBeenCalledTimes(2)
       expect(remote.sftp.close).toHaveBeenCalledOnce()
       expect(remote.runner.map.size).toBe(0)
     } finally {

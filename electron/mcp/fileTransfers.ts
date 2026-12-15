@@ -49,7 +49,7 @@ export function createMcpFileTransfers(
       }
       const settings = { keepPartial: false, isCancelled: () => signal?.aborted === true }
       if (direction === 'download') await ssh.sftpDownload(sessionId, remotePath, localPath, transferId, progress, settings)
-      else await ssh.sftpUpload(sessionId, localPath, remotePath, transferId, progress, settings)
+      else await ssh.sftpUpload(sessionId, localPath, remotePath, transferId, progress, { ...settings, expectedDigest: options?.uploadApproval?.digest })
       if (latest && latest[0] !== lastBytes) send('sftp:transferProgress', sessionId, transferId, ...latest)
       finished = true
       send('sftp:transferComplete', sessionId, transferId, localPath)

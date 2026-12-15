@@ -1,3 +1,4 @@
+import { openRemote, request, RemoteConflict, remoteStat, replaceRemote, withRemoteWriter, writeChunk } from './remoteWrite'
 import { createHash, randomUUID } from 'node:crypto'
 import type { SftpEditorSnapshot, SftpEditorSaveOptions, SftpEditorSaveResult } from '../../../shared/types/sftp'
 import type { ClientChannel, SFTPWrapper } from 'ssh2'
@@ -410,21 +411,56 @@ export class SftpSession {
     const snapshot = await this.sftpReadEditorSnapshot(sessionId, remotePath, maxBytes)
     if (snapshot.revision !== options.revision) return { status: 'conflict', revision: snapshot.revision }
     let backupPath: string | undefined
-    if (options.backup) {
-      backupPath = `${remotePath}.liteconnect-backup-${Date.now()}-${randomUUID()}`
+    if (options.backup || options.inPlace) {
+      const base = options.inPlace && options.backupDirectory
+        ? options.backupDirectory.replace(/\/+$/, '') + '/' + remotePath.slice(remotePath.lastIndexOf('/') + 1)
+        : remotePath
+      backupPath = `${base}.liteconnect-backup-${Date.now()}-${randomUUID()}`
       const session = this.getSession(sessionId)
       if (!session?.sftp) throw new Error(t('sftp.notInitialized'))
       const buffer = Buffer.from(snapshot.content, 'utf8')
-      await new Promise<void>((resolve, reject) => {
-        const stream = session.sftp!.createWriteStream(backupPath!, { flags: 'wx', mode: 0o600 })
-        stream.on('error', reject)
-        stream.on('close', resolve)
-        stream.end(buffer)
-      })
+      const sftp = session.sftp
+      const backup = backupPath
+      try {
+        await request(done => sftp.writeFile(backup, buffer, { flag: 'wx', mode: 0o600 }, done))
+        if (await this.sftpReadFile(sessionId, backup, maxBytes) !== snapshot.content) throw new Error('Backup mismatch')
+      } catch (error) {
+        throw new Error(t('sftp.backupUnavailable', { path: backup }) + ' ' + (error instanceof Error ? error.message : ''))
+      }
       const latest = await this.sftpReadEditorSnapshot(sessionId, remotePath, maxBytes)
       if (latest.revision !== options.revision) return { status: 'conflict', revision: latest.revision }
     }
-    await this.sftpWriteFile(sessionId, remotePath, content, maxBytes)
+    try {
+      if (options.inPlace && backupPath) {
+        const session = this.getSession(sessionId)
+        const sftp = session?.sftp
+        if (!sftp) throw new Error(t('sftp.notInitialized'))
+        await withRemoteWriter(session, remotePath, async () => {
+          const stats = await remoteStat(sftp, remotePath)
+          if (!stats?.isFile() || !Number.isInteger(stats.mode) || (stats.mode & 0o7000)) throw new Error(t('sftp.unsafeAttrs'))
+          const data = Buffer.from(content)
+          const handle = await openRemote(sftp, remotePath, 'r+')
+          try {
+            const current = await this.sftpReadEditorSnapshot(sessionId, remotePath, maxBytes)
+            if (current.revision !== options.revision) throw new RemoteConflict()
+            await writeChunk(sftp, handle, data, 0)
+            if (data.length < stats.size) await request(done => sftp.fsetstat(handle, { size: data.length }, done))
+          } finally {
+            await request(done => sftp.close(handle, done))
+          }
+          if (await this.sftpReadFile(sessionId, remotePath, maxBytes) !== content) throw new Error(t('sftp.incompleteWrite'))
+        })
+      } else {
+        await this.sftpWriteFile(sessionId, remotePath, content, maxBytes, Buffer.from(snapshot.content))
+      }
+    } catch (error) {
+      if (!(error instanceof RemoteConflict)) {
+        if (options.inPlace && backupPath) throw new Error(t('sftp.backupFailure', { path: backupPath }) + ' ' + (error instanceof Error ? error.message : ''))
+        throw error
+      }
+      const latest = await this.sftpReadEditorSnapshot(sessionId, remotePath, maxBytes)
+      return { status: 'conflict', revision: latest.revision }
+    }
     return { status: 'saved', revision: createHash('sha256').update(content, 'utf8').digest('hex'), backupPath }
   }
 
@@ -433,8 +469,9 @@ export class SftpSession {
     remotePath: string,
     content: string,
     maxBytes = 5 * 1024 * 1024,
+    expected?: Buffer | null,
   ): Promise<void> {
-    return this.sftpWriteBuffer(sessionId, remotePath, Buffer.from(content, 'utf-8'), maxBytes)
+    return this.sftpWriteBuffer(sessionId, remotePath, Buffer.from(content, 'utf-8'), maxBytes, expected)
   }
 
   async sftpWriteBuffer(
@@ -442,27 +479,19 @@ export class SftpSession {
     remotePath: string,
     buffer: Buffer,
     maxBytes = 5 * 1024 * 1024,
+    expected?: Buffer | null,
   ): Promise<void> {
-    // TODO: Atomic temp+rename writes are deferred: standard SFTP rename may not
-    // replace an existing target and can change symlink/owner/hard-link semantics.
     const session = this.getSession(sessionId)
     if (!session?.sftp) throw new Error(t('sftp.notInitialized'))
     if (buffer.length > maxBytes) {
       throw new Error(t('sftp.contentTooLarge', { size: buffer.length, maxBytes }))
     }
 
-    return new Promise((resolve, reject) => {
-      const stream = session.sftp!.createWriteStream(remotePath)
-      let settled = false
-      const finish = (err?: Error) => {
-        if (settled) return
-        settled = true
-        if (err) reject(err)
-        else resolve()
-      }
-      stream.on('close', () => finish())
-      stream.on('error', (err: Error) => finish(err))
-      stream.end(buffer)
+    const sftp = session.sftp
+    await withRemoteWriter(session, remotePath, async () => {
+      const original = await remoteStat(sftp, remotePath)
+      await replaceRemote(sftp, remotePath, original, buffer.length,
+        handle => writeChunk(sftp, handle, buffer, 0), expected)
     })
   }
 
@@ -574,7 +603,7 @@ export class SftpSession {
     return new Promise((resolve, reject) => {
       session.sftp!.stat(remotePath, (err, stats) => {
         if (err) {
-          reject(new Error(`stat error: ${err.message}`))
+          reject(Object.assign(new Error(`stat error: ${err.message}`), { code: (err as NodeJS.ErrnoException).code }))
           return
         }
         resolve({

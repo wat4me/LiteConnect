@@ -261,7 +261,7 @@ function markError(sessionId: string, transferId: string, errorMsg: string) {
 function markCancelled(sessionId: string, transferId: string) {
   markError(sessionId, transferId, t('sftp.transferCancelled'))
   const item = getTransfer(sessionId, transferId)
-  if (item && canResumeTransfer(item)) item.error = t('sftp.cancelledResumable')
+  if (item?.direction === 'download' && canResumeTransfer(item)) item.error = t('sftp.cancelledResumable')
 }
 
 /** All sessions — for toolbar badge when SFTP panel is closed */
@@ -418,6 +418,8 @@ export function useTransfers(getCurrentSessionId: () => string) {
     const snapshot: TransferItem = {
       ...item,
       id: newId,
+      transferred: 0,
+      total: 0,
       status: item.direction === 'download' ? 'downloading' : 'uploading',
       error: undefined,
     }
@@ -444,7 +446,7 @@ export function useTransfers(getCurrentSessionId: () => string) {
         parent,
         item.fileName,
         newId,
-        { resume: true, remoteFullPath: remotePath },
+        { conflict: 'ask' },
       )
     }
     return true

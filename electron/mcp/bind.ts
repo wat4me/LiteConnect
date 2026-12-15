@@ -100,7 +100,7 @@ export function bindSshMcpRuntime(
       sftpReadFile: (id, path, maxBytes) => sshManager.sftpReadFile(id, path, maxBytes),
       sftpReadFileRange: (id, path, offset, length) => sshManager.sftpReadFileRange(id, path, offset, length),
       sftpWriteFile: (id, path, content, maxBytes) => sshManager.sftpWriteFile(id, path, content, maxBytes),
-      sftpWriteBuffer: (id, path, buffer) => sshManager.sftpWriteBuffer(id, path, buffer),
+      sftpWriteBuffer: (id, path, buffer, expected) => sshManager.sftpWriteBuffer(id, path, buffer, undefined, expected),
       sftpDownload: fileTransfers.download,
       sftpUpload: fileTransfers.upload,
       sftpStat: (id, path) => sshManager.sftpStat(id, path),

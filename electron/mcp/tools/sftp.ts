@@ -1,3 +1,5 @@
+import { t } from '../../i18n'
+import { StringDecoder } from 'node:string_decoder'
 import { mkdir, stat } from 'fs/promises'
 import { dirname } from 'path'
 import type { McpTransferOptions } from '../ports'
@@ -50,6 +52,9 @@ export async function readFileTool(host: McpRuntimeHost, input: Record<string, u
 
   const startLine = clampReadStartLine(input.startLine)
   const limit = clampReadLimit(input.limit)
+  const decoder = new StringDecoder('utf8')
+  // Keep original line endings for complete text previews, including the last newline.
+  const raw = input.lineNumbers === false && startLine === 1 ? [] as string[] : undefined
   const collector = createLineCollector({
     startLine,
     limit,
@@ -65,11 +70,13 @@ export async function readFileTool(host: McpRuntimeHost, input: Record<string, u
     while (!collector.stopped) {
       const ranged = await host.ssh.sftpReadFileRange(session.sessionId, path, bytePos, READ_CHUNK_BYTES)
       size = ranged.size
-      if (bytePos === 0 && ranged.buffer.includes(0)) {
+      if (ranged.buffer.includes(0)) {
         binary = true
         return
       }
-      collector.push(ranged.buffer.toString('utf8'), ranged.eof)
+      const text = ranged.eof ? decoder.end(ranged.buffer) : decoder.write(ranged.buffer)
+      if (bytePos + ranged.buffer.length <= MCP_READ_MAX_BYTES) raw?.push(text)
+      collector.push(text, ranged.eof)
       bytePos += ranged.buffer.length
       eof = ranged.eof
       if (ranged.eof || ranged.buffer.length === 0) break
@@ -85,13 +92,14 @@ export async function readFileTool(host: McpRuntimeHost, input: Record<string, u
 
   const window = collector.result()
   host.touch(session.sessionId)
-  const truncated = window.hitByteCap || window.hitLineCap || window.clippedLine || !eof
+  const truncated = (raw !== undefined && bytePos > MCP_READ_MAX_BYTES) || window.hitByteCap || window.hitLineCap || window.clippedLine || !eof
   // Line numbers are the locator an agent edits against, so they are on by
   // default. Callers that need raw text (approval-card diffing) pass false.
   const lineNumbers = input.lineNumbers !== false
   return host.ok({
     path,
-    content: lineNumbers ? prefixLineNumbers(window.lines, window.startLine) : window.lines.join('\n'),
+    content: lineNumbers ? prefixLineNumbers(window.lines, window.startLine)
+      : raw && !truncated ? raw.join('') : window.lines.join('\n'),
     lineNumbers,
     encoding: 'utf8',
     startLine: window.startLine,
@@ -116,6 +124,8 @@ async function readWholeTextFile(
 ): Promise<{ ok: true; text: string } | { ok: false; code: SshMcpToolErrorCode; message: string }> {
   const chunks: Buffer[] = []
   let bytePos = 0
+  let expectedSize: number | undefined
+  let incomplete = false
   let tooLarge = false
   let binary = false
 
@@ -123,12 +133,17 @@ async function readWholeTextFile(
     for (;;) {
       const ranged = await host.ssh.sftpReadFileRange(session.sessionId, path, bytePos, READ_CHUNK_BYTES)
       // Fail fast on size before pulling the whole thing over the wire.
-      if (bytePos === 0 && ranged.size > MCP_EDIT_MAX_FILE_BYTES) {
+      if (ranged.size > MCP_EDIT_MAX_FILE_BYTES || bytePos + ranged.buffer.length > MCP_EDIT_MAX_FILE_BYTES) {
         tooLarge = true
         return
       }
-      if (bytePos === 0 && ranged.buffer.includes(0)) {
+      if (ranged.buffer.includes(0)) {
         binary = true
+        return
+      }
+      expectedSize ??= ranged.size
+      if (expectedSize !== ranged.size || (!ranged.eof && !ranged.buffer.length)) {
+        incomplete = true
         return
       }
       chunks.push(ranged.buffer)
@@ -146,6 +161,9 @@ async function readWholeTextFile(
         'Use exec with a text tool (for example sed -i) for this file, or edit a smaller one.',
     }
   }
+  if (incomplete || (!binary && bytePos !== expectedSize)) {
+    return { ok: false, code: 'INVALID_ARGUMENTS', message: 'Incomplete or changing file. Read it again before editing.' }
+  }
   if (binary) {
     return {
       ok: false,
@@ -153,7 +171,12 @@ async function readWholeTextFile(
       message: 'File is binary; edit_file only handles text. Use exec or upload_file instead.',
     }
   }
-  return { ok: true, text: Buffer.concat(chunks).toString('utf8') }
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(Buffer.concat(chunks))
+    return { ok: true, text }
+  } catch {
+    return { ok: false, code: 'NOT_A_TEXT_FILE', message: 'Invalid UTF-8. Editing would damage the original encoding.' }
+  }
 }
 
 /**
@@ -161,7 +184,7 @@ async function readWholeTextFile(
  * stale or hallucinated oldString simply fails to match instead of overwriting
  * whatever is on disk now.
  */
-export async function editFileTool(host: McpRuntimeHost, input: Record<string, unknown>): Promise<SshMcpToolResult> {
+export async function editFileTool(host: McpRuntimeHost, input: Record<string, unknown>, approved?: Buffer | null): Promise<SshMcpToolResult> {
   const session = host.requireSession(input.sessionId)
   const path = requireRemotePath(input.path)
   if (typeof input.oldString !== 'string') {
@@ -175,6 +198,9 @@ export async function editFileTool(host: McpRuntimeHost, input: Record<string, u
   const current = await readWholeTextFile(host, session, path)
   if (!current.ok) return host.error(current.code, current.message)
 
+  if (approved !== undefined && !approved?.equals(Buffer.from(current.text))) {
+    return host.error('TOOL_FAILED', t('sftp.changedBeforeSave'))
+  }
   const edit = applyExactEdit(current.text, input.oldString, input.newString, replaceAll)
   if (!edit.ok) {
     return host.error(edit.code, `${edit.message} ${edit.hint}`.trim())
@@ -189,13 +215,13 @@ export async function editFileTool(host: McpRuntimeHost, input: Record<string, u
   }
 
   await host.withSftp(session.sessionId, session.generation, () =>
-    host.ssh.sftpWriteBuffer(session.sessionId, path, buffer),
+    host.ssh.sftpWriteBuffer(session.sessionId, path, buffer, Buffer.from(current.text, 'utf8')),
   )
   host.touch(session.sessionId)
   return host.ok({ path, replaced: edit.replaced, bytes: buffer.length, encoding: 'utf8' })
 }
 
-export async function writeFileTool(host: McpRuntimeHost, input: Record<string, unknown>): Promise<SshMcpToolResult> {
+export async function writeFileTool(host: McpRuntimeHost, input: Record<string, unknown>, approved?: Buffer | null): Promise<SshMcpToolResult> {
   const session = host.requireSession(input.sessionId)
   const path = requireRemotePath(input.path)
   if (typeof input.content !== 'string') {
@@ -215,7 +241,7 @@ export async function writeFileTool(host: McpRuntimeHost, input: Record<string, 
     )
   }
   await host.withSftp(session.sessionId, session.generation, () =>
-    host.ssh.sftpWriteBuffer(session.sessionId, path, buffer),
+    host.ssh.sftpWriteBuffer(session.sessionId, path, buffer, approved),
   )
   host.touch(session.sessionId)
   return host.ok({ path, bytes: buffer.length, encoding })

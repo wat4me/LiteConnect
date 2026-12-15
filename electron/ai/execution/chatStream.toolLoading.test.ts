@@ -13,7 +13,7 @@ let nextCallId = 0
 const sse = (calls: { name: string; args: object }[]) => new Response(`data: ${JSON.stringify({ choices: [{ delta: calls.length ? { tool_calls: calls.map((call, index) => ({ index, id: `call-${nextCallId++}`, function: { name: call.name, arguments: JSON.stringify(call.args) } })) } : { content: 'done' } }] })}\n\ndata: [DONE]\n\n`)
 const load = (groups = ['file_transfer']) => ({ name: 'load_tools', args: { groups } })
 const upload = { name: 'upload_file', args: { connectionId: 'server-a', localPath: 'C:/logs/a.log', remotePath: '/tmp/a.log', risk: 'write', explanation: '上传日志到所选服务器' } }
-const makeRuntime = () => ({ hasSession: vi.fn(() => true), call: vi.fn(async (_name: string, _args: Record<string, unknown>) => ({ isError: false, content: '{}', structuredContent: { sessions: [] } })) })
+const makeRuntime = () => ({ captureUploadApproval: async () => ({ sessionId, path: upload.args.remotePath, generation: 1, digest: null }), hasSession: vi.fn(() => true), call: vi.fn(async (_name: string, _args: Record<string, unknown>) => ({ isError: false, content: '{}', structuredContent: { sessions: [] } })) })
 afterEach(() => vi.unstubAllGlobals())
 
 it.each([false, true])('loads locally, defers a preplanned upload and still requires actual write approval (workspace=%s)', async workspace => {

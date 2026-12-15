@@ -37,7 +37,9 @@ async function readCurrentText(
   runtime: Pick<SshMcpRuntime, 'call'>,
   sessionId: string,
   path: string,
+  snapshot?: Buffer,
 ): Promise<{ text: string; complete: boolean } | undefined> {
+  if (snapshot) return { text: new TextDecoder('utf8', { fatal: true, ignoreBOM: true }).decode(snapshot), complete: true }
   const result = await runtime.call('read_file', {
     sessionId,
     path,
@@ -46,9 +48,9 @@ async function readCurrentText(
     // The line-number prefix is a locator, not file content.
     lineNumbers: false,
   })
-  const data = result?.structuredContent as { content?: unknown; eof?: unknown } | undefined
+  const data = result?.structuredContent as { content?: unknown; eof?: unknown; truncated?: unknown } | undefined
   if (!result || result.isError || typeof data?.content !== 'string') return undefined
-  return { text: data.content, complete: data.eof === true }
+  return { text: data.content, complete: data.eof === true && data.truncated !== true }
 }
 
 function summarize(preview: ToolDiffPreview, complete: boolean): string {
@@ -67,6 +69,7 @@ function summarize(preview: ToolDiffPreview, complete: boolean): string {
 export async function buildWriteFileDiffPreview(
   runtime: Pick<SshMcpRuntime, 'call'> | undefined,
   args: Record<string, unknown>,
+  snapshot?: Buffer,
 ): Promise<FileChangePreview | undefined> {
   if (!runtime) return undefined
   const target = readTarget(args)
@@ -74,7 +77,7 @@ export async function buildWriteFileDiffPreview(
   // A base64 payload says nothing useful as a line diff.
   if (!target || args.encoding === 'base64') return undefined
 
-  const current = await readCurrentText(runtime, target.sessionId, target.path).catch(() => undefined)
+  const current = await readCurrentText(runtime, target.sessionId, target.path, snapshot).catch(() => undefined)
   if (!current) {
     return { summary: t('toolPolicy.diffReadFailed'), diff: '' }
   }
@@ -99,6 +102,7 @@ export async function buildWriteFileDiffPreview(
 export async function buildEditFileDiffPreview(
   runtime: Pick<SshMcpRuntime, 'call'> | undefined,
   args: Record<string, unknown>,
+  snapshot?: Buffer,
 ): Promise<FileChangePreview | undefined> {
   if (!runtime) return undefined
   const target = readTarget(args)
@@ -106,7 +110,7 @@ export async function buildEditFileDiffPreview(
   const newString = typeof args.newString === 'string' ? args.newString : ''
   if (!target || !oldString) return undefined
 
-  const current = await readCurrentText(runtime, target.sessionId, target.path).catch(() => undefined)
+  const current = await readCurrentText(runtime, target.sessionId, target.path, snapshot).catch(() => undefined)
   if (!current) return undefined
 
   const edit = applyExactEdit(current.text, oldString, newString, args.replaceAll === true)
@@ -127,8 +131,9 @@ export async function buildFileChangeDiffPreview(
   runtime: Pick<SshMcpRuntime, 'call'> | undefined,
   toolName: string,
   args: Record<string, unknown>,
+  snapshot?: Buffer,
 ): Promise<FileChangePreview | undefined> {
-  if (toolName === 'write_file') return buildWriteFileDiffPreview(runtime, args)
-  if (toolName === 'edit_file') return buildEditFileDiffPreview(runtime, args)
+  if (toolName === 'write_file') return buildWriteFileDiffPreview(runtime, args, snapshot)
+  if (toolName === 'edit_file') return buildEditFileDiffPreview(runtime, args, snapshot)
   return undefined
 }
