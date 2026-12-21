@@ -215,7 +215,7 @@ export interface LiteConnectApi extends SftpApi {
   previewAiHistoryPrune: (limits: AiHistoryLimits) => Promise<AiHistoryPrunePreview>
   switchAiModel: (providerId: string, model: string) => Promise<AiSettings>
   listAiModels: (provider: { baseUrl: string; apiKey: string; protocol?: import('../../shared/types/ai').AiProviderProtocol }) => Promise<AiDiscoveredModel[]>
-  testAiProvider: (provider: { baseUrl: string; apiKey: string; model: string; protocol?: import('../../shared/types/ai').AiProviderProtocol }) => Promise<{ ok: boolean }>
+  testAiProvider: (provider: import('../../shared/types/ai').AiProviderTestConfig) => Promise<{ ok: boolean }>
   aiChat: (messages: AiChatMessage[]) => Promise<AiChatResult>
   aiChatStream: (
     requestId: string,

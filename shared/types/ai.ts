@@ -3,7 +3,12 @@ import type { DirectoryApprovalScope } from '../mcp/directoryApprovals'
 
 export type { AiApprovalRemember, AiToolPermissionMode, AiToolRisk, AiToolRunStatus }
 
+export const AI_REASONING_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
+export type AiReasoningEffort = typeof AI_REASONING_EFFORTS[number]
+
 export interface AiModel {
+  /** Unset leaves reasoning behavior up to the provider. */
+  reasoningEffort?: AiReasoningEffort
   /** Requested output cap; also reserved when budgeting this model's context. */
   maxOutputTokens?: number
   /** Recent verbatim history budget. Unset uses a capacity-scaled default. */
@@ -49,6 +54,8 @@ export interface AiProvider {
   models: AiModel[]
 }
 
+export type AiProviderTestConfig = Pick<AiResolvedConfig, 'baseUrl' | 'apiKey' | 'protocol' | 'model' | 'reasoningEffort'>
+
 export interface AiSettings {
   /** Per user message, not individual tool count. */
   maxToolRounds?: number
@@ -71,6 +78,7 @@ export interface AiSettings {
 }
 
 export interface AiResolvedConfig {
+  reasoningEffort?: AiReasoningEffort
   maxOutputTokens?: number
   compactionRetainTokens?: number
   protocol?: AiProviderProtocol

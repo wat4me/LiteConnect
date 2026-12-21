@@ -100,6 +100,7 @@ export const responsesProvider: AiProviderAdapter = {
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${settings.apiKey.trim()}` },
       body: JSON.stringify({
         model: settings.model, input: toResponseInput(settings, messages, Boolean(options.tools)), store: false,
+        ...(settings.reasoningEffort ? { reasoning: { effort: settings.reasoningEffort } } : {}),
         ...(options.stream !== undefined ? { stream: options.stream } : {}),
         ...(options.maxTokens !== undefined ? { max_output_tokens: Math.max(16, options.maxTokens) } : {}),
         ...(options.tools ? {

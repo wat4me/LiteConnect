@@ -9,7 +9,7 @@ import { computed, inject, nextTick, onActivated, onBeforeUnmount, onDeactivated
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus/es/components/message/index'
 import type { AiToolRun } from '../../env.d.ts'
-import { useAiChat } from '../../composables/ai/useAiChat'
+import { aiTerminalIds, useAiChat } from '@/composables/ai/useAiChat'
 import { appConfirm } from '@/composables/app/useAppDialog'
 import {
   buildAiTerminalConfirmCopy,
@@ -369,7 +369,7 @@ const toolContext = computed(() => props.workspaceTargets ? {
 } : undefined)
 const workspaceJobIds = computed(() => props.workspaceTargets ? messages.value.flatMap(message => (message.toolRuns || []).flatMap(run => run.jobIds || [])) : undefined)
 const workspaceJobTargets = computed(() => Object.fromEntries(messages.value.flatMap(message => (message.toolRuns || []).flatMap(run => (run.jobIds || []).map(id => [id, run.target || ''])))))
-const targetSessionIds = computed(() => props.workspaceTargets?.map(target => target.sessionId).filter(Boolean) || [props.sessionId])
+const targetSessionIds = computed(() => props.workspaceTargets?.map(target => target.sessionId).filter(Boolean) || aiTerminalIds(props.sessionId))
 const { newConversationBusy, handleNewConversation } = useAiNewConversation({
   sessionId: () => props.sessionId, threadId: () => getSessionState(props.sessionId).activeThreadId,
   blocked: () => loading.value || clearingConversation.value || !!props.connectionBusy,
@@ -468,7 +468,7 @@ const contextSourceLabel = computed(() => {
     ...contextModelConfig.value, id: displayModelName.value,
     contextWindowTokens: contextModelConfig.value?.contextWindowTokens ?? settings.value.contextWindowTokens,
   })
-  return t(`ai.contextSource${info.source[0].toUpperCase()}${info.source.slice(1)}`, { tokens: info.tokens })
+  return t(`ai.contextSource${info.source[0].toUpperCase()}${info.source.slice(1)}`, { tokens: info.tokens, model: info.catalogId })
 })
 
 async function handleCompactContext() {

@@ -3,6 +3,7 @@ import { computed, onMounted, ref, useId, watch } from 'vue'
 import type { AiWorkspaceTarget } from '@shared/aiWorkspace'
 import type { SshMcpJobResult, SshMcpJobSummary } from '@shared/mcp/types'
 import { useI18n } from 'vue-i18n'
+import { aiTerminalIds } from '@/composables/ai/useAiChat'
 import { useAiBackgroundJobs } from '@/composables/ai/useAiBackgroundJobs'
 import { useBackgroundJobClock } from '@/composables/ai/useBackgroundJobClock'
 import { useAiTaskFloat } from '@/composables/ai/useAiTaskFloat'
@@ -29,7 +30,8 @@ const panelId = useId()
 const { items: transfers, active: activeTransfers, progress: transferProgress } = useAiFileTransfers(() => props.sessionId, () => props.threadId, useTransfers(() => props.sessionId))
 // Keep progress subscribed even while the floating entry is collapsed or empty.
 onMounted(ensureTransferListeners)
-const { sessionJobs } = useAiBackgroundJobs(() => props.targets?.map(target => target.sessionId) || props.sessionId, () => props.jobIds)
+const jobSessions = () => props.targets?.map(target => target.sessionId) || aiTerminalIds(props.sessionId)
+const { sessionJobs } = useAiBackgroundJobs(jobSessions, () => props.jobIds)
 const runningCount = computed(() => sessionJobs.value.filter(job => job.status === 'running').length)
 const scheduledCount = computed(() => sessionJobs.value.filter(job => job.status === 'scheduled').length)
 const totalRunning = computed(() => runningCount.value + activeTransfers.value.length)
@@ -82,7 +84,7 @@ const awaitedJobs = new Set<string>()
 const failedJobs = new Set<string>()
 
 async function stopJob(job: SshMcpJobSummary) {
-  if (!(props.jobIds ? props.jobIds.includes(job.jobId) : (props.targets?.map(target => target.sessionId) || [props.sessionId]).includes(job.sessionId)) || (job.status !== 'running' && job.status !== 'scheduled') || stopping.value[job.jobId]) return
+  if (!(props.jobIds ? props.jobIds.includes(job.jobId) : jobSessions().includes(job.sessionId)) || (job.status !== 'running' && job.status !== 'scheduled') || stopping.value[job.jobId]) return
   const currentGeneration = generation
   stopping.value[job.jobId] = true
   delete stopErrors.value[job.jobId]
@@ -118,7 +120,7 @@ async function loadDetail(job: SshMcpJobSummary) {
 }
 
 function onToggle(job: SshMcpJobSummary, event: Event) {
-  if (!(props.jobIds ? props.jobIds.includes(job.jobId) : (props.targets?.map(target => target.sessionId) || [props.sessionId]).includes(job.sessionId))) return
+  if (!(props.jobIds ? props.jobIds.includes(job.jobId) : jobSessions().includes(job.sessionId))) return
   if ((event.target as HTMLDetailsElement).open) {
     opened.value.add(job.jobId)
     void loadDetail(job)

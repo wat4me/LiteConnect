@@ -1,4 +1,5 @@
-import { lookupModelsDevContext } from './modelsDevContext'
+import { readReasoningEffort } from './aiProviderProtocol'
+import { matchCatalogModel, normalizeModelId } from './modelsDevContext'
 import { sanitizeAiToolProtocol } from './aiMessages'
 import { aiImageTokens } from './aiImages'
 import type { AiChatMessage, AiUsage, AiModel } from './types/ai'
@@ -192,15 +193,11 @@ export function lastBilledConversationUsage(
  * models.dev snapshot first, then an explicit Nk/Nm suffix in the name, else 300000.
  */
 export function inferContextWindowTokens(model?: string): number {
-  const fromCatalog = lookupModelsDevContext(model)
-  if (fromCatalog) return clampWindow(fromCatalog)
-  const fromName = inferContextWindowFromName(model)
-  if (fromName) return clampWindow(fromName)
-  return DEFAULT_CONTEXT_WINDOW_TOKENS
+  return modelContextSource({ id: model ?? '' }).tokens
 }
 
 function inferContextWindowFromName(model?: string): number | undefined {
-  const m = (model || '').toLowerCase()
+  const m = normalizeModelId(model || '')
   const named = m.match(/\b(\d+(?:\.\d+)?)(k|m)\b/)
   if (named) {
     const n = Number(named[1])
@@ -229,15 +226,7 @@ export function resolveContextWindowTokens(model?: string, override?: number | n
   return clampContextWindowTokens(override) ?? inferContextWindowTokens(model)
 }
 
-export type AiModelSpec = {
-  maxOutputTokens?: number
-  compactionRetainTokens?: number
-  supportsImages?: boolean
-  displayName?: string
-  id: string
-  contextWindowTokens?: number
-  contextMetadata?: AiModel['contextMetadata']
-}
+export type AiModelSpec = AiModel
 
 export function parseAiModel(raw: unknown): AiModelSpec | null {
   if (typeof raw === 'string') {
@@ -245,7 +234,7 @@ export function parseAiModel(raw: unknown): AiModelSpec | null {
     return id ? { id } : null
   }
   if (!raw || typeof raw !== 'object') return null
-  const rec = raw as { id?: unknown; displayName?: unknown; name?: unknown; contextWindowTokens?: unknown; supportsImages?: unknown; contextMetadata?: AiModel['contextMetadata']; maxOutputTokens?: unknown; compactionRetainTokens?: unknown }
+  const rec = raw as { reasoningEffort?: unknown; id?: unknown; displayName?: unknown; name?: unknown; contextWindowTokens?: unknown; supportsImages?: unknown; contextMetadata?: AiModel['contextMetadata']; maxOutputTokens?: unknown; compactionRetainTokens?: unknown }
   const id =
     typeof rec.id === 'string' && rec.id.trim()
       ? rec.id.trim()
@@ -260,6 +249,8 @@ export function parseAiModel(raw: unknown): AiModelSpec | null {
     if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) model[key] = Math.min(value, MAX_CONTEXT_WINDOW_TOKENS)
   }
   if (typeof rec.displayName === 'string' && rec.displayName.trim()) model.displayName = rec.displayName.trim()
+  const effort = readReasoningEffort(rec.reasoningEffort)
+  if (effort) model.reasoningEffort = effort
   if (typeof rec.supportsImages === 'boolean') model.supportsImages = rec.supportsImages
   const metadataTokens = clampContextWindowTokens(rec.contextMetadata?.tokens)
   if (rec.contextMetadata?.modelId === id && metadataTokens) model.contextMetadata = { modelId: id, tokens: metadataTokens }
@@ -298,13 +289,14 @@ export function resolveModelContextWindow(opts: {
   return resolveContextWindowTokens(model, found?.contextWindowTokens ?? opts.fallback ?? found?.contextMetadata?.tokens)
 }
 
-export function modelContextSource(model: AiModel): { tokens: number; source: 'manual' | 'provider' | 'catalog' | 'name' | 'fallback' } {
+export function modelContextSource(model: AiModel): { tokens: number; source: 'manual' | 'provider' | 'catalog' | 'alias' | 'name' | 'fallback'; catalogId?: string } {
   const manual = clampContextWindowTokens(model.contextWindowTokens)
   if (manual) return { tokens: manual, source: 'manual' }
   const metadata = model.contextMetadata?.modelId === model.id.trim() ? clampContextWindowTokens(model.contextMetadata.tokens) : undefined
   if (metadata) return { tokens: metadata, source: 'provider' }
-  const catalog = lookupModelsDevContext(model.id)
-  if (catalog) return { tokens: clampWindow(catalog), source: 'catalog' }
+  const catalog = matchCatalogModel(model.id)
+  if (catalog?.alias) return { tokens: clampWindow(catalog.tokens), source: 'alias', catalogId: catalog.id }
+  if (catalog) return { tokens: clampWindow(catalog.tokens), source: 'catalog' }
   const named = inferContextWindowFromName(model.id)
   if (named) return { tokens: clampWindow(named), source: 'name' }
   return { tokens: DEFAULT_CONTEXT_WINDOW_TOKENS, source: 'fallback' }

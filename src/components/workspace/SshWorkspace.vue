@@ -8,6 +8,7 @@ import AppIcon from '@/components/icons/AppIcon.vue'
 import { WORKSPACE_TOOLS, type SshWorkspaceLayout, type WorkspaceTool } from '@shared/workspaceLayout'
 const synchronizedInput = inject(synchronizedInputKey, null) ?? createSynchronizedInput()
 provide(synchronizedInputKey, synchronizedInput)
+import { syncAiTerminals } from '@/composables/ai/useAiChat'
 import { useAiBackgroundJobs } from '@/composables/ai/useAiBackgroundJobs'
 import TerminalWorkspace from '@/components/terminal/TerminalWorkspace.vue'
 import type { Connection } from '@/env.d'
@@ -102,7 +103,9 @@ const props = withDefaults(defineProps<{
 }>(), { active: true, monitorEnabled: true })
 
 const visibleAiSessionId = computed(() => props.hasLinkedAiView ? props.linkedAiSessionId ?? null : props.activeSessionId)
-const { runningCount: aiBackgroundTaskCount, scheduledCount: aiScheduledTaskCount } = useAiBackgroundJobs(() => visibleAiSessionId.value)
+const { runningCount: aiBackgroundTaskCount, scheduledCount: aiScheduledTaskCount } = useAiBackgroundJobs(() =>
+  props.hasLinkedAiView ? visibleAiSessionId.value : props.allSessions.filter(s => s.connectionId === props.activeSession?.connectionId).map(s => s.id),
+)
 watch(() => props.dockerMode, (active) => { if (active) synchronizedInput.stop() })
 
 const emit = defineEmits<{
@@ -169,6 +172,13 @@ const workspaceCacheKeys = reactive<Record<WorkspacePane, string[]>>({
   sftp: [],
   docker: [],
 })
+watch(() => props.allSessions.map(({ id, connectionId }) => ({ id, connectionId })), syncAiTerminals, { immediate: true })
+
+const aiPanels = computed(() => workspaceCacheKeys.ai.flatMap(connectionId => {
+  const session = props.activeSession?.connectionId === connectionId
+    ? props.activeSession : props.allSessions.find(s => s.connectionId === connectionId)
+  return session ? [{ connectionId, sessionId: session.id }] : []
+}))
 const aiFreshOpenTokens = reactive<Record<string, number>>({})
 let aiFreshOpenCounter = 0
 const dockerCacheSessionIds = reactive(new Map<string, string>())
@@ -198,8 +208,10 @@ watch(
   (liveIds) => {
     const live = new Set(liveIds)
     const liveConnections = new Set(props.allSessions.map((session) => session.connectionId))
-    for (const feature of ['ai', 'sftp'] as const) {
-      workspaceCacheKeys[feature] = workspaceCacheKeys[feature].filter((key) => live.has(key))
+    workspaceCacheKeys.sftp = workspaceCacheKeys.sftp.filter(key => live.has(key))
+    workspaceCacheKeys.ai = workspaceCacheKeys.ai.filter(key => liveConnections.has(key))
+    for (const key of Object.keys(aiFreshOpenTokens)) {
+      if (!liveConnections.has(key)) delete aiFreshOpenTokens[key]
     }
     for (const id of aiOnlySessions) {
       if (!live.has(id)) aiOnlySessions.delete(id)
@@ -212,14 +224,14 @@ watch(
 )
 
 watch(
-  [() => props.aiSidebarVisible, () => props.activeSession?.id, () => props.hasLinkedAiView],
-  ([visible, sessionId, linked], [wasVisible, , wasLinked]) => {
-    if (!visible || !sessionId || linked) return
-    rememberWorkspace('ai', sessionId as string)
+  [() => props.aiSidebarVisible, () => props.activeSession?.connectionId, () => props.hasLinkedAiView],
+  ([visible, connectionId, linked], [wasVisible, , wasLinked]) => {
+    if (!visible || !connectionId || linked) return
+    rememberWorkspace('ai', connectionId)
     // Track explicit panel opens for context-file status refresh. Opening the
     // panel resumes the session's current conversation, including after tab switches.
     if (!wasVisible || wasLinked) {
-      aiFreshOpenTokens[sessionId as string] = ++aiFreshOpenCounter
+      aiFreshOpenTokens[connectionId] = ++aiFreshOpenCounter
     }
   },
   { immediate: true },
@@ -266,7 +278,8 @@ const approvalHint = computed(() => {
   const hidden: string[] = []
   const currentAiId = visibleAiSessionId.value
   for (const id of set) {
-    if (!(id === currentAiId && props.aiSidebarVisible)) hidden.push(id)
+    const current = id === currentAiId || (!props.hasLinkedAiView && connectionIdForSession(id) === props.activeSession?.connectionId)
+    if (!(current && props.aiSidebarVisible)) hidden.push(current && currentAiId ? currentAiId : id)
   }
   if (!hidden.length) return null
   const sessionId = hidden[0]
@@ -485,15 +498,15 @@ function toggleTool(id: WorkspaceTool) {
         <slot name="linked-ai" />
       </div>
       <AiSidebar
-        v-for="sessionId in workspaceCacheKeys.ai"
+        v-for="{ connectionId, sessionId } in aiPanels"
         v-show="!hasLinkedAiView && activeSession?.id === sessionId"
-        :key="sessionId"
+        :key="connectionId"
         :session-id="sessionId"
         :terminal-session-id="disconnectedSessionIds?.has(sessionId) ? null : sessionId"
         :active="!hasLinkedAiView && activeSession?.id === sessionId && activeTools.ai"
         :task-float-target="workspaceRoot"
         :task-float-active="active && !hasLinkedAiView && !dockerMode && activeSession?.id === sessionId"
-        :open-generation="aiFreshOpenTokens[sessionId] || 0"
+        :open-generation="aiFreshOpenTokens[connectionId] || 0"
         :selection-request="activeSession?.id === sessionId ? aiSelectionRequest : null"
         :class="{ 'ssh-split-ai': isSplit }"
         @close="emit('close-ai')"

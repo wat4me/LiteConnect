@@ -10,7 +10,7 @@ import {
 import { normalizeAiToolRounds, DEFAULT_AI_TOOL_ROUNDS } from '../../shared/aiToolLimits'
 import { sanitizeAiToolPermission, type AiToolPermissionMode } from '../../shared/aiToolPolicy'
 import { normalizeAiHistoryMaxMessages, normalizeAiHistoryMaxThreads } from '../../shared/aiHistoryLimits'
-import { defaultAiProviderBaseUrl, normalizeAiProviderProtocol } from '../../shared/aiProviderProtocol'
+import { defaultAiProviderBaseUrl, normalizeAiProviderProtocol, readReasoningEffort } from '../../shared/aiProviderProtocol'
 import type { AiResolvedConfig } from '../../shared/types/ai'
 
 export type AiSettingsSnapshot = {
@@ -158,10 +158,12 @@ export class AiSettingsService {
       ? (requestedModel || firstAiModelId(provider.models))
       : (settings.activeModel || firstAiModelId(provider.models))
     if (!model) throw new Error(t('ai.needModel'))
+    const selected = models.find(item => item.id === model)
     return {
-      supportsImages: models.find(item => item.id === model)?.supportsImages === true,
-      maxOutputTokens: models.find(item => item.id === model)?.maxOutputTokens,
-      compactionRetainTokens: models.find(item => item.id === model)?.compactionRetainTokens,
+      reasoningEffort: readReasoningEffort(selected?.reasoningEffort, provider.protocol),
+      supportsImages: selected?.supportsImages === true,
+      maxOutputTokens: selected?.maxOutputTokens,
+      compactionRetainTokens: selected?.compactionRetainTokens,
       baseUrl: provider.baseUrl,
       protocol: normalizeAiProviderProtocol(provider.protocol),
       model,

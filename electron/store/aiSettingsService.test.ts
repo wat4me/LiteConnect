@@ -11,6 +11,23 @@ function createService(stored: Record<string, any>) {
 }
 
 describe('AiSettingsService', () => {
+  it('persists reasoning effort per model, ignores invalid levels and allows resetting to default', async () => {
+    const stored: Record<string, any> = {}
+    const { service } = createService(stored)
+    await service.setAiSettings({ providers: [{
+      id: 'p', name: 'Custom', baseUrl: 'https://example.test/v1', apiKey: '',
+      models: [{ id: 'one', reasoningEffort: 'high' }, { id: 'two', reasoningEffort: 'none' }, { id: 'old', reasoningEffort: 'invalid' }],
+    }], activeProviderId: 'p', activeModel: 'one' })
+    const reopened = createService(stored).service
+    expect((await reopened.getAiResolvedConfig()).reasoningEffort).toBe('high')
+    expect((await reopened.resolveAiConfig('p', 'old')).reasoningEffort).toBeUndefined()
+    await reopened.switchAiModel('p', 'two')
+    expect((await reopened.getAiResolvedConfig()).reasoningEffort).toBe('none')
+    const settings = await reopened.getAiSettings()
+    delete settings.providers[0].models[1].reasoningEffort
+    await reopened.setAiSettings(settings)
+    expect((await reopened.getAiResolvedConfig()).reasoningEffort).toBeUndefined()
+  })
   it('persists native protocol with encrypted keys and resolves it for chats and scheduled models', async () => {
     const stored: Record<string, any> = {}
     const { service } = createService(stored)

@@ -1,11 +1,15 @@
 import { computed } from 'vue'
+import { aiTerminalIds } from './chat/sessionState'
 import type { AiFileTransferPort } from '@/domain/ai/fileTransfers'
 
 /** AI conversations may share SSH; filter by the trusted originating conversation and thread. */
 export function useAiFileTransfers(conversationId: () => string, threadId: () => string, store: AiFileTransferPort) {
-  const items = computed(() => [...store.transfers].filter(([, item]) =>
-    item.origin?.source === 'ai' && item.origin.conversationId === conversationId() && item.origin.threadId === threadId(),
-  ))
+  const items = computed(() => {
+    const origins = new Set(aiTerminalIds(conversationId()))
+    return [...store.transfers].filter(([, item]) =>
+      item.origin?.source === 'ai' && item.origin.conversationId && origins.has(item.origin.conversationId) && item.origin.threadId === threadId(),
+    )
+  })
   const active = computed(() => items.value.filter(([, item]) => item.status === 'downloading' || item.status === 'uploading'))
   const progress = computed(() => {
     const total = active.value.reduce((sum, [, item]) => sum + item.total, 0)

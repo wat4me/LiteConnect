@@ -41,11 +41,26 @@ describe('provider model discovery', () => {
       { id: 'a', context_length: 128000 }, { id: 'b', max_model_len: 64000 },
       { id: 'c', context_window: 32000 }, { id: 'd', max_tokens: 8192 },
       { id: 'e', context_length: -1 }, { id: 'f', context_length: 'unknown' },
+      { id: 'g', top_provider: { context_length: '65536' } }, { id: 'h', limit: { context: 32768, output: 8192 } },
+      { id: 'i', max_input_tokens: 96000 }, { id: 'j', context_length: 64000, max_input_tokens: 32000 },
     ] }))))
     expect(await listAiProviderModels({ baseUrl: 'https://example.com', apiKey: 'key' })).toEqual([
       { id: 'a', contextWindowTokens: 128000 }, { id: 'b', contextWindowTokens: 64000 },
       { id: 'c', contextWindowTokens: 32000 }, { id: 'd' }, { id: 'e' }, { id: 'f' },
+      { id: 'g', contextWindowTokens: 65536 }, { id: 'h', contextWindowTokens: 32768 },
+      { id: 'i', contextWindowTokens: 96000 }, { id: 'j', contextWindowTokens: 64000 },
     ])
+  })
+  it('uses the same alias for UI and runtime without renaming models or overriding the gateway', () => {
+    const id = 'proxy/GPT-5.4-mini-high'
+    const models = parseAiModels([id, 'gpt-5.4-mini'])
+    expect(models.map(item => item.id)).toEqual([id, 'gpt-5.4-mini'])
+    expect(modelContextSource(models[0])).toEqual({ source: 'alias', catalogId: 'gpt-5.4-mini', tokens: 400000 })
+    expect(resolveModelContextWindow({ model: id, models })).toBe(400000)
+    models[0].contextMetadata = { modelId: id, tokens: 64000 }
+    expect(resolveModelContextWindow({ model: id, models })).toBe(64000)
+    expect(modelContextSource(models[0]).source).toBe('provider')
+    expect(modelContextSource({ id: 'gpt_5_4_128k' })).toEqual({ source: 'name', tokens: 128000 })
   })
   it('preserves provider metadata across settings parsing and prioritizes manual limits', () => {
     const model = { id: 'custom', contextMetadata: { modelId: 'custom', tokens: 64000 } }

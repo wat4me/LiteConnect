@@ -1,3 +1,4 @@
+import { findAiSessionState, syncAiTerminals } from './chat/sessionState'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { AiChatStreamPayload, AiSaveConversationPayload, AiSaveConversationResult, AiSessionStore } from '@shared/types/ai'
 import { disposeAiSessionState, useAiChat } from './useAiChat'
@@ -7,6 +8,7 @@ vi.mock('element-plus/es/components/message/index', () => ({ ElMessage: { warnin
 
 const sessions = ['lifecycle-a', 'lifecycle-b', 'lifecycle-direct']
 afterEach(() => {
+  syncAiTerminals([])
   sessions.forEach(disposeAiSessionState)
   vi.unstubAllGlobals()
 })
@@ -104,7 +106,50 @@ it('captures the paired terminal directory at submission while keeping the AI se
   expect(stream).toHaveBeenCalledWith(expect.any(String), expect.any(Array), expect.objectContaining({ sessionId: 'lifecycle-a', cwd: '/srv/app' }))
 })
 
-it('starts each SSH window blank, initializes once and retains shared host history', async () => {
+const first = { id: 'lifecycle-a', connectionId: 'prod' }
+const second = { id: 'lifecycle-b', connectionId: 'prod' }
+
+it('shares one draft and thread per SSH connection while routing requests to the selected terminal', async () => {
+  const { chat, create, stream } = setup({ cwd: id => '/' + id })
+  syncAiTerminals([first, second, { id: 'lifecycle-direct', connectionId: 'staging' }])
+  await Promise.all([chat.loadHistory(first.id), chat.loadHistory(second.id)])
+  expect(create).toHaveBeenCalledOnce()
+  const state = chat.getSessionState(first.id)
+  chat.saveSessionInput(first.id, 'draft')
+  expect(chat.getSessionState(second.id)).toBe(state)
+  expect(chat.getSessionState(second.id).input).toBe('draft')
+  expect(chat.getSessionState('lifecycle-direct').input).toBe('')
+  await chat.switchConversation(second.id, 'old', () => {})
+  expect(state.activeThreadId).toBe('old')
+  await chat.sendText(second.id, 'check', () => {})
+  expect(stream).toHaveBeenCalledWith(expect.any(String), expect.any(Array),
+    expect.objectContaining({ sessionId: second.id, threadId: 'old', cwd: '/' + second.id }))
+  expect(state.messages.at(-1)?.content).toBe('new reply')
+  await chat.startNewConversation(first.id, () => {})
+  expect(chat.getSessionState(second.id).messages).toEqual([])
+})
+
+it('keeps an ongoing reply when its terminal closes and releases state on last close', async () => {
+  const { chat, stream } = setup()
+  syncAiTerminals([first])
+  let finish!: (value: { content: string }) => void
+  stream.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  const sending = chat.sendText(first.id, 'check', () => {})
+  await vi.waitFor(() => expect(stream).toHaveBeenCalledOnce())
+  syncAiTerminals([first, second])
+  syncAiTerminals([second])
+  const state = chat.getSessionState(second.id)
+  expect(state.loading).toBe(true)
+  finish({ content: 'done' })
+  await sending
+  expect(state.loading).toBe(false)
+  expect(state.messages.at(-1)?.content).toBe('done')
+  expect(findAiSessionState(first.id)).toBeUndefined()
+  syncAiTerminals([])
+  expect(findAiSessionState(second.id)).toBeUndefined()
+})
+
+it('starts independent connections blank, initializes once and retains shared host history', async () => {
   const { chat, create, store } = setup()
   const firstLoads = await Promise.all([chat.loadHistory('lifecycle-a'), chat.loadHistory('lifecycle-a')])
   expect(firstLoads).toEqual([[], []])

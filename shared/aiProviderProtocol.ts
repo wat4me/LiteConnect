@@ -1,4 +1,12 @@
-import type { AiOpenAiProtocol, AiProviderProtocol } from './types/ai'
+import { AI_REASONING_EFFORTS, type AiOpenAiProtocol, type AiProviderProtocol, type AiReasoningEffort } from './types/ai'
+
+export function reasoningEfforts(protocol?: AiProviderProtocol): readonly AiReasoningEffort[] {
+  return protocol === 'anthropic' ? AI_REASONING_EFFORTS.filter(level => level !== 'none' && level !== 'minimal') : AI_REASONING_EFFORTS
+}
+
+export function readReasoningEffort(value: unknown, protocol?: AiProviderProtocol): AiReasoningEffort | undefined {
+  return reasoningEfforts(protocol).find(level => level === value)
+}
 
 export function normalizeAiProviderProtocol(value: unknown): AiProviderProtocol {
   if (value == null || value === '' || value === 'openai') return 'openai'

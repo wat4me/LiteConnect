@@ -46,7 +46,7 @@ import { useSplitTerminal } from './composables/terminal/useSplitTerminal'
 import { useWorkspaceSplitController } from './composables/terminal/useWorkspaceSplitController'
 import { useAiReplyBadge } from './composables/ai/useAiReplyBadge'
 import { useAiApprovalHint } from './composables/ai/useAiApprovalHint'
-import { disposeAiSessionState } from './composables/ai/useAiChat'
+import { aiTerminalIds } from './composables/ai/useAiChat'
 import { onAiReplyComplete } from './composables/ai/aiReplyEvents'
 import { useSecurityDialogs } from '@/composables/app/useSecurityDialogs'
 import { useAppNavigation } from '@/composables/app/useAppNavigation'
@@ -121,7 +121,7 @@ function onAppBackgroundSettingsChange(e: AppEvent<'app-background-settings-chan
   })
 }
 
-const session = useSessionManager({ pwdTracker, disposeAiSession: disposeAiSessionState })
+const session = useSessionManager({ pwdTracker })
 const {
   groups,
   connections,
@@ -784,9 +784,9 @@ let unsubSettingsChanged: (() => void) | null = null
 watch(
   [workspaceAiSessionId, aiSidebarVisible],
   ([sid, aiVisible]) => {
-    if (sid && aiVisible) clearUnread(sid)
+    if (sid && aiVisible) aiTerminalIds(sid).forEach(clearUnread)
   },
-  { immediate: true },
+  { immediate: true, flush: 'post' },
 )
 
 useTransferToasts()
@@ -837,8 +837,9 @@ onMounted(async () => {
     jumpToAiApproval(sessionId)
   })
   unsubReplyComplete = onAiReplyComplete((sessionId) => {
-    if (sessionId === workspaceAiSessionId.value && aiSidebarVisible.value) return
-    markUnread(sessionId)
+    const ids = aiTerminalIds(sessionId)
+    if (aiSidebarVisible.value && workspaceAiSessionId.value && ids.includes(workspaceAiSessionId.value)) return
+    ids.forEach(markUnread)
   })
   document.addEventListener('keydown', handleKeydown)
   window.addEventListener('keydown', handlePageZoomKeydown, true)
@@ -1056,8 +1057,8 @@ onBeforeUnmount(() => {
           :all-sessions="allSessions"
           :unread-sessions="unreadSessions"
           :ai-approval-sessions="pendingApprovalSessions"
-          :show-ai-unread="!aiSidebarVisible && !!workspaceAiSessionId && hasUnread(workspaceAiSessionId)"
-          :show-ai-approval="!aiSidebarVisible && !!workspaceAiSessionId && hasAiApprovalPending(workspaceAiSessionId)"
+          :show-ai-unread="!aiSidebarVisible && !!workspaceAiSessionId && aiTerminalIds(workspaceAiSessionId).some(hasUnread)"
+          :show-ai-approval="!aiSidebarVisible && !!workspaceAiSessionId && aiTerminalIds(workspaceAiSessionId).some(hasAiApprovalPending)"
           :ai-sidebar-visible="aiSidebarVisible"
           :has-linked-ai-view="hasLinkedAiView"
           :linked-ai-session-id="linkedAiSessionId"

@@ -151,6 +151,7 @@ export const anthropicProvider: AiProviderAdapter = {
       headers: anthropicHeaders(settings.apiKey),
       body: JSON.stringify({
         model: settings.model,
+        ...(settings.reasoningEffort ? { thinking: { type: 'adaptive' }, output_config: { effort: settings.reasoningEffort } } : {}),
         max_tokens: options.maxTokens ?? DEFAULT_OUTPUT_RESERVE_TOKENS,
         stream: options.stream === true,
         messages: toAnthropicMessages(messages, withTools),

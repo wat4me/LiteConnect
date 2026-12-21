@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { defaultAiProviderBaseUrl, normalizeAiProviderProtocol } from '@shared/aiProviderProtocol'
+import { defaultAiProviderBaseUrl, normalizeAiProviderProtocol, readReasoningEffort, reasoningEfforts } from '@shared/aiProviderProtocol'
 import type { AiProviderProtocol } from '@shared/types/ai'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -253,7 +253,10 @@ function changeProviderProtocol(event: Event) {
   const next = normalizeAiProviderProtocol((event.target as HTMLSelectElement).value)
   if (!provider.baseUrl.trim() || provider.baseUrl.trim() === defaultAiProviderBaseUrl(previous)) provider.baseUrl = defaultAiProviderBaseUrl(next)
   provider.protocol = next
-  for (const model of provider.models) model.contextMetadata = undefined
+  for (const model of provider.models) {
+    model.contextMetadata = undefined
+    model.reasoningEffort = readReasoningEffort(model.reasoningEffort, next)
+  }
 }
 
 function addProvider() {
@@ -298,7 +301,7 @@ function modelWindowPlaceholder(model: AiModel): string {
 
 function modelWindowSourceLabel(model: AiModel): string {
   const context = modelContextSource(model)
-  return t(`ai.contextSource${context.source[0].toUpperCase()}${context.source.slice(1)}`, { tokens: context.tokens })
+  return t(`ai.contextSource${context.source[0].toUpperCase()}${context.source.slice(1)}`, { tokens: context.tokens, model: context.catalogId })
 }
 
 function setModelWindowValue(model: AiModel, raw: string) {
@@ -346,6 +349,7 @@ async function testProvider() {
       protocol: provider.protocol,
       apiKey: provider.apiKey,
       model,
+      reasoningEffort: provider.models.find(item => item.id.trim() === model)?.reasoningEffort,
     })
     ElMessage.success(t('ai.testProviderSuccess'))
   } catch (err: any) {
@@ -562,6 +566,13 @@ defineExpose({ applyExternal, goBack })
         <div class="model-fields">
           <label class="field-label">{{ t('ai.modelName') }}<input v-model="model.id" class="ui-input ui-input-sm" placeholder="gpt-4o-mini" /></label>
           <label class="field-label">{{ t('ai.modelDisplayName') }}<input v-model="model.displayName" class="ui-input ui-input-sm" :placeholder="model.id" /></label>
+          <label class="field-label model-effort">{{ t('ai.modelReasoningEffort') }}
+            <select v-model="model.reasoningEffort" class="ui-input ui-input-sm">
+              <option :value="undefined">{{ t('ai.effort.default') }}</option>
+              <option v-for="level in reasoningEfforts(editingProvider.protocol)" :key="level" :value="level">{{ t(`ai.effort.${level}`) }}</option>
+            </select>
+          </label>
+          <p class="permission-hint">{{ t('ai.modelReasoningHint') }}</p>
           <label class="model-image-capability"><input v-model="model.supportsImages" type="checkbox" /><span>{{ t('ai.modelSupportsImages') }}</span></label>
           <p class="permission-hint">{{ t('ai.modelSupportsImagesHint') }}</p>
           <details class="model-advanced details-with-icon">

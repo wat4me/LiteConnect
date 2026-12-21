@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
-import type { AiApprovalRemember, AiChatStreamOptions, AiProviderProtocol } from '../shared/types/ai'
+import type { AiApprovalRemember, AiChatStreamOptions, AiProviderProtocol, AiProviderTestConfig } from '../shared/types/ai'
 import type { AiUserAnswer } from '../shared/aiQuestions'
 import type { AppRuntimeSettings, AppSettingsChange } from '../shared/types/settings'
 import type { DbDropTarget } from '../shared/types/database'
@@ -131,7 +131,7 @@ contextBridge.exposeInMainWorld('LiteConnect', {
   previewAiHistoryPrune: (limits: { maxThreads: number; maxMessages: number }) => ipcRenderer.invoke('ai:previewHistoryPrune', limits),
   switchAiModel: (providerId: string, model: string) => ipcRenderer.invoke('settings:switchAiModel', providerId, model),
   listAiModels: (provider: { baseUrl: string; apiKey: string; protocol?: AiProviderProtocol }) => ipcRenderer.invoke('ai:listModels', provider),
-  testAiProvider: (provider: { baseUrl: string; apiKey: string; model: string; protocol?: AiProviderProtocol }) => ipcRenderer.invoke('ai:testProvider', provider),
+  testAiProvider: (provider: AiProviderTestConfig) => ipcRenderer.invoke('ai:testProvider', provider),
   aiChat: (messages: any[]) => ipcRenderer.invoke('ai:chat', messages),
   aiChatStream: (requestId: string, messages: any[], opts: AiChatStreamOptions) =>
     ipcRenderer.invoke('ai:chatStream', requestId, messages, opts),

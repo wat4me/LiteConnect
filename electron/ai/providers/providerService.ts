@@ -1,5 +1,6 @@
 import { t } from '../../i18n'
-import type { AiDiscoveredModel, AiResolvedConfig } from '../../../shared/types/ai'
+import { readReasoningEffort } from '../../../shared/aiProviderProtocol'
+import type { AiDiscoveredModel, AiResolvedConfig, AiProviderTestConfig } from '../../../shared/types/ai'
 import { getAiProviderAdapter } from './registry'
 import type { AiProviderCredentials } from './types'
 
@@ -38,14 +39,15 @@ export async function listAiProviderModels(provider: AiProviderCredentials): Pro
   }
 }
 
-export async function testAiProviderConfig(provider: AiProviderCredentials & { model: string }): Promise<void> {
+export async function testAiProviderConfig(provider: AiProviderTestConfig): Promise<void> {
   if (!provider || typeof provider !== 'object') throw new Error('Invalid AI provider')
   const adapter = getAiProviderAdapter(provider.protocol)
   const apiKey = typeof provider.apiKey === 'string' ? provider.apiKey.trim() : ''
   const model = typeof provider.model === 'string' ? provider.model.trim() : ''
   if (!apiKey) throw new Error('AI API key is required')
   if (!model) throw new Error('AI model is required')
-  const settings: AiResolvedConfig = { ...provider, apiKey, model, systemPrompt: '', temperature: 0 }
+  const reasoningEffort = readReasoningEffort(provider.reasoningEffort, provider.protocol)
+  const settings: AiResolvedConfig = { ...provider, apiKey, model, reasoningEffort, systemPrompt: '', temperature: 0 }
   const request = adapter.buildRequest(settings, [{ role: 'user', content: 'ping' }], { maxTokens: 1, temperature: 0, stream: false })
   const controller = new AbortController()
   const timeout = setTimeout(() => controller.abort(), 15_000)

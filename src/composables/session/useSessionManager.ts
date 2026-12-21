@@ -35,7 +35,6 @@ export interface SidebarDeps {
 
 export function useSessionManager(deps: {
   pwdTracker: TerminalPwdTracker
-  disposeAiSession?: (sessionId: string) => void
 }) {
   const connections = ref<Connection[]>([])
   const recentConnections = ref<Connection[]>([])
@@ -449,7 +448,6 @@ export function useSessionManager(deps: {
 
     const sessionIds = group.sessions.map((s) => s.id)
     for (const sessionId of sessionIds) {
-      deps.disposeAiSession?.(sessionId)
       try {
         await window.LiteConnect.sshDisconnect(sessionId)
       } catch {}
@@ -471,7 +469,6 @@ export function useSessionManager(deps: {
   }
 
   function removeSessionFromState(sessionId: string) {
-    deps.disposeAiSession?.(sessionId)
     const group = getGroupBySessionId(sessionId)
     if (!group) return
 
@@ -518,7 +515,6 @@ export function useSessionManager(deps: {
   async function onCloseSession(sessionId: string) {
     const group = getGroupBySessionId(sessionId)
     if (group) clearAutoReconnectAttempts(group.connectionId, sessionId)
-    deps.disposeAiSession?.(sessionId)
     await window.LiteConnect.sshDisconnect(sessionId)
     removeSessionFromState(sessionId)
   }

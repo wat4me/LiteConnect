@@ -124,9 +124,10 @@ export const openaiProvider: AiProviderAdapter = {
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${settings.apiKey.trim()}` },
       body: JSON.stringify({
         model: settings.model,
-        temperature: options.temperature ?? settings.temperature ?? 0.7,
+        ...(settings.reasoningEffort
+          ? { reasoning_effort: settings.reasoningEffort, max_completion_tokens: options.maxTokens }
+          : { temperature: options.temperature ?? settings.temperature ?? 0.7, max_tokens: options.maxTokens }),
         messages: toApiChatMessages(messages, withTools),
-        ...(options.maxTokens !== undefined ? { max_tokens: options.maxTokens } : {}),
         ...(options.stream !== undefined ? { stream: options.stream } : {}),
         ...(options.stream && options.includeUsage ? { stream_options: { include_usage: true } } : {}),
         ...(withTools ? { tools: options.tools, tool_choice: 'auto' } : {}),

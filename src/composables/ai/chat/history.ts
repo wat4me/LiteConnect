@@ -14,7 +14,7 @@ export function createThreadId(): string {
   return `thread-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
 }
 
-const historyLoads = new Map<string, Promise<ChatItem[]>>()
+const historyLoads = new WeakMap<AiSessionState, Promise<ChatItem[]>>()
 /**
  * Mirror main-process prune: keep conversations with messages + active draft.
  * Avoids empty "新对话" shells piling up in local thread list / next persist.
@@ -236,13 +236,12 @@ export async function persistMessage(sessionId: string, message: ChatItem, threa
 }
 
 export async function loadHistory(sessionId: string): Promise<ChatItem[]> {
-  const pending = historyLoads.get(sessionId)
-  if (pending) return pending
   const state = getAiSessionState(sessionId)
+  const pending = historyLoads.get(state)
+  if (pending) return pending
   const load = (async () => {
     try {
-      // Host history is shared, but every new runtime SSH window starts its own
-      // draft. Reloads of an existing window keep its locally selected thread.
+      // Initialize once per connection, including simultaneous terminal opens.
       const store = state.loaded
         ? await buildStoreFromState(sessionId)
         : await window.LiteConnect.aiCreateConversation(sessionId, {})
@@ -262,6 +261,6 @@ export async function loadHistory(sessionId: string): Promise<ChatItem[]> {
       return []
     }
   })()
-  historyLoads.set(sessionId, load)
-  try { return await load } finally { if (historyLoads.get(sessionId) === load) historyLoads.delete(sessionId) }
+  historyLoads.set(state, load)
+  try { return await load } finally { if (historyLoads.get(state) === load) historyLoads.delete(state) }
 }

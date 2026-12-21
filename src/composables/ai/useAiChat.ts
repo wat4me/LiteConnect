@@ -24,7 +24,7 @@ import {
   plainToolRuns, plainSegments, plainApiMessages, cloneForIpc,
 } from '@/utils/ai/chatHistoryProjection'
 import {
-  getAiSessionState, findAiSessionState, releaseAiSessionState,
+  aiTerminalIds, getAiSessionState, findAiSessionState, releaseAiSessionState,
   closeContextCompressionNotice, setContextCompressionNotice,
 } from './chat/sessionState'
 import { settings, refreshAiSettings, replaceAiSettings, useAiModelSelection } from './chat/settings'
@@ -34,7 +34,7 @@ import {
   persistActiveThread, persistMessage, loadHistory,
 } from './chat/history'
 
-export { disposeAiSessionState, listAiResourceUsage } from './chat/sessionState'
+export { aiTerminalIds, syncAiTerminals, disposeAiSessionState, listAiResourceUsage } from './chat/sessionState'
 
 const backgroundSubscriptions = new WeakSet<object>()
 const STREAM_TEXT_BATCH_MS = 32
@@ -128,7 +128,9 @@ export function useAiChat(options?: { cwd?: (sessionId: string) => string | unde
   function refreshApprovalPending(sessionId: string) {
     const state = getAiSessionState(sessionId)
     pruneAiQuestionDrafts(state)
-    syncAiApprovalPending(sessionId, getAiPendingAction(state))
+    const ids = aiTerminalIds(sessionId)
+    const pending = getAiPendingAction(state)
+    ids.forEach((id, index) => syncAiApprovalPending(id, index === 0 ? pending : false))
   }
 
   function setSessionLoading(sessionId: string, value: boolean) {
@@ -423,11 +425,13 @@ export function useAiChat(options?: { cwd?: (sessionId: string) => string | unde
       if (!state.loaded || !state.activeThreadId) return false
     }
 
+    if (state.persisting || state.loading || state.threadChangePending || findAiSessionState(sessionId) !== state) return false
     const userMessage = createMessage('user', content)
     if (requestOptions?.continuesReplyId) userMessage.continuesReplyId = requestOptions.continuesReplyId
     if (images) userMessage.images = JSON.parse(JSON.stringify(images))
     state.messages.push(userMessage)
     onUpdate(state.messages)
+    state.persisting = true
     try {
       await persistMessage(sessionId, userMessage, state.activeThreadId)
     } catch (err: any) {
@@ -436,7 +440,10 @@ export function useAiChat(options?: { cwd?: (sessionId: string) => string | unde
       onUpdate(state.messages)
       ElMessage.error(sanitizeAiErrorMessage(err?.message || t('ai.requestFailed')))
       return false
+    } finally {
+      state.persisting = false
     }
+    if (findAiSessionState(sessionId) !== state) return false
     return ensureAssistantReply(sessionId, onUpdate, cwd, requestOptions)
   }
 
