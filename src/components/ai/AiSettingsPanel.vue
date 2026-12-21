@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { defaultAiProviderBaseUrl, normalizeAiProviderProtocol, readReasoningEffort, reasoningEfforts } from '@shared/aiProviderProtocol'
 import type { AiProviderProtocol } from '@shared/types/ai'
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
+import { resolveModelCapabilities } from '@shared/aiModelCapabilities'
 import { useI18n } from 'vue-i18n'
 import { ElMessage } from 'element-plus/es/components/message/index'
 import type { AiModel, AiProvider, AiSettings, AiToolPermissionMode } from '../../env.d.ts'
@@ -86,6 +87,10 @@ const showModelPicker = ref(false)
 const modelFetchButton = ref<HTMLButtonElement | null>(null)
 const fetchError = ref('')
 watch(editingProviderId, () => { fetchedModels.value = null; fetchError.value = ''; showModelPicker.value = false })
+function applyMetadata(model: AiModel, found?: AiDiscoveredModel) {
+  model.contextMetadata = found?.contextWindowTokens ? { modelId: found.id, tokens: found.contextWindowTokens } : undefined
+  model.capabilities = found?.capabilities ? { ...found.capabilities, modelId: found.id } : undefined
+}
 async function fetchModels() {
   const provider = editingProvider.value
   if (!provider || fetchingModels.value) return
@@ -103,7 +108,7 @@ async function fetchModels() {
       fetchedModels.value = models.map(model => model.id)
       for (const model of provider.models) {
         const match = models.find(item => item.id === model.id.trim())
-        model.contextMetadata = match?.contextWindowTokens ? { modelId: match.id, tokens: match.contextWindowTokens } : undefined
+        applyMetadata(model, match)
       }
     }
   } catch (error: any) {
@@ -115,7 +120,9 @@ function addSelectedModels(ids: string[]) {
   if (!provider) return
   for (const id of ids) if (!provider.models.some(model => model.id.trim() === id)) {
     const found = discoveredModels.value.find(model => model.id === id)
-    provider.models.push({ id, ...(found?.contextWindowTokens ? { contextMetadata: { modelId: id, tokens: found.contextWindowTokens } } : {}) })
+    const model = { id }
+    applyMetadata(model, found)
+    provider.models.push(model)
   }
   fetchedModels.value = null
   showModelPicker.value = false
@@ -144,6 +151,22 @@ const sections: Array<{ id: SettingsSection; icon: 'models' | 'history' | 'shiel
   { id: 'notifications', icon: 'bell', label: t('ai.settingsUi.notifications') },
 ]
 const editingProvider = computed(() => providerDraft.value)
+const manualLevels = reactive(new WeakSet<AiModel>())
+const modelInfo = computed(() => {
+  const provider = editingProvider.value
+  if (!provider) return []
+  const all = reasoningEfforts(provider.protocol)
+  return provider.models.map(model => {
+    const info = resolveModelCapabilities(model, provider.protocol)
+    const custom = manualLevels.has(model) || !!(model.reasoningEffort && !info.levels.includes(model.reasoningEffort))
+    return { ...info, custom, canOverride: info.levels.length < all.length, options: custom ? all : info.levels }
+  })
+})
+function toggleLevels(model: AiModel, index: number) {
+  if (!modelInfo.value[index].custom) { manualLevels.add(model); return }
+  manualLevels.delete(model)
+  if (model.reasoningEffort && !modelInfo.value[index].levels.includes(model.reasoningEffort)) model.reasoningEffort = undefined
+}
 const providerDefaultChanged = ref(false)
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 function generalSnapshot(settings: AiSettings) {
@@ -238,8 +261,13 @@ watch(() => [editingProvider.value?.baseUrl, editingProvider.value?.apiKey, edit
   fetchError.value = ''
   showModelPicker.value = false
 })
-watch(() => [editingProvider.value?.id, editingProvider.value?.baseUrl], (value, previous) => {
-  if (value[0] === previous[0] && value[1] !== previous[1] && editingProvider.value) for (const model of editingProvider.value.models) model.contextMetadata = undefined
+watch(() => [editingProvider.value?.id, editingProvider.value?.baseUrl, editingProvider.value?.apiKey, editingProvider.value?.protocol], (value, previous) => {
+  if (value[0] !== previous[0] || !editingProvider.value) return
+  discoveredModels.value = []
+  for (const model of editingProvider.value.models) {
+    applyMetadata(model)
+    model.effortCheck = undefined
+  }
 }, { flush: 'sync' })
 
 function generateProviderId(): string {
@@ -254,7 +282,6 @@ function changeProviderProtocol(event: Event) {
   if (!provider.baseUrl.trim() || provider.baseUrl.trim() === defaultAiProviderBaseUrl(previous)) provider.baseUrl = defaultAiProviderBaseUrl(next)
   provider.protocol = next
   for (const model of provider.models) {
-    model.contextMetadata = undefined
     model.reasoningEffort = readReasoningEffort(model.reasoningEffort, next)
   }
 }
@@ -316,7 +343,8 @@ function setModelWindowValue(model: AiModel, raw: string) {
 /** What the app reserves for one reply when the per-model field is empty. */
 function modelOutputPlaceholder(model: AiModel): string {
   // Same window precedence the runtime uses: manual, provider report, catalog, name, fallback.
-  const reserve = resolveAutoOutputReserveTokens({ model: model.id, contextWindowTokens: modelContextSource(model).tokens })
+  const reserve = resolveAutoOutputReserveTokens({ model: model.id, contextWindowTokens: modelContextSource(model).tokens,
+    providerOutputTokens: resolveModelCapabilities(model).providerOutputTokens })
   return `${formatTokenCount(reserve)} · ${t('ai.contextWindowAuto')}`
 }
 
@@ -334,25 +362,34 @@ function removeModelFromProvider(provider: AiProvider, index: number) {
   provider.models.splice(index, 1)
 }
 
-async function testProvider() {
+async function testProvider(selected?: AiModel) {
   const provider = editingProvider.value
   if (!provider || testingProvider.value) return
-  const model = firstAiModelId(provider.models)
-  if (!model) {
+  const target = selected ?? provider.models.find(item => item.id.trim())
+  if (!target?.id.trim()) {
     ElMessage.warning(t('ai.testProviderNeedModel'))
     return
   }
+  const model = target.id.trim()
+  const { baseUrl, apiKey } = provider
+  const protocol = provider.protocol ?? 'openai'
+  const reasoningEffort = target.reasoningEffort
+  const current = () => editingProvider.value === provider && provider.models.includes(target)
+    && provider.baseUrl === baseUrl && provider.apiKey === apiKey && (provider.protocol ?? 'openai') === protocol
+    && target.id.trim() === model && target.reasoningEffort === reasoningEffort
   testingProvider.value = true
   try {
-    await window.LiteConnect.testAiProvider({
-      baseUrl: provider.baseUrl.trim(),
-      protocol: provider.protocol,
-      apiKey: provider.apiKey,
-      model,
-      reasoningEffort: provider.models.find(item => item.id.trim() === model)?.reasoningEffort,
-    })
+    await window.LiteConnect.testAiProvider({ baseUrl: baseUrl.trim(), protocol, apiKey, model, reasoningEffort })
+    if (!current()) return
+    if (reasoningEffort) target.effortCheck = { modelId: model, protocol, level: reasoningEffort, accepted: true }
     ElMessage.success(t('ai.testProviderSuccess'))
   } catch (err: any) {
+    if (!current()) return
+    if (reasoningEffort && err?.message?.endsWith('AI_EFFORT_UNSUPPORTED')) {
+      target.effortCheck = { modelId: model, protocol, level: reasoningEffort, accepted: false }
+      ElMessage.warning(t('ai.effortRejected'))
+      return
+    }
     ElMessage.warning(err?.message || t('ai.testProviderFailed'))
   } finally {
     testingProvider.value = false
@@ -566,15 +603,23 @@ defineExpose({ applyExternal, goBack })
         <div class="model-fields">
           <label class="field-label">{{ t('ai.modelName') }}<input v-model="model.id" class="ui-input ui-input-sm" placeholder="gpt-4o-mini" /></label>
           <label class="field-label">{{ t('ai.modelDisplayName') }}<input v-model="model.displayName" class="ui-input ui-input-sm" :placeholder="model.id" /></label>
-          <label class="field-label model-effort">{{ t('ai.modelReasoningEffort') }}
+          <label v-if="modelInfo[index].options.length" class="field-label model-effort">{{ t('ai.modelReasoningEffort') }}
             <select v-model="model.reasoningEffort" class="ui-input ui-input-sm">
               <option :value="undefined">{{ t('ai.effort.default') }}</option>
-              <option v-for="level in reasoningEfforts(editingProvider.protocol)" :key="level" :value="level">{{ t(`ai.effort.${level}`) }}</option>
+              <option v-for="level in modelInfo[index].options" :key="level" :value="level">{{ t(`ai.effort.${level}`) }}</option>
             </select>
           </label>
-          <p class="permission-hint">{{ t('ai.modelReasoningHint') }}</p>
-          <label class="model-image-capability"><input v-model="model.supportsImages" type="checkbox" /><span>{{ t('ai.modelSupportsImages') }}</span></label>
-          <p class="permission-hint">{{ t('ai.modelSupportsImagesHint') }}</p>
+          <div class="capability-row">
+            <span class="permission-hint">{{ t(`ai.capabilitySource.${modelInfo[index].custom ? 'manual' : modelInfo[index].effortSource}`) }} · {{ t(modelInfo[index].options.length ? 'ai.modelReasoningHint' : 'ai.noEffort') }}</span>
+            <button v-if="modelInfo[index].canOverride" type="button" class="ui-btn ui-btn-xs" @click="toggleLevels(model, index)">{{ t(modelInfo[index].custom ? 'ai.autoDetect' : 'ai.allEfforts') }}</button>
+            <button v-if="model.reasoningEffort" type="button" class="ui-btn ui-btn-xs" :disabled="!model.id.trim() || testingProvider || saving" @click="testProvider(model)">{{ t('ai.testEffort') }}</button>
+          </div>
+          <p v-if="modelInfo[index].accepted !== undefined" role="status" class="permission-hint" :class="{ 'model-fetch-error': !modelInfo[index].accepted }">{{ t(modelInfo[index].accepted ? 'ai.effortAccepted' : 'ai.effortRejected') }}</p>
+          <div class="capability-row">
+            <label class="model-image-capability"><input type="checkbox" :checked="modelInfo[index].images" @change="model.supportsImages = ($event.target as HTMLInputElement).checked" /><span>{{ t('ai.modelSupportsImages') }}</span></label>
+            <span class="permission-hint">{{ t(`ai.capabilitySource.${modelInfo[index].imageSource}`) }}</span>
+            <button v-if="model.supportsImages !== undefined" type="button" class="ui-btn ui-btn-xs" @click="model.supportsImages = undefined">{{ t('ai.autoDetect') }}</button>
+          </div>
           <details class="model-advanced details-with-icon">
             <summary><AppIcon name="chevron-right" size="xs" class="details-chevron" />{{ t('ai.settingsUi.advanced') }}</summary>
             <div class="model-advanced-fields">
@@ -596,7 +641,7 @@ defineExpose({ applyExternal, goBack })
     </div>
     <footer v-if="!showingOverview || generalDirty" class="provider-edit-actions">
       <div class="settings-save-scope"><span>{{ t(`ai.settingsUi.${editingProvider ? 'provider' : section === 'conversation' ? 'history' : 'general'}SaveScope${isPanel ? 'Compact' : ''}`) }}</span><small v-if="historyDirty && section !== 'conversation'">{{ t('ai.settingsUi.pendingHistory') }}</small></div>
-      <button v-if="editingProvider" type="button" class="ui-btn ui-btn-sm" :disabled="testingProvider || saving" @click="testProvider"><AppIcon name="connection-test" size="sm" />{{ testingProvider ? t('ai.testingProvider') : t('ai.testProvider') }}</button>
+      <button v-if="editingProvider" type="button" class="ui-btn ui-btn-sm" :disabled="testingProvider || saving" @click="testProvider()"><AppIcon name="connection-test" size="sm" />{{ testingProvider ? t('ai.testingProvider') : t('ai.testProvider') }}</button>
       <button type="button" class="ui-btn ui-btn-sm ui-btn-primary settings-save" :disabled="saving || testingProvider || !hasChanges || (!editingProvider && section === 'conversation' && (previewBusy || !!previewError))" @click="saveSettings"><AppIcon name="check" size="sm" />{{ saving ? t('common.saving') : editingProvider ? t('ai.settingsUi.saveProvider') : section === 'conversation' ? t('ai.settingsUi.applyHistory') : t('ai.saveSettings') }}</button>
     </footer>
     <AiModelPicker :open="showModelPicker" :provider-name="editingProvider?.name || ''" :models="fetchedModels" :added="editingProvider?.models.map(model => model.id.trim()) || []" :loading="fetchingModels" :error="fetchError" :return-focus="modelFetchButton" @close="showModelPicker = false" @retry="fetchModels" @add="addSelectedModels" />

@@ -62,11 +62,23 @@ jobs:
         run: npm run build
       # Every platform builds privately. Publishing from inside the matrix makes
       # the first completed platform expose an incomplete release to updaters.
-      - name: Package
-        if: runner.os != 'macOS'
+      - name: Package Linux
+        if: runner.os == 'Linux'
         run: npx electron-builder --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - name: Package Windows and verify Authenticode
+        if: runner.os == 'Windows'
+        run: node scripts/package-desktop.cjs
+        env:
+          WINDOWS_SIGNING_MODE: ${{ vars.WINDOWS_SIGNING_MODE }}
+          WINDOWS_PUBLISHER_NAME: ${{ vars.WINDOWS_PUBLISHER_NAME }}
+          WINDOWS_SIGNING_ENDPOINT: ${{ vars.WINDOWS_SIGNING_ENDPOINT }}
+          WINDOWS_SIGNING_ACCOUNT: ${{ vars.WINDOWS_SIGNING_ACCOUNT }}
+          WINDOWS_SIGNING_PROFILE: ${{ vars.WINDOWS_SIGNING_PROFILE }}
+          AZURE_TENANT_ID: ${{ vars.WINDOWS_AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ vars.WINDOWS_AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ vars.WINDOWS_SIGNING_MODE == 'azure' && secrets.WINDOWS_AZURE_CLIENT_SECRET || '' }}
       - name: Package macOS (optional Developer ID signing and notarization)
         if: runner.os == 'macOS'
         run: node scripts/package-macos.cjs

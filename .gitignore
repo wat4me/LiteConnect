@@ -35,6 +35,8 @@ Thumbs.db
 .env.*.local
 
 # Credentials (敏感数据)
+*.pfx
+*.p12
 connections.json
 groups.json
 

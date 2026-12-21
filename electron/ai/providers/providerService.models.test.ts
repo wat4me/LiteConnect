@@ -6,6 +6,22 @@ import { parseAiModels, resolveModelContextWindow, modelContextSource } from '..
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers() })
 
 describe('provider model discovery', () => {
+  it('reads gateway and native effort, vision and output metadata independently of context', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ data: [
+      { id: 'a', max_output_tokens: 8192, capabilities: { effort: {
+        supported: true, high: { supported: true }, max: { supported: false },
+      }, image_input: { supported: true } } },
+      { id: 'b', architecture: { input_modalities: ['text'] }, supported_reasoning_efforts: ['minimal', 'medium'] },
+      { id: 'b', top_provider: { max_completion_tokens: 4096 } },
+      { id: 'c', supports_reasoning: false },
+      { id: 'd', supported_reasoning_efforts: ['unknown'], max_output_tokens: -1 },
+    ] })))
+    expect(await listAiProviderModels({ baseUrl: 'https://example.test', apiKey: 'test' })).toEqual([
+      { id: 'a', capabilities: { images: true, efforts: ['high'], output: 8192 } },
+      { id: 'b', capabilities: { images: false, efforts: ['minimal', 'medium'], output: 4096 } },
+      { id: 'c', capabilities: { efforts: [] } }, { id: 'd' },
+    ])
+  })
   it('uses the configured API prefix without adding another v1', () => {
     expect(getAiModelsUrl('https://example.com/v1/')).toBe('https://example.com/v1/models')
     expect(getAiModelsUrl('https://example.com')).toBe('https://example.com/models')
@@ -47,7 +63,7 @@ describe('provider model discovery', () => {
     expect(await listAiProviderModels({ baseUrl: 'https://example.com', apiKey: 'key' })).toEqual([
       { id: 'a', contextWindowTokens: 128000 }, { id: 'b', contextWindowTokens: 64000 },
       { id: 'c', contextWindowTokens: 32000 }, { id: 'd' }, { id: 'e' }, { id: 'f' },
-      { id: 'g', contextWindowTokens: 65536 }, { id: 'h', contextWindowTokens: 32768 },
+      { id: 'g', contextWindowTokens: 65536 }, { id: 'h', contextWindowTokens: 32768, capabilities: { output: 8192 } },
       { id: 'i', contextWindowTokens: 96000 }, { id: 'j', contextWindowTokens: 64000 },
     ])
   })

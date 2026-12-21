@@ -6,7 +6,16 @@ export type { AiApprovalRemember, AiToolPermissionMode, AiToolRisk, AiToolRunSta
 export const AI_REASONING_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
 export type AiReasoningEffort = typeof AI_REASONING_EFFORTS[number]
 
+export interface AiModelCapabilities {
+  /** Empty means explicitly unsupported. Missing means unknown. */
+  efforts?: AiReasoningEffort[]
+  images?: boolean
+  output?: number
+}
+
 export interface AiModel {
+  capabilities?: AiModelCapabilities & { modelId: string }
+  effortCheck?: { modelId: string; protocol: AiProviderProtocol; level: AiReasoningEffort; accepted: boolean }
   /** Unset leaves reasoning behavior up to the provider. */
   reasoningEffort?: AiReasoningEffort
   /** Requested output cap; also reserved when budgeting this model's context. */
@@ -26,6 +35,7 @@ export interface AiModel {
 export interface AiDiscoveredModel {
   id: string
   contextWindowTokens?: number
+  capabilities?: AiModelCapabilities
 }
 
 export type AiOpenAiProtocol = 'openai' | 'openai-responses'
@@ -78,6 +88,7 @@ export interface AiSettings {
 }
 
 export interface AiResolvedConfig {
+  providerOutputTokens?: number
   reasoningEffort?: AiReasoningEffort
   maxOutputTokens?: number
   compactionRetainTokens?: number

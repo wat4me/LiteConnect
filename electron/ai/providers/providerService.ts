@@ -22,7 +22,9 @@ export async function listAiProviderModels(provider: AiProviderCredentials): Pro
       if (!response.ok) throw new Error(t('notice.fetchModelsFailed', { status: response.status }))
       const page = adapter.parseModelsPage(await response.json())
       for (const model of page.models) {
-        if (!models.has(model.id) || model.contextWindowTokens) models.set(model.id, model)
+        const previous = models.get(model.id)
+        models.set(model.id, { ...previous, ...model, ...(model.capabilities
+          ? { capabilities: { ...previous?.capabilities, ...model.capabilities } } : {}) })
       }
       cursor = page.nextCursor
       if (cursor) {
@@ -55,8 +57,21 @@ export async function testAiProviderConfig(provider: AiProviderTestConfig): Prom
     const response = await fetch(request.url, {
       method: 'POST', headers: request.headers, body: request.body, signal: controller.signal,
     })
-    if (response.ok) return
-    const detail = (await response.text()).replace(/\s+/g, ' ').slice(0, 300)
+    const body = await response.text()
+    let data
+    try { data = JSON.parse(body) } catch { /* Some gateways return plain text errors. */ }
+    if (response.ok && !data?.error && data?.status !== 'failed') {
+      if (reasoningEffort && !Array.isArray(data?.choices) && !Array.isArray(data?.output) && !Array.isArray(data?.content)) {
+        throw new Error(t('ai.responseIncomplete'))
+      }
+      return
+    }
+    const detail = body.replace(/\s+/g, ' ').slice(0, 300)
+    if (reasoningEffort && (response.status === 400 || response.status === 422 || response.ok)
+        && /reasoning[_ .-]?effort|output_config[. ]effort|\beffort\b|adaptive thinking/i.test(detail)
+        && /unsupported|not supported|does not support|invalid|unknown|not allowed|not permitted|must be|expected|不支持|无效/i.test(detail)) {
+      throw new Error('AI_EFFORT_UNSUPPORTED')
+    }
     throw new Error(`AI provider returned HTTP ${response.status}${detail ? `: ${detail}` : ''}`)
   } catch (error: any) {
     if (error?.name === 'AbortError') throw new Error('AI provider connection timed out')

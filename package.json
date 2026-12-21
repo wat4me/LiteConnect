@@ -30,7 +30,7 @@
     "build": "npm run check:dependencies && npm run typecheck && npm run clean:electron && vite build && node scripts/copy-bash-wasm.mjs",
     "preview": "vite preview",
     "electron:dev": "vite",
-    "electron:build": "npm run build && electron-builder"
+    "electron:build": "npm run build && node scripts/package-desktop.cjs"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.3",
@@ -71,6 +71,7 @@
     "eslint-plugin-import": "^2.32.0",
     "eslint-plugin-vue": "^10.10.0",
     "globals": "^17.8.0",
+    "js-yaml": "^4.3.0",
     "typescript": "^5.6.3",
     "typescript-eslint": "^8.65.0",
     "vite": "^5.4.10",

@@ -205,7 +205,7 @@ git push origin v1.0.0
 
 三个构建任务全部完成后，发布任务校验安装包和三平台更新清单，再统一创建公开 Release。说明正文读取 `docs/releases/<tag>.md`；标签版本必须与 `package.json` 一致。
 
-Windows 暂未做代码签名，可能被 SmartScreen 拦截。macOS 默认仍为未签名构建；配置 Developer ID 证书、公证凭据和 `MACOS_SIGNING_ENABLED=true` 后，Actions 会强制签名、公证并校验最终 DMG/ZIP，失败则停止发布。证书确认、Secrets 配置和旧版临时打开方式见 [macOS 签名与公证发布](macos-release.md)。VcXsrv 只打进 Windows 包。
+Windows 默认生成未签名包，可配置本地证书库或微软云签名。启用后会校验主程序、安装包和自动更新配置，详见 [Windows 签名与发布](windows-release.md)。macOS 默认仍为未签名构建；配置 Developer ID 证书、公证凭据和 `MACOS_SIGNING_ENABLED=true` 后，Actions 会强制签名、公证并校验最终 DMG/ZIP，失败则停止发布。证书确认、Secrets 配置和旧版临时打开方式见 [macOS 签名与公证发布](macos-release.md)。VcXsrv 只打进 Windows 包。
 
 也可在 Actions 里手动跑 **Release**（不打 tag）：只上传构建产物，不创建 GitHub Release。
 

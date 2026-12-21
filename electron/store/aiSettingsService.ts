@@ -12,6 +12,7 @@ import { sanitizeAiToolPermission, type AiToolPermissionMode } from '../../share
 import { normalizeAiHistoryMaxMessages, normalizeAiHistoryMaxThreads } from '../../shared/aiHistoryLimits'
 import { defaultAiProviderBaseUrl, normalizeAiProviderProtocol, readReasoningEffort } from '../../shared/aiProviderProtocol'
 import type { AiResolvedConfig } from '../../shared/types/ai'
+import { resolveModelCapabilities } from '../../shared/aiModelCapabilities'
 
 export type AiSettingsSnapshot = {
   maxToolRounds: number
@@ -159,9 +160,11 @@ export class AiSettingsService {
       : (settings.activeModel || firstAiModelId(provider.models))
     if (!model) throw new Error(t('ai.needModel'))
     const selected = models.find(item => item.id === model)
+    const capabilities = resolveModelCapabilities(selected ?? { id: model }, provider.protocol)
     return {
       reasoningEffort: readReasoningEffort(selected?.reasoningEffort, provider.protocol),
-      supportsImages: selected?.supportsImages === true,
+      supportsImages: capabilities.images,
+      providerOutputTokens: capabilities.providerOutputTokens,
       maxOutputTokens: selected?.maxOutputTokens,
       compactionRetainTokens: selected?.compactionRetainTokens,
       baseUrl: provider.baseUrl,

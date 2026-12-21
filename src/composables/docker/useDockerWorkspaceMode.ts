@@ -15,12 +15,13 @@ export type TerminalSidebarSnapshot = {
 export type DockerTabEntry = {
   open: boolean
   selected: boolean
+  aiSidebarVisible?: boolean
   /** Panel layout captured when entering Docker; restored on exit. */
   savedPanels?: TerminalSidebarSnapshot | null
 }
 
 export type SessionChromeEntry = {
-  sidebarSnapshot: TerminalSidebarSnapshot | null
+  sidebarSnapshot: Omit<TerminalSidebarSnapshot, 'aiSidebarVisible'> | null
 }
 
 export type SidebarPanelControls = {
@@ -62,12 +63,13 @@ function hideAllSidebars(panels: SidebarPanelControls): void {
 }
 
 function applySnapshot(panels: SidebarPanelControls, snap: TerminalSidebarSnapshot): void {
-  panels.aiSidebarVisible.value = snap.aiSidebarVisible
   panels.sidebarVisible.value = snap.sidebarVisible
   panels.monitorVisible.value = snap.monitorVisible
   panels.batchPanelVisible.value = snap.batchPanelVisible
   panels.snippetsPanelVisible.value = snap.snippetsPanelVisible
   panels.snippetPaletteVisible.value = snap.snippetPaletteVisible
+  // Give the host's open AI panel priority over conflicting tools from this PTY.
+  panels.aiSidebarVisible.value = snap.aiSidebarVisible
 }
 
 /**
@@ -217,15 +219,19 @@ export function useDockerWorkspaceMode(deps: {
     }
   }
 
-  /**
-   * Re-apply PTY sidebar snapshots when the active session changes.
-   * Docker selection is per connection and is not stored on the PTY.
-   */
+  // During a switch activeConnectionId already points at the destination.
+  let previousConnectionId = deps.activeConnectionId.value
   function applyModeForActiveSession(prevSessionId: string | null, nextSessionId: string | null): void {
     if (prevSessionId && prevSessionId !== nextSessionId) {
-      getChrome(prevSessionId).sidebarSnapshot = captureSnapshot(deps.panels)
-      touchSessions()
+      const previous = previousConnectionId ? getTab(previousConnectionId) : undefined
+      if (!previous?.selected) {
+        const { aiSidebarVisible, ...sessionPanels } = captureSnapshot(deps.panels)
+        if (previous) previous.aiSidebarVisible = aiSidebarVisible
+        getChrome(prevSessionId).sidebarSnapshot = sessionPanels
+        touchSessions()
+      }
     }
+    previousConnectionId = deps.activeConnectionId.value
 
     if (!nextSessionId) {
       hideAllSidebars(deps.panels)
@@ -239,7 +245,11 @@ export function useDockerWorkspaceMode(deps: {
       hideAllSidebars(deps.panels)
       return
     }
-    applySnapshot(deps.panels, getChrome(nextSessionId).sidebarSnapshot ?? EMPTY_SNAPSHOT)
+    const connectionId = deps.activeConnectionId.value
+    applySnapshot(deps.panels, {
+      ...(getChrome(nextSessionId).sidebarSnapshot ?? EMPTY_SNAPSHOT),
+      aiSidebarVisible: connectionId ? !!peekTab(connectionId).aiSidebarVisible : false,
+    })
   }
 
   function forgetSession(sessionId: string): void {

@@ -346,8 +346,7 @@ export function useSessionManager(deps: {
         activeGroupId.value = connectionId
         const sb = requireSidebar()
         sb.setSidebarTarget(connectionId, sessionId)
-        sb.aiSidebarVisible.value = false
-        sb.sidebarVisible.value = true
+        if (!sb.aiSidebarVisible.value) sb.sidebarVisible.value = true
       }
       await window.LiteConnect.recordRecentConnection(connectionId)
       await loadRecentConnections()
@@ -578,8 +577,7 @@ export function useSessionManager(deps: {
       activeGroupId.value = connectionId
       const sb = requireSidebar()
       sb.setSidebarTarget(connectionId, sessionId)
-      sb.aiSidebarVisible.value = false
-      sb.sidebarVisible.value = true
+      if (!sb.aiSidebarVisible.value) sb.sidebarVisible.value = true
     }
     await window.LiteConnect.recordRecentConnection(connectionId)
     await loadRecentConnections()

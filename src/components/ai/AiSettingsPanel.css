@@ -63,6 +63,8 @@
 .model-fields > :not(.field-label) { grid-column: 1 / -1; }
 .model-fields > .model-effort { grid-column: 1 / -1; }
 .model-effort select { width: min(220px, 100%); }
+.capability-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.capability-row .permission-hint { margin: 0; }
 .model-fields > .field-label, .model-advanced-fields > .field-label { display: grid; gap: 6px; }
 .model-image-capability { display: flex; align-items: center; gap: var(--space-2); font-size: var(--font-ui); color: var(--text-primary); }
 .model-image-capability input { flex: none; width: 14px; height: 14px; margin: 0; accent-color: var(--accent); }

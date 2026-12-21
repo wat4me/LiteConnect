@@ -1,4 +1,5 @@
 import { readReasoningEffort } from './aiProviderProtocol'
+import { parseModelCapabilities } from './aiModelCapabilities'
 import { matchCatalogModel, normalizeModelId } from './modelsDevContext'
 import { sanitizeAiToolProtocol } from './aiMessages'
 import { aiImageTokens } from './aiImages'
@@ -244,6 +245,7 @@ export function parseAiModel(raw: unknown): AiModelSpec | null {
   if (!id) return null
   const contextWindowTokens = clampContextWindowTokens(rec.contextWindowTokens)
   const model: AiModelSpec = contextWindowTokens ? { id, contextWindowTokens } : { id }
+  parseModelCapabilities(model, raw as AiModel)
   for (const key of ['maxOutputTokens', 'compactionRetainTokens'] as const) {
     const value = rec[key]
     if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) model[key] = Math.min(value, MAX_CONTEXT_WINDOW_TOKENS)

@@ -1,6 +1,7 @@
 import { computed, ref } from 'vue'
 import type { AiSettings } from '@shared/types/ai'
 import { firstAiModelId, resolveModelContextWindow } from '@shared/aiContext'
+import { resolveModelCapabilities } from '@shared/aiModelCapabilities'
 
 function emptyAiSettings(): AiSettings {
   return {
@@ -48,5 +49,9 @@ export function useAiModelSelection() {
     }),
   )
 
-  return { activeProvider, displayModelName, activeContextWindowTokens }
+  const activeCapabilities = computed(() => resolveModelCapabilities(
+    activeProvider.value?.models.find(item => item.id === displayModelName.value) ?? { id: displayModelName.value },
+    activeProvider.value?.protocol,
+  ))
+  return { activeProvider, displayModelName, activeContextWindowTokens, activeCapabilities }
 }

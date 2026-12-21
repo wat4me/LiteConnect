@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { computed, ref } from 'vue'
+import { computed, effectScope, ref } from 'vue'
+import { defaultWorkspaceLayout } from '@shared/workspaceLayout'
+import { useWorkspacePanelPolicy } from '../workspace/useWorkspacePanelPolicy'
 import { useDockerWorkspaceMode, type SidebarPanelControls } from './useDockerWorkspaceMode'
 
 function makePanels(initial?: Partial<Record<keyof SidebarPanelControls, boolean>>): SidebarPanelControls {
@@ -32,6 +34,53 @@ function makeMode(opts?: {
 }
 
 describe('useDockerWorkspaceMode', () => {
+  it('prioritizes the shared AI sidebar over a terminal’s previously open file panel', () => {
+    const { mode, activeSessionId, panels } = makeMode()
+    const scope = effectScope()
+    scope.run(() => useWorkspacePanelPolicy(ref(defaultWorkspaceLayout()), {
+      ai: panels.aiSidebarVisible, files: panels.sidebarVisible, monitor: panels.monitorVisible,
+      batch: panels.batchPanelVisible, snippets: panels.snippetsPanelVisible, sync: ref(false),
+    }, ref(false)))
+    try {
+      panels.sidebarVisible.value = true
+      activeSessionId.value = 's2'
+      mode.applyModeForActiveSession('s1', 's2')
+      panels.aiSidebarVisible.value = true
+      activeSessionId.value = 's1'
+      mode.applyModeForActiveSession('s2', 's1')
+      expect(panels.aiSidebarVisible.value).toBe(true)
+      expect(panels.sidebarVisible.value).toBe(false)
+    } finally { scope.stop() }
+  })
+
+  it('shares AI visibility across a host’s terminals while keeping other tools per terminal', () => {
+    const { mode, activeSessionId, activeConnectionId, panels } = makeMode()
+    function select(host: string | null, session: string | null) {
+      const previous = activeSessionId.value
+      activeConnectionId.value = host
+      activeSessionId.value = session
+      mode.applyModeForActiveSession(previous, session)
+    }
+    panels.aiSidebarVisible.value = true
+    panels.monitorVisible.value = true
+    select('c1', 's2')
+    expect(panels.aiSidebarVisible.value).toBe(true)
+    expect(panels.monitorVisible.value).toBe(false)
+    panels.aiSidebarVisible.value = false
+    select('c1', 's1')
+    expect(panels.aiSidebarVisible.value).toBe(false)
+    expect(panels.monitorVisible.value).toBe(true)
+    panels.aiSidebarVisible.value = true
+    select('c2', 's3')
+    expect(panels.aiSidebarVisible.value).toBe(false)
+    select('c1', 's2')
+    expect(panels.aiSidebarVisible.value).toBe(true)
+    select(null, null)
+    mode.pruneConnections(['c2'])
+    select('c1', 's4')
+    expect(panels.aiSidebarVisible.value).toBe(false)
+  })
+
   it('defaults to terminal and disables docker without session', () => {
     const { mode } = makeMode({ sessionId: null, connectionId: null })
     expect(mode.workspaceMode.value).toBe('terminal')

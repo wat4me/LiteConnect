@@ -38,9 +38,10 @@ function setup() {
   vi.stubGlobal('window', { LiteConnect: api, addEventListener: vi.fn() })
   const sessions = useSessionManager({ pwdTracker: { initSession: vi.fn() } as unknown as TerminalPwdTracker })
   sessions.hydrateConnectionData({ connections: [connection], recentConnections: [] })
-  sessions.connectSidebar({ sidebarVisible: ref(false), aiSidebarVisible: ref(false), sidebarGroupId: ref(null), sidebarSessionId: ref(null), fileSidebarRef: ref(null), setSidebarTarget: vi.fn(), syncSidebarState: vi.fn() })
+  const sidebar = { sidebarVisible: ref(false), aiSidebarVisible: ref(false), sidebarGroupId: ref(null), sidebarSessionId: ref(null), fileSidebarRef: ref(null), setSidebarTarget: vi.fn(), syncSidebarState: vi.fn() }
+  sessions.connectSidebar(sidebar)
   const dialogs = useSecurityDialogs({ connections: sessions.connections, onSelectHome: sessions.onSelectHome, editConnection: vi.fn(), adoptSession: sessions.adoptSession, hasOpenSession: sessions.hasOpenSession })
-  return { api, sessions, dialogs, showPrompt: (data = prompt) => onHostKey(data),
+  return { api, sessions, dialogs, sidebar, showPrompt: (data = prompt) => onHostKey(data),
     showKeyboard: (id: string, connectionId: string) => onKeyboard({ requestId: id, connectionId, sessionId: id, name: '', instructions: '', prompts: [], role: 'target' }),
     closeKeyboard: (id: string) => onKeyboardClosed(id),
     reportProgress: (connectionId: string, stage: string) => progress.forEach((fn) => fn({ connectionId, stage })) }
@@ -49,6 +50,22 @@ function setup() {
 describe('first SSH connection host-key confirmation', () => {
   beforeEach(() => { vi.clearAllMocks(); vi.spyOn(console, 'error').mockImplementation(() => {}) })
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
+
+  it('keeps AI open when adding a terminal directly or after host key confirmation', async () => {
+    const { api, sessions, sidebar } = setup()
+    await sessions.adoptSession('c1', 'session-1')
+    expect(sidebar.sidebarVisible.value).toBe(true)
+    sidebar.sidebarVisible.value = false
+    sidebar.aiSidebarVisible.value = true
+    api.sshConnect.mockResolvedValueOnce('session-2')
+    await sessions.onConnect('c1')
+    expect(sessions.activeSessionId.value).toBe('session-2')
+    expect(sidebar.aiSidebarVisible.value).toBe(true)
+    expect(sidebar.sidebarVisible.value).toBe(false)
+    await sessions.adoptSession('c1', 'session-3')
+    expect(sidebar.aiSidebarVisible.value).toBe(true)
+    expect(sidebar.sidebarVisible.value).toBe(false)
+  })
 
   it('queues host and keyboard prompts without overwriting the active server', () => {
     const s = setup()

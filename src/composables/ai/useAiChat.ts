@@ -43,7 +43,7 @@ const resolvingQuestions = new Set<string>()
 
 /** Public command facade; session ownership, persistence and IPC projection live below it. */
 export function useAiChat(options?: { cwd?: (sessionId: string) => string | undefined }) {
-  const { activeProvider, displayModelName, activeContextWindowTokens } = useAiModelSelection()
+  const { activeProvider, displayModelName, activeContextWindowTokens, activeCapabilities } = useAiModelSelection()
   function cwdForSession(sessionId: string): string | undefined {
     const cwd = (options?.cwd?.(sessionId) ?? getSftpListedCwd(sessionId)).trim()
     if (!cwd.startsWith('/') || cwd.length > 4096 || /[\0\r\n]/.test(cwd)) return undefined
@@ -412,7 +412,7 @@ export function useAiChat(options?: { cwd?: (sessionId: string) => string | unde
     const images = normalizeAiImages(attachments, t)
     if (!content && !images?.length) return false
     if (images?.length) {
-      assertAiImageCapability([{ role: 'user', content, images }], activeProvider.value?.models.find(model => model.id === displayModelName.value)?.supportsImages, t)
+      assertAiImageCapability([{ role: 'user', content, images }], activeCapabilities.value.images, t)
     }
     if (state.loading || state.threadChangePending) {
       ElMessage.warning(t('ai.busy'))
@@ -888,6 +888,7 @@ export function useAiChat(options?: { cwd?: (sessionId: string) => string | unde
     activeProvider,
     displayModelName,
     activeContextWindowTokens,
+    activeCapabilities,
     createMessage,
     sendText,
     resolveToolApproval,

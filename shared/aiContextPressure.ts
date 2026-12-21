@@ -7,7 +7,7 @@ export const AI_COMPACTION_RETAIN_RATIO = 0.2
 /** Small windows keep most of their capacity for input; the ratio also caps catalog limits. */
 export const AI_OUTPUT_RESERVE_WINDOW_RATIO = 0.2
 
-export type AiContextBudgetConfig = Partial<Pick<AiResolvedConfig, 'model' | 'contextWindowTokens' | 'maxOutputTokens' | 'compactionRetainTokens'>>
+export type AiContextBudgetConfig = Partial<Pick<AiResolvedConfig, 'model' | 'contextWindowTokens' | 'maxOutputTokens' | 'providerOutputTokens' | 'compactionRetainTokens'>>
 
 /**
  * Output reservation used when the per-model field is empty: the model's advertised
@@ -15,7 +15,7 @@ export type AiContextBudgetConfig = Partial<Pick<AiResolvedConfig, 'model' | 'co
  * or a share of the window, so a catalog limit cannot swallow the input budget.
  */
 export function resolveAutoOutputReserveTokens(config: AiContextBudgetConfig): number {
-  const advertised = lookupModelsDevOutput(config.model) ?? DEFAULT_OUTPUT_RESERVE_TOKENS
+  const advertised = positiveTokens(config.providerOutputTokens) ?? lookupModelsDevOutput(config.model) ?? DEFAULT_OUTPUT_RESERVE_TOKENS
   const windowTokens = resolveContextWindowTokens(config.model, config.contextWindowTokens)
   return Math.min(advertised, DEFAULT_OUTPUT_RESERVE_TOKENS, Math.floor(windowTokens * AI_OUTPUT_RESERVE_WINDOW_RATIO))
 }

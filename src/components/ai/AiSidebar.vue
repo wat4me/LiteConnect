@@ -87,6 +87,7 @@ const {
   activeProvider,
   displayModelName,
   activeContextWindowTokens,
+  activeCapabilities,
   compactContext,
   getSessionState,
   startNewConversation,
@@ -169,7 +170,7 @@ watch([reminderKey, () => props.active], () => { showExecutionHistory.value = fa
 const dismissedCompactionCounts = reactive<Record<string, number>>({})
 const showLongSessionReminder = computed(() => messages.value.length > 0 && compactionCount.value >= AI_COMPACTION_NEW_THREAD_AT && compactionCount.value > (dismissedCompactionCounts[reminderKey.value] || 0))
 function continueLongSession() { dismissedCompactionCounts[reminderKey.value] = compactionCount.value }
-const supportsImages = computed(() => activeProvider.value?.models.find(model => model.id === displayModelName.value)?.supportsImages === true)
+const supportsImages = computed(() => activeCapabilities.value.images)
 const settingsPanelRef = ref<InstanceType<typeof AiSettingsPanel> | null>(null)
 const sidebarRef = ref<HTMLElement | null>(null)
 const chatViewRef = ref<InstanceType<typeof AiChatView> | null>(null)
@@ -438,6 +439,8 @@ const contextDroppedCount = computed(() => {
     sessionId: props.sessionId,
     cwd: cwd.value,
     model: settings.value.activeModel || displayModelName.value,
+    ...contextModelConfig.value,
+    providerOutputTokens: activeCapabilities.value.providerOutputTokens,
     contextWindowTokens: activeContextWindowTokens.value,
   }).droppedCount
 })
@@ -451,6 +454,7 @@ const contextPressure = computed(() => {
   return estimateSidebarAiRequest({
     translate: t,
     ...contextModelConfig.value, model: displayModelName.value, contextWindowTokens: activeContextWindowTokens.value,
+    providerOutputTokens: activeCapabilities.value.providerOutputTokens,
     systemPrompt: settings.value.systemPrompt, messages: projected,
     toolContext: toolContext.value, sessionId: props.sessionId, cwd: cwd.value,
     toolGroups: toolGroups.value, toolPermission: settings.value.toolPermission,

@@ -221,7 +221,7 @@ function finishSchedule(status: 'completed' | 'cancelled' | 'failed') {
     return { isError: false, content: '', structuredContent: { ...job, stdout: job.status === 'running' ? undefined : 'container restarted\nverification passed', stderr: job.status === 'failed' ? 'restart failed' : '', truncated: false } }
   },
   onMcpJobsChanged: (listener: (jobs: SshMcpJobSummary[]) => void) => { jobListeners.add(listener); return () => jobListeners.delete(listener) },
-  listAiModels: async () => [{ id: 'vision-fixture', contextWindowTokens: 64000 }, { id: 'available-model', contextWindowTokens: 128000 }],
+  listAiModels: async () => [{ id: 'vision-fixture', contextWindowTokens: 64000, capabilities: { efforts: ['low', 'high'], images: true, output: 8192 } }, { id: 'available-model', contextWindowTokens: 128000 }],
   getAiSessionStore: async (id: string) => JSON.parse(JSON.stringify(historyFor(id))),
   setAiSessionStore: async (id: string, store: AiSessionStore) => { if (id.startsWith('workspace:')) scopeStores.set(id, store); else imageHistory = store },
   appendAiSessionHistory: async (_id: string, record: any, threadId: string) => { historyFor(_id).threads.find(thread => thread.id === threadId)!.messages.push(record) },

@@ -7,6 +7,24 @@ const config: AiResolvedConfig = {
   baseUrl: 'https://example.test/v1', apiKey: 'fixture', model: 'custom', systemPrompt: '', temperature: 0.7,
 }
 
+it.each([
+  [400, 'Unsupported parameter: reasoning_effort', 'AI_EFFORT_UNSUPPORTED'],
+  [422, 'output_config.effort must be low', 'AI_EFFORT_UNSUPPORTED'],
+  [200, 'invalid reasoning_effort', 'AI_EFFORT_UNSUPPORTED'],
+  [401, 'invalid credentials', 'HTTP 401'],
+  [429, 'try later', 'HTTP 429'],
+  [400, 'max_completion_tokens must be positive', 'HTTP 400'],
+] as const)('distinguishes effort rejection from unrelated HTTP %s errors (%s)', async (status, message, expected) => {
+  const fetch = vi.fn(async () => Response.json({ error: { message } }, { status }))
+  vi.stubGlobal('fetch', fetch)
+  try {
+    await expect(testAiProviderConfig({ ...config, reasoningEffort: 'high' })).rejects.toThrow(expected)
+    expect(fetch).toHaveBeenCalledOnce()
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
 it.each([true, false])('uses native effort fields and preserves output limits (stream=%s)', stream => {
   function body(protocol: AiResolvedConfig['protocol'], reasoningEffort?: AiResolvedConfig['reasoningEffort']) {
     const request = getAiProviderAdapter(protocol).buildRequest(
@@ -28,7 +46,7 @@ it.each([true, false])('uses native effort fields and preserves output limits (s
 })
 
 it('tests the configured model effort without sending OpenAI-only levels to Claude', async () => {
-  const fetch = vi.fn(async (_url: string, _init: RequestInit) => new Response('{}'))
+  const fetch = vi.fn(async (_url: string, _init: RequestInit) => Response.json({ choices: [{ message: { content: 'ok' } }] }))
   vi.stubGlobal('fetch', fetch)
   try {
     await testAiProviderConfig({ ...config, reasoningEffort: 'low' })
