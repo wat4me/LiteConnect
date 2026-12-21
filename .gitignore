@@ -58,3 +58,7 @@ install.ps1
 # Isolated LiteConnect development profile
 .liteconnect-dev-data/
 
+# Rust workspace build artifacts
+rust/target/
+*.rs.bk
+
