@@ -7,4 +7,6 @@ pub use connection::{
     SavedCredential, SshConnectProfile, X11Mode,
 };
 pub use error::{ErrorCode, LcError, LcResult, WireError};
-pub use session::{SessionId, SessionSnapshot, SessionState, TerminalEvent};
+pub use session::{
+    SessionId, SessionSnapshot, SessionState, SshConnectRequest, TerminalEvent, TerminalSize,
+};

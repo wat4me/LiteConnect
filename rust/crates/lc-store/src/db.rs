@@ -1,6 +1,6 @@
 use lc_protocol::{Connection, Group, KnownHostEntry, LcError, LcResult};
 use rusqlite::{Connection as SqliteConnection, OptionalExtension, params};
-use serde::{Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tracing::debug;
@@ -312,9 +312,92 @@ impl AppDatabase {
         self.set_document(Collections::SSH_GROUPS, &group.id, group, group.order)
     }
 
-    pub fn list_known_hosts(&self) -> LcResult<Vec<KnownHostEntry>> {
-        self.get_collection(Collections::KNOWN_HOSTS)
+    /// Looks up a trusted host key fingerprint in Electron-compatible `known-hosts` format.
+    pub fn get_known_host_fingerprint(&self, host: &str, port: u16) -> LcResult<Option<String>> {
+        let key = known_host_key(host, port);
+        let row: Option<KnownHostRow> = self.get_document(Collections::KNOWN_HOSTS, &key)?;
+        Ok(row.map(|item| item.entry.fingerprint))
     }
+
+    /// Saves or updates a trusted host key fingerprint in Electron-compatible `known-hosts` format.
+    pub fn trust_known_host(
+        &self,
+        host: &str,
+        port: u16,
+        fingerprint: &str,
+    ) -> LcResult<KnownHostEntry> {
+        let normalized_host = host.trim();
+        if normalized_host.is_empty() {
+            return Err(LcError::InvalidInput("host must not be empty".to_owned()));
+        }
+        if fingerprint.trim().is_empty() {
+            return Err(LcError::InvalidInput(
+                "fingerprint must not be empty".to_owned(),
+            ));
+        }
+        let key = known_host_key(normalized_host, port);
+        let first_seen = now_epoch_millis();
+        let row = KnownHostRow {
+            key: key.clone(),
+            entry: StoredHostKeyEntry {
+                fingerprint: fingerprint.trim().to_owned(),
+                first_seen,
+            },
+        };
+        self.set_document(Collections::KNOWN_HOSTS, &key, &row, 0)?;
+        Ok(KnownHostEntry {
+            host: normalized_host.to_owned(),
+            port,
+            fingerprint: row.entry.fingerprint,
+            first_seen,
+        })
+    }
+
+    pub fn remove_known_host(&self, host: &str, port: u16) -> LcResult<bool> {
+        let key = known_host_key(host, port);
+        self.delete_document(Collections::KNOWN_HOSTS, &key)
+    }
+
+    pub fn list_known_hosts(&self) -> LcResult<Vec<KnownHostEntry>> {
+        let rows: Vec<KnownHostRow> = self.get_collection(Collections::KNOWN_HOSTS)?;
+        let mut entries = Vec::with_capacity(rows.len());
+        for row in rows {
+            if let Some((host, port)) = parse_known_host_key(&row.key) {
+                entries.push(KnownHostEntry {
+                    host,
+                    port,
+                    fingerprint: row.entry.fingerprint,
+                    first_seen: row.entry.first_seen,
+                });
+            }
+        }
+        Ok(entries)
+    }
+}
+
+/// Wire layout stored by Electron `electron/ssh/trust/knownHosts.ts`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct KnownHostRow {
+    key: String,
+    entry: StoredHostKeyEntry,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StoredHostKeyEntry {
+    fingerprint: String,
+    first_seen: i64,
+}
+
+pub fn known_host_key(host: &str, port: u16) -> String {
+    format!("[{}]:{port}", host.trim())
+}
+
+fn parse_known_host_key(key: &str) -> Option<(String, u16)> {
+    let rest = key.strip_prefix('[')?;
+    let (host, port_str) = rest.rsplit_once("]:")?;
+    let port = port_str.parse::<u16>().ok()?;
+    Some((host.to_owned(), port))
 }
 
 #[allow(clippy::needless_pass_by_value)]
@@ -425,6 +508,36 @@ mod tests {
                 supported: CURRENT_SCHEMA_VERSION
             })
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn known_hosts_matches_electron_storage_layout() -> Result<(), Box<dyn std::error::Error>> {
+        let db = AppDatabase::open_in_memory()?;
+        let fp = "SHA256:abcdef1234567890";
+        let entry = db.trust_known_host("::1", 2222, fp)?;
+        assert_eq!(entry.host, "::1");
+        assert_eq!(entry.port, 2222);
+        assert_eq!(entry.fingerprint, fp);
+
+        // Verify raw JSON shape matches `electron/ssh/trust/knownHosts.ts`.
+        let raw: Option<serde_json::Value> =
+            db.get_document(Collections::KNOWN_HOSTS, "[::1]:2222")?;
+        let raw = raw.ok_or("missing known host row")?;
+        assert_eq!(raw["key"], "[::1]:2222");
+        assert_eq!(raw["entry"]["fingerprint"], fp);
+
+        assert_eq!(
+            db.get_known_host_fingerprint("::1", 2222)?.as_deref(),
+            Some(fp)
+        );
+        let listed = db.list_known_hosts()?;
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].host, "::1");
+        assert_eq!(listed[0].port, 2222);
+
+        assert!(db.remove_known_host("::1", 2222)?);
+        assert!(db.get_known_host_fingerprint("::1", 2222)?.is_none());
         Ok(())
     }
 }

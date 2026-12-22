@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use thiserror::Error;
 
 /// Stable machine-readable error codes shared across Rust core and frontend adapters.
@@ -13,6 +14,10 @@ pub enum ErrorCode {
     EncryptionUnavailable,
     DecryptionFailed,
     SessionClosed,
+    HostKeyUnknown,
+    HostKeyMismatch,
+    AuthFailed,
+    ConnectTimeout,
     SshFailure,
     Internal,
 }
@@ -44,6 +49,29 @@ pub enum LcError {
     #[error("session `{0}` is closed")]
     SessionClosed(String),
 
+    #[error("unknown host key for {host}:{port} ({fingerprint})")]
+    HostKeyUnknown {
+        host: String,
+        port: u16,
+        fingerprint: String,
+    },
+
+    #[error(
+        "host key mismatch for {host}:{port}: expected {expected_fingerprint}, got {actual_fingerprint}"
+    )]
+    HostKeyMismatch {
+        host: String,
+        port: u16,
+        expected_fingerprint: String,
+        actual_fingerprint: String,
+    },
+
+    #[error("ssh authentication failed: {0}")]
+    AuthFailed(String),
+
+    #[error("ssh connection timed out: {0}")]
+    ConnectTimeout(String),
+
     #[error("ssh error: {0}")]
     Ssh(String),
 
@@ -62,8 +90,41 @@ impl LcError {
             Self::EncryptionUnavailable(_) => ErrorCode::EncryptionUnavailable,
             Self::DecryptionFailed { .. } => ErrorCode::DecryptionFailed,
             Self::SessionClosed(_) => ErrorCode::SessionClosed,
+            Self::HostKeyUnknown { .. } => ErrorCode::HostKeyUnknown,
+            Self::HostKeyMismatch { .. } => ErrorCode::HostKeyMismatch,
+            Self::AuthFailed(_) => ErrorCode::AuthFailed,
+            Self::ConnectTimeout(_) => ErrorCode::ConnectTimeout,
             Self::Ssh(_) => ErrorCode::SshFailure,
             Self::Internal(_) => ErrorCode::Internal,
+        }
+    }
+
+    pub fn details(&self) -> Option<Value> {
+        match self {
+            Self::HostKeyUnknown {
+                host,
+                port,
+                fingerprint,
+            } => Some(json!({
+                "host": host,
+                "port": port,
+                "fingerprint": fingerprint,
+                "unknown": true,
+            })),
+            Self::HostKeyMismatch {
+                host,
+                port,
+                expected_fingerprint,
+                actual_fingerprint,
+            } => Some(json!({
+                "host": host,
+                "port": port,
+                "fingerprint": actual_fingerprint,
+                "existingFingerprint": expected_fingerprint,
+                "unknown": false,
+            })),
+            Self::DecryptionFailed { field, .. } => Some(json!({ "field": field })),
+            _ => None,
         }
     }
 
@@ -71,6 +132,7 @@ impl LcError {
         WireError {
             code: self.code(),
             message: self.to_string(),
+            details: self.details(),
         }
     }
 }
@@ -81,6 +143,8 @@ impl LcError {
 pub struct WireError {
     pub code: ErrorCode,
     pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub details: Option<Value>,
 }
 
 impl From<LcError> for WireError {

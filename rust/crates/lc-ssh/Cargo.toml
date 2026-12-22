@@ -6,11 +6,17 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+base64.workspace = true
 bytes.workspace = true
 lc-protocol.workspace = true
+russh.workspace = true
+sha2.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+rand = "0.10"
 
 [lints]
 workspace = true

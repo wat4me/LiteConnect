@@ -9,6 +9,8 @@ rust-version.workspace = true
 tauri-build.workspace = true
 
 [dependencies]
+base64.workspace = true
+bytes.workspace = true
 lc-protocol.workspace = true
 lc-ssh.workspace = true
 lc-store.workspace = true

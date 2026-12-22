@@ -33,7 +33,7 @@ cargo run -p liteconnect-tauri
 
 ## 阶段路线图
 
-- **Phase 0（当前）**：Workspace 规范、`lc-protocol` 契约、`lc-store` SQLite 兼容层、`lc-ssh` Actor 会话注册表骨架、`tauri-app` 可运行自检壳。
-- **Phase 1**：在 `lc-ssh` 接入 `russh` 实现真实 SSH 认证/PTY/HostKey 校验 + Tauri v2 `ipc::Channel` 实时终端流，对接现有 Vue xterm 页面。
-- **Phase 2**：`lc-store` 接入 Windows DPAPI / `safeStorage` 兼容解密 + `lc-ssh` 接入 `russh-sftp` 并发流水线与 Criterion 压测。
+- **Phase 0（已完成）**：Workspace 规范、`lc-protocol` 契约、`lc-store` SQLite 兼容层、`lc-ssh` Actor 会话注册表骨架、`tauri-app` 可运行自检壳。
+- **Phase 1（已完成）**：`lc-ssh` 接入 `russh 0.66`（`ring` 加密后端）实现密码/私钥认证、严格非 TOFU HostKey 校验（兼容 Electron `known-hosts` 存储格式）、带 2ms/16KB 微合帧的 PTY Actor、本地 Mock SSH Server 端到端集成测试；`tauri-app` 接入 `tauri::ipc::Channel` 流式终端 + 离线 `xterm.js` 工作台。
+- **Phase 2（下一步）**：`lc-store` 接入 Windows DPAPI / `safeStorage` 兼容解密 + `lc-ssh` 接入 `russh-sftp` 并发流水线与 Criterion 压测。
 - **Phase 3**：按需逐个收编 `ai` / `mcp` / `db` / `docker` 子系统，或通过 `adapters/napi-bridge` 提前合回 Electron 主线。

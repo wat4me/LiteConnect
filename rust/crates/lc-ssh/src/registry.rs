@@ -1,8 +1,17 @@
-use lc_protocol::{LcError, LcResult, SessionId, SessionSnapshot, SessionState};
+use bytes::Bytes;
+use lc_protocol::{
+    LcError, LcResult, SessionId, SessionSnapshot, SessionState, SshConnectRequest, TerminalEvent,
+    TerminalSize,
+};
 use std::collections::HashMap;
+use std::sync::Arc;
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info};
+
+use crate::client::connect_and_open_pty;
+use crate::host_key::HostKeyStore;
+use crate::session_actor::{ActiveSession, SessionInput, TerminalEventSink, spawn_pty_actor};
 
 /// Request payload to register a newly created SSH session in the registry actor.
 #[derive(Debug, Clone)]
@@ -25,6 +34,7 @@ pub struct SessionHandle {
 struct SessionRecord {
     snapshot: SessionSnapshot,
     cancel: CancellationToken,
+    input_tx: Option<mpsc::Sender<SessionInput>>,
 }
 
 #[derive(Debug)]
@@ -32,6 +42,16 @@ enum Command {
     Register {
         req: RegisterSessionRequest,
         reply: oneshot::Sender<SessionHandle>,
+    },
+    AttachActive {
+        session_id: SessionId,
+        generation: u64,
+        active: ActiveSession,
+        reply: oneshot::Sender<LcResult<SessionSnapshot>>,
+    },
+    LookupInput {
+        session_id: SessionId,
+        reply: oneshot::Sender<LcResult<mpsc::Sender<SessionInput>>>,
     },
     SetState {
         session_id: SessionId,
@@ -80,6 +100,118 @@ impl SessionRegistry {
         reply_rx
             .await
             .map_err(|_| LcError::Internal("session registry actor dropped reply".to_owned()))
+    }
+
+    /// Connects to an SSH server, opens a PTY shell, spawns its dedicated session actor,
+    /// and registers it for lock-free input/resize routing.
+    pub async fn open_ssh_session(
+        &self,
+        req: SshConnectRequest,
+        host_key_store: Arc<dyn HostKeyStore>,
+        event_sink: Arc<dyn TerminalEventSink>,
+    ) -> LcResult<SessionSnapshot> {
+        let connection_id = req
+            .connection_id
+            .clone()
+            .filter(|id| !id.trim().is_empty())
+            .unwrap_or_else(|| format!("adhoc:{}:{}", req.host.trim(), req.port));
+
+        let handle = self
+            .register(RegisterSessionRequest {
+                connection_id,
+                host: req.host.trim().to_owned(),
+                port: req.port,
+                username: req.username.clone(),
+            })
+            .await?;
+
+        let _ = event_sink.send(TerminalEvent::StateChanged {
+            session_id: handle.session_id.clone(),
+            state: SessionState::Connecting,
+            generation: handle.generation,
+        });
+
+        let opened = match connect_and_open_pty(&req, host_key_store).await {
+            Ok(opened) => opened,
+            Err(err) => {
+                let _ = self.close(handle.session_id.clone()).await;
+                return Err(err);
+            }
+        };
+
+        let active = spawn_pty_actor(
+            handle.session_id.clone(),
+            handle.cancel.clone(),
+            self.clone(),
+            opened.handle,
+            opened.channel,
+            Arc::clone(&event_sink),
+        );
+
+        let snapshot = self
+            .attach_active(handle.session_id.clone(), handle.generation, active)
+            .await?;
+
+        let _ = event_sink.send(TerminalEvent::StateChanged {
+            session_id: snapshot.session_id.clone(),
+            state: SessionState::Connected,
+            generation: snapshot.generation,
+        });
+
+        Ok(snapshot)
+    }
+
+    async fn attach_active(
+        &self,
+        session_id: SessionId,
+        generation: u64,
+        active: ActiveSession,
+    ) -> LcResult<SessionSnapshot> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.tx
+            .send(Command::AttachActive {
+                session_id,
+                generation,
+                active,
+                reply: reply_tx,
+            })
+            .await
+            .map_err(|_| LcError::Internal("session registry actor stopped".to_owned()))?;
+        reply_rx
+            .await
+            .map_err(|_| LcError::Internal("session registry actor dropped reply".to_owned()))?
+    }
+
+    async fn lookup_input(&self, session_id: SessionId) -> LcResult<mpsc::Sender<SessionInput>> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.tx
+            .send(Command::LookupInput {
+                session_id,
+                reply: reply_tx,
+            })
+            .await
+            .map_err(|_| LcError::Internal("session registry actor stopped".to_owned()))?;
+        reply_rx
+            .await
+            .map_err(|_| LcError::Internal("session registry actor dropped reply".to_owned()))?
+    }
+
+    /// Writes raw bytes to a live PTY session without blocking the central registry actor.
+    pub async fn write_input(&self, session_id: SessionId, data: Bytes) -> LcResult<()> {
+        let input_tx = self.lookup_input(session_id.clone()).await?;
+        input_tx
+            .send(SessionInput::Write(data))
+            .await
+            .map_err(|_| LcError::SessionClosed(session_id.to_string()))
+    }
+
+    /// Resizes a live PTY session window.
+    pub async fn resize(&self, session_id: SessionId, size: TerminalSize) -> LcResult<()> {
+        let input_tx = self.lookup_input(session_id.clone()).await?;
+        input_tx
+            .send(SessionInput::Resize(size))
+            .await
+            .map_err(|_| LcError::SessionClosed(session_id.to_string()))
     }
 
     /// Transitions a session's state only if `generation` still matches the active epoch.
@@ -142,89 +274,177 @@ impl SessionRegistry {
     }
 }
 
+struct RegistryState {
+    sessions: HashMap<SessionId, SessionRecord>,
+    next_generation: u64,
+}
+
+impl RegistryState {
+    fn new() -> Self {
+        Self {
+            sessions: HashMap::new(),
+            next_generation: 1,
+        }
+    }
+
+    fn register(&mut self, req: RegisterSessionRequest) -> SessionHandle {
+        let session_id = SessionId::generate();
+        let generation = self.next_generation;
+        self.next_generation = self.next_generation.saturating_add(1);
+        let cancel = CancellationToken::new();
+
+        let snapshot = SessionSnapshot {
+            session_id: session_id.clone(),
+            connection_id: req.connection_id,
+            host: req.host,
+            port: req.port,
+            username: req.username,
+            state: SessionState::Connecting,
+            has_sftp: false,
+            generation,
+        };
+
+        debug!(%session_id, generation, "registered SSH session");
+        self.sessions.insert(
+            session_id.clone(),
+            SessionRecord {
+                snapshot,
+                cancel: cancel.clone(),
+                input_tx: None,
+            },
+        );
+
+        SessionHandle {
+            session_id,
+            generation,
+            cancel,
+        }
+    }
+
+    fn attach_active(
+        &mut self,
+        session_id: &SessionId,
+        generation: u64,
+        active: ActiveSession,
+    ) -> LcResult<SessionSnapshot> {
+        match self.sessions.get_mut(session_id) {
+            None => {
+                active.cancel.cancel();
+                Err(LcError::SessionClosed(session_id.to_string()))
+            }
+            Some(record) if record.snapshot.generation != generation => {
+                active.cancel.cancel();
+                Err(LcError::InvalidInput(format!(
+                    "stale session generation {generation} (current {})",
+                    record.snapshot.generation
+                )))
+            }
+            Some(record) => {
+                record.input_tx = Some(active.input_tx);
+                record.snapshot.state = SessionState::Connected;
+                Ok(record.snapshot.clone())
+            }
+        }
+    }
+
+    fn lookup_input(&self, session_id: &SessionId) -> LcResult<mpsc::Sender<SessionInput>> {
+        match self.sessions.get(session_id) {
+            Some(record) => match &record.input_tx {
+                Some(tx) => Ok(tx.clone()),
+                None => Err(LcError::SessionClosed(format!(
+                    "{session_id} is not connected yet"
+                ))),
+            },
+            None => Err(LcError::SessionClosed(session_id.to_string())),
+        }
+    }
+
+    fn set_state(
+        &mut self,
+        session_id: &SessionId,
+        generation: u64,
+        state: SessionState,
+    ) -> LcResult<SessionSnapshot> {
+        match self.sessions.get_mut(session_id) {
+            None => Err(LcError::NotFound(format!("session `{session_id}`"))),
+            Some(record) if record.snapshot.generation != generation => {
+                Err(LcError::InvalidInput(format!(
+                    "stale session generation {generation} (current {})",
+                    record.snapshot.generation
+                )))
+            }
+            Some(record) => {
+                record.snapshot.state = state;
+                Ok(record.snapshot.clone())
+            }
+        }
+    }
+
+    fn close(&mut self, session_id: &SessionId) -> bool {
+        if let Some(record) = self.sessions.remove(session_id) {
+            record.cancel.cancel();
+            info!(%session_id, "closed SSH session");
+            true
+        } else {
+            false
+        }
+    }
+
+    fn list(&self) -> Vec<SessionSnapshot> {
+        let mut list: Vec<SessionSnapshot> = self
+            .sessions
+            .values()
+            .map(|record| record.snapshot.clone())
+            .collect();
+        list.sort_by_key(|item| item.generation);
+        list
+    }
+
+    fn shutdown(&mut self) -> usize {
+        let count = self.sessions.len();
+        for (id, record) in self.sessions.drain() {
+            record.cancel.cancel();
+            debug!(%id, "cancelled SSH session on shutdown");
+        }
+        count
+    }
+}
+
 async fn run_actor(mut rx: mpsc::Receiver<Command>) {
-    let mut sessions: HashMap<SessionId, SessionRecord> = HashMap::new();
-    let mut next_generation: u64 = 1;
+    let mut state = RegistryState::new();
 
     while let Some(cmd) = rx.recv().await {
         match cmd {
             Command::Register { req, reply } => {
-                let session_id = SessionId::generate();
-                let generation = next_generation;
-                next_generation = next_generation.saturating_add(1);
-                let cancel = CancellationToken::new();
-
-                let snapshot = SessionSnapshot {
-                    session_id: session_id.clone(),
-                    connection_id: req.connection_id,
-                    host: req.host,
-                    port: req.port,
-                    username: req.username,
-                    state: SessionState::Connecting,
-                    has_sftp: false,
-                    generation,
-                };
-
-                debug!(%session_id, generation, "registered SSH session");
-                sessions.insert(
-                    session_id.clone(),
-                    SessionRecord {
-                        snapshot,
-                        cancel: cancel.clone(),
-                    },
-                );
-
-                let _ = reply.send(SessionHandle {
-                    session_id,
-                    generation,
-                    cancel,
-                });
+                let _ = reply.send(state.register(req));
+            }
+            Command::AttachActive {
+                session_id,
+                generation,
+                active,
+                reply,
+            } => {
+                let _ = reply.send(state.attach_active(&session_id, generation, active));
+            }
+            Command::LookupInput { session_id, reply } => {
+                let _ = reply.send(state.lookup_input(&session_id));
             }
             Command::SetState {
                 session_id,
                 generation,
-                state,
+                state: next_state,
                 reply,
             } => {
-                let result = match sessions.get_mut(&session_id) {
-                    None => Err(LcError::NotFound(format!("session `{session_id}`"))),
-                    Some(record) if record.snapshot.generation != generation => {
-                        Err(LcError::InvalidInput(format!(
-                            "stale session generation {generation} (current {})",
-                            record.snapshot.generation
-                        )))
-                    }
-                    Some(record) => {
-                        record.snapshot.state = state;
-                        Ok(record.snapshot.clone())
-                    }
-                };
-                let _ = reply.send(result);
+                let _ = reply.send(state.set_state(&session_id, generation, next_state));
             }
             Command::Close { session_id, reply } => {
-                let removed = sessions.remove(&session_id);
-                let existed = if let Some(record) = removed {
-                    record.cancel.cancel();
-                    info!(%session_id, "closed SSH session");
-                    true
-                } else {
-                    false
-                };
-                let _ = reply.send(existed);
+                let _ = reply.send(state.close(&session_id));
             }
             Command::List { reply } => {
-                let mut list: Vec<SessionSnapshot> =
-                    sessions.values().map(|r| r.snapshot.clone()).collect();
-                list.sort_by_key(|item| item.generation);
-                let _ = reply.send(list);
+                let _ = reply.send(state.list());
             }
             Command::Shutdown { reply } => {
-                let count = sessions.len();
-                for (id, record) in sessions.drain() {
-                    record.cancel.cancel();
-                    debug!(%id, "cancelled SSH session on shutdown");
-                }
-                let _ = reply.send(count);
+                let _ = reply.send(state.shutdown());
                 break;
             }
         }
