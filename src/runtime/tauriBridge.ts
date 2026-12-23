@@ -337,33 +337,7 @@ export function installTauriBridgeIfNeeded(): boolean {
         electron: 'Tauri v2',
         platform: navigator.platform || 'win32',
       }),
-    getAppResourceStats: async () => {
-      const health = await invoke<{
-        activeSessionCount: number
-        sftpSessionCount: number
-        dbSessionCount: number
-      }>('app_health').catch(() => ({
-        activeSessionCount: 0,
-        sftpSessionCount: 0,
-        dbSessionCount: 0,
-      }))
-      return {
-        collectedAt: Date.now(),
-        processes: [],
-        totalWorkingSetBytes: 0,
-        features: [
-          { id: 'electron', count: 0, estimatedBytes: 0 },
-          { id: 'ssh', count: health.activeSessionCount, estimatedBytes: null },
-          { id: 'sftp', count: health.sftpSessionCount, estimatedBytes: null },
-          { id: 'database', count: health.dbSessionCount, estimatedBytes: null },
-          { id: 'ai', count: 0, estimatedBytes: null },
-        ],
-        sshSessionCount: health.activeSessionCount,
-        sftpChannelCount: health.sftpSessionCount,
-        dbSessionCount: health.dbSessionCount,
-        windows: { main: true, database: false, detached: 0 },
-      }
-    },
+    getAppResourceStats: () => invoke('get_app_resource_stats'),
     getAutoUpdateEnabled: () => Promise.resolve(false),
     getUpdateStatus: () => Promise.resolve({ status: 'not-available' }),
     checkForUpdates: () => Promise.resolve({ ok: false, error: 'Updater disabled in Tauri experiment' }),

@@ -2,6 +2,7 @@
 #![allow(clippy::needless_pass_by_value)]
 
 use crate::AppState;
+use crate::resources::AppResourceStats;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use bytes::Bytes;
@@ -180,6 +181,17 @@ pub async fn app_health(state: State<'_, AppState>) -> Result<AppHealth, WireErr
         sftp_session_count,
         db_session_count,
     })
+}
+
+#[tauri::command]
+pub async fn get_app_resource_stats(
+    state: State<'_, AppState>,
+) -> Result<AppResourceStats, WireError> {
+    let snapshots = state.ssh_registry.list_snapshots().await?;
+    let ssh_count = snapshots.len();
+    let sftp_count = snapshots.iter().filter(|s| s.has_sftp).count();
+    let db_count = state.db_manager.list_session_count();
+    Ok(state.resources.sample(ssh_count, sftp_count, db_count))
 }
 
 #[tauri::command]

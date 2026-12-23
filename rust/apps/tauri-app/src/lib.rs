@@ -1,4 +1,7 @@
 mod commands;
+mod resources;
+
+use crate::resources::ResourceSampler;
 
 use lc_ai::{AiStreamTracker, HttpAiClient};
 use lc_db::DatabaseManager;
@@ -27,6 +30,7 @@ pub struct AppState {
     pub ai_client: HttpAiClient,
     pub ai_streams: AiStreamTracker,
     pub mcp_server: Mutex<Option<McpServerHandle>>,
+    pub resources: ResourceSampler,
 }
 
 /// Thin adapter connecting `lc-store`'s `SQLite` `known-hosts` table to `lc-ssh`'s `HostKeyStore`.
@@ -107,6 +111,7 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         ai_client,
         ai_streams,
         mcp_server: Mutex::new(None),
+        resources: ResourceSampler::new(),
     });
 
     Ok(())
@@ -120,6 +125,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         .setup(setup_app)
         .invoke_handler(tauri::generate_handler![
             commands::app_health,
+            commands::get_app_resource_stats,
             commands::is_encryption_available,
             commands::list_connections,
             commands::list_groups,

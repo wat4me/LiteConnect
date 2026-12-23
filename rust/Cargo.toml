@@ -61,6 +61,7 @@ sqlx = { version = "0.8", default-features = false, features = [
   "json",
 ] }
 subtle = "2"
+sysinfo = { version = "0.33", default-features = false, features = ["system"] }
 tauri = { version = "2", features = [] }
 tauri-build = { version = "2", features = [] }
 tempfile = "3"
