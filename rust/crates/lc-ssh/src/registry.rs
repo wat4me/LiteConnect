@@ -3,15 +3,26 @@ use lc_protocol::{
     LcError, LcResult, SessionId, SessionSnapshot, SessionState, SshConnectRequest, TerminalEvent,
     TerminalSize,
 };
+use russh::{Channel, ChannelMsg};
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info};
 
+/// Output collected from a non-interactive SSH `exec` command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExecOutput {
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub exit_code: Option<u32>,
+}
+
 use crate::client::connect_and_open_pty;
 use crate::host_key::HostKeyStore;
 use crate::session_actor::{ActiveSession, SessionInput, TerminalEventSink, spawn_pty_actor};
+use crate::sftp::SftpClient;
 
 /// Request payload to register a newly created SSH session in the registry actor.
 #[derive(Debug, Clone)]
@@ -35,6 +46,7 @@ struct SessionRecord {
     snapshot: SessionSnapshot,
     cancel: CancellationToken,
     input_tx: Option<mpsc::Sender<SessionInput>>,
+    sftp: Option<Arc<SftpClient>>,
 }
 
 #[derive(Debug)]
@@ -52,6 +64,15 @@ enum Command {
     LookupInput {
         session_id: SessionId,
         reply: oneshot::Sender<LcResult<mpsc::Sender<SessionInput>>>,
+    },
+    LookupSftp {
+        session_id: SessionId,
+        reply: oneshot::Sender<LcResult<Option<Arc<SftpClient>>>>,
+    },
+    AttachSftp {
+        session_id: SessionId,
+        client: Arc<SftpClient>,
+        reply: oneshot::Sender<LcResult<Arc<SftpClient>>>,
     },
     SetState {
         session_id: SessionId,
@@ -214,6 +235,165 @@ impl SessionRegistry {
             .map_err(|_| LcError::SessionClosed(session_id.to_string()))
     }
 
+    /// Lazily opens and caches an SFTP subsystem multiplexed over the existing SSH session.
+    pub async fn open_sftp(&self, session_id: SessionId) -> LcResult<Arc<SftpClient>> {
+        if let Some(existing) = self.lookup_sftp(session_id.clone()).await? {
+            return Ok(existing);
+        }
+
+        let input_tx = self.lookup_input(session_id.clone()).await?;
+        let (chan_tx, chan_rx) = oneshot::channel();
+        input_tx
+            .send(SessionInput::OpenSftpChannel { reply: chan_tx })
+            .await
+            .map_err(|_| LcError::SessionClosed(session_id.to_string()))?;
+
+        let channel = chan_rx
+            .await
+            .map_err(|_| LcError::SessionClosed(session_id.to_string()))??;
+
+        let client = Arc::new(SftpClient::from_stream(channel.into_stream()).await?);
+        self.attach_sftp(session_id, client).await
+    }
+
+    /// Opens a multiplexed SSH `exec` channel (with optional PTY) on an existing session.
+    pub async fn open_exec_channel(
+        &self,
+        session_id: SessionId,
+        command: impl Into<String>,
+        pty: Option<TerminalSize>,
+    ) -> LcResult<Channel<russh::client::Msg>> {
+        let input_tx = self.lookup_input(session_id.clone()).await?;
+        let (chan_tx, chan_rx) = oneshot::channel();
+        input_tx
+            .send(SessionInput::OpenExecChannel {
+                command: command.into(),
+                pty,
+                reply: chan_tx,
+            })
+            .await
+            .map_err(|_| LcError::SessionClosed(session_id.to_string()))?;
+        chan_rx
+            .await
+            .map_err(|_| LcError::SessionClosed(session_id.to_string()))?
+    }
+
+    /// Opens an OpenSSH `direct-streamlocal@openssh.com` Unix domain socket channel on an existing session.
+    pub async fn open_unix_socket(
+        &self,
+        session_id: SessionId,
+        socket_path: impl Into<String>,
+    ) -> LcResult<Channel<russh::client::Msg>> {
+        let input_tx = self.lookup_input(session_id.clone()).await?;
+        let (chan_tx, chan_rx) = oneshot::channel();
+        input_tx
+            .send(SessionInput::OpenUnixSocket {
+                socket_path: socket_path.into(),
+                reply: chan_tx,
+            })
+            .await
+            .map_err(|_| LcError::SessionClosed(session_id.to_string()))?;
+        chan_rx
+            .await
+            .map_err(|_| LcError::SessionClosed(session_id.to_string()))?
+    }
+
+    /// Opens a `direct-tcpip` forwarded TCP channel through an existing SSH session.
+    pub async fn open_direct_tcpip(
+        &self,
+        session_id: SessionId,
+        remote_host: impl Into<String>,
+        remote_port: u16,
+    ) -> LcResult<Channel<russh::client::Msg>> {
+        let input_tx = self.lookup_input(session_id.clone()).await?;
+        let (chan_tx, chan_rx) = oneshot::channel();
+        input_tx
+            .send(SessionInput::OpenDirectTcpIp {
+                remote_host: remote_host.into(),
+                remote_port: u32::from(remote_port),
+                reply: chan_tx,
+            })
+            .await
+            .map_err(|_| LcError::SessionClosed(session_id.to_string()))?;
+        chan_rx
+            .await
+            .map_err(|_| LcError::SessionClosed(session_id.to_string()))?
+    }
+
+    /// Runs a short-lived non-interactive command on an existing SSH session and collects stdout/stderr.
+    pub async fn exec_command(
+        &self,
+        session_id: SessionId,
+        command: impl Into<String>,
+        timeout: Duration,
+    ) -> LcResult<ExecOutput> {
+        let mut channel = self.open_exec_channel(session_id, command, None).await?;
+        let work = async {
+            let mut stdout = Vec::new();
+            let mut stderr = Vec::new();
+            let mut exit_code = None;
+            while let Some(msg) = channel.wait().await {
+                match msg {
+                    ChannelMsg::Data { data } => stdout.extend_from_slice(&data),
+                    ChannelMsg::ExtendedData { data, ext: 1 } => {
+                        stderr.extend_from_slice(&data);
+                    }
+                    ChannelMsg::ExitStatus { exit_status } => exit_code = Some(exit_status),
+                    ChannelMsg::Eof | ChannelMsg::Close => break,
+                    _ => {}
+                }
+            }
+            ExecOutput {
+                stdout,
+                stderr,
+                exit_code,
+            }
+        };
+
+        if let Ok(out) = tokio::time::timeout(timeout, work).await {
+            Ok(out)
+        } else {
+            let _ = channel.close().await;
+            Err(LcError::ConnectTimeout(format!(
+                "SSH exec timed out after {}s",
+                timeout.as_secs()
+            )))
+        }
+    }
+
+    async fn lookup_sftp(&self, session_id: SessionId) -> LcResult<Option<Arc<SftpClient>>> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.tx
+            .send(Command::LookupSftp {
+                session_id,
+                reply: reply_tx,
+            })
+            .await
+            .map_err(|_| LcError::Internal("session registry actor stopped".to_owned()))?;
+        reply_rx
+            .await
+            .map_err(|_| LcError::Internal("session registry actor dropped reply".to_owned()))?
+    }
+
+    async fn attach_sftp(
+        &self,
+        session_id: SessionId,
+        client: Arc<SftpClient>,
+    ) -> LcResult<Arc<SftpClient>> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.tx
+            .send(Command::AttachSftp {
+                session_id,
+                client,
+                reply: reply_tx,
+            })
+            .await
+            .map_err(|_| LcError::Internal("session registry actor stopped".to_owned()))?;
+        reply_rx
+            .await
+            .map_err(|_| LcError::Internal("session registry actor dropped reply".to_owned()))?
+    }
+
     /// Transitions a session's state only if `generation` still matches the active epoch.
     /// Prevents stale disconnect/reconnect callbacks from corrupting newer sessions.
     pub async fn set_state(
@@ -311,6 +491,7 @@ impl RegistryState {
                 snapshot,
                 cancel: cancel.clone(),
                 input_tx: None,
+                sftp: None,
             },
         );
 
@@ -380,8 +561,37 @@ impl RegistryState {
         }
     }
 
+    fn lookup_sftp(&self, session_id: &SessionId) -> LcResult<Option<Arc<SftpClient>>> {
+        match self.sessions.get(session_id) {
+            Some(record) => Ok(record.sftp.clone()),
+            None => Err(LcError::SessionClosed(session_id.to_string())),
+        }
+    }
+
+    fn attach_sftp(
+        &mut self,
+        session_id: &SessionId,
+        client: Arc<SftpClient>,
+    ) -> LcResult<Arc<SftpClient>> {
+        if let Some(record) = self.sessions.get_mut(session_id) {
+            if let Some(existing) = &record.sftp {
+                let _ = client.close();
+                return Ok(Arc::clone(existing));
+            }
+            record.snapshot.has_sftp = true;
+            record.sftp = Some(Arc::clone(&client));
+            Ok(client)
+        } else {
+            let _ = client.close();
+            Err(LcError::SessionClosed(session_id.to_string()))
+        }
+    }
+
     fn close(&mut self, session_id: &SessionId) -> bool {
         if let Some(record) = self.sessions.remove(session_id) {
+            if let Some(sftp) = record.sftp {
+                let _ = sftp.close();
+            }
             record.cancel.cancel();
             info!(%session_id, "closed SSH session");
             true
@@ -428,6 +638,16 @@ async fn run_actor(mut rx: mpsc::Receiver<Command>) {
             }
             Command::LookupInput { session_id, reply } => {
                 let _ = reply.send(state.lookup_input(&session_id));
+            }
+            Command::LookupSftp { session_id, reply } => {
+                let _ = reply.send(state.lookup_sftp(&session_id));
+            }
+            Command::AttachSftp {
+                session_id,
+                client,
+                reply,
+            } => {
+                let _ = reply.send(state.attach_sftp(&session_id, client));
             }
             Command::SetState {
                 session_id,

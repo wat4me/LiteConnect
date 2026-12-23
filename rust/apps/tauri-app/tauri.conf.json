@@ -4,7 +4,8 @@
   "version": "0.1.0",
   "identifier": "com.liteconnect.rust-exp",
   "build": {
-    "frontendDist": "./dist"
+    "devUrl": "http://127.0.0.1:1420",
+    "frontendDist": "./dist-vue"
   },
   "app": {
     "withGlobalTauri": true,
@@ -12,15 +13,16 @@
       {
         "label": "main",
         "title": "LiteConnect — Rust + Tauri v2 Experiment",
-        "width": 1080,
-        "height": 720,
+        "width": 1200,
+        "height": 800,
         "minWidth": 820,
         "minHeight": 560,
-        "resizable": true
+        "resizable": true,
+        "zoomHotkeysEnabled": false
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'"
+      "csp": "default-src 'self' http://127.0.0.1:1420 http://localhost:1420 data: blob:; connect-src 'self' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:1420 ws://localhost:1420 ipc: http://ipc.localhost; script-src 'self' 'unsafe-inline' 'unsafe-eval' http://127.0.0.1:1420 http://localhost:1420; style-src 'self' 'unsafe-inline' http://127.0.0.1:1420 http://localhost:1420; img-src 'self' data: blob: http://127.0.0.1:1420 http://localhost:1420"
     }
   },
   "bundle": {

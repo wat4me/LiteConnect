@@ -1,12 +1,12 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use bytes::Bytes;
-use lc_protocol::{SessionId, TerminalEvent, TerminalSize};
+use lc_protocol::{LcError, LcResult, SessionId, TerminalEvent, TerminalSize};
 use russh::client::Handle;
 use russh::{Channel, ChannelMsg, Disconnect};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
 
@@ -30,6 +30,23 @@ pub trait TerminalEventSink: Send + Sync + std::fmt::Debug + 'static {
 pub enum SessionInput {
     Write(Bytes),
     Resize(TerminalSize),
+    OpenSftpChannel {
+        reply: oneshot::Sender<LcResult<Channel<russh::client::Msg>>>,
+    },
+    OpenExecChannel {
+        command: String,
+        pty: Option<TerminalSize>,
+        reply: oneshot::Sender<LcResult<Channel<russh::client::Msg>>>,
+    },
+    OpenUnixSocket {
+        socket_path: String,
+        reply: oneshot::Sender<LcResult<Channel<russh::client::Msg>>>,
+    },
+    OpenDirectTcpIp {
+        remote_host: String,
+        remote_port: u32,
+        reply: oneshot::Sender<LcResult<Channel<russh::client::Msg>>>,
+    },
     Disconnect,
 }
 
@@ -96,26 +113,14 @@ async fn run_pty_actor(
                 }
             }
             maybe_input = input_rx.recv() => {
-                match maybe_input {
-                    Some(SessionInput::Write(bytes)) => {
-                        if let Err(err) = channel.data(bytes.as_ref()).await {
-                            warn!(%session_id, error = %err, "failed to write PTY input");
-                            close_reason = Some(format!("write failed: {err}"));
-                            break;
-                        }
-                    }
-                    Some(SessionInput::Resize(size)) => {
-                        let cols = size.cols.max(1);
-                        let rows = size.rows.max(1);
-                        if let Err(err) = channel.window_change(cols, rows, 0, 0).await {
-                            warn!(%session_id, cols, rows, error = %err, "failed to resize PTY");
-                        }
-                    }
-                    Some(SessionInput::Disconnect) | None => {
-                        debug!(%session_id, "disconnect requested on input channel");
-                        close_reason = Some("disconnected".to_owned());
-                        break;
-                    }
+                if let Some(reason) = handle_session_input(
+                    &session_id,
+                    maybe_input,
+                    &session_handle,
+                    &channel,
+                ).await {
+                    close_reason = Some(reason);
+                    break;
                 }
             }
             maybe_msg = channel.wait() => {
@@ -175,6 +180,60 @@ async fn run_pty_actor(
     });
 }
 
+async fn handle_session_input(
+    session_id: &SessionId,
+    input: Option<SessionInput>,
+    session_handle: &Handle<SshClientHandler>,
+    channel: &Channel<russh::client::Msg>,
+) -> Option<String> {
+    match input {
+        Some(SessionInput::Write(bytes)) => {
+            if let Err(err) = channel.data(bytes.as_ref()).await {
+                warn!(%session_id, error = %err, "failed to write PTY input");
+                return Some(format!("write failed: {err}"));
+            }
+            None
+        }
+        Some(SessionInput::Resize(size)) => {
+            let cols = size.cols.max(1);
+            let rows = size.rows.max(1);
+            if let Err(err) = channel.window_change(cols, rows, 0, 0).await {
+                warn!(%session_id, cols, rows, error = %err, "failed to resize PTY");
+            }
+            None
+        }
+        Some(SessionInput::OpenSftpChannel { reply }) => {
+            let _ = reply.send(open_sftp_channel(session_handle).await);
+            None
+        }
+        Some(SessionInput::OpenExecChannel {
+            command,
+            pty,
+            reply,
+        }) => {
+            let _ = reply.send(open_exec_channel(session_handle, &command, pty).await);
+            None
+        }
+        Some(SessionInput::OpenUnixSocket { socket_path, reply }) => {
+            let _ = reply.send(open_unix_socket_channel(session_handle, &socket_path).await);
+            None
+        }
+        Some(SessionInput::OpenDirectTcpIp {
+            remote_host,
+            remote_port,
+            reply,
+        }) => {
+            let _ = reply
+                .send(open_direct_tcpip_channel(session_handle, &remote_host, remote_port).await);
+            None
+        }
+        Some(SessionInput::Disconnect) | None => {
+            debug!(%session_id, "disconnect requested on input channel");
+            Some("disconnected".to_owned())
+        }
+    }
+}
+
 fn flush_pending(
     session_id: &SessionId,
     pending: &mut Vec<u8>,
@@ -189,4 +248,77 @@ fn flush_pending(
         session_id: session_id.clone(),
         data_b64,
     })
+}
+
+async fn open_sftp_channel(
+    session_handle: &Handle<SshClientHandler>,
+) -> LcResult<Channel<russh::client::Msg>> {
+    let channel = session_handle
+        .channel_open_session()
+        .await
+        .map_err(|err| LcError::Ssh(format!("failed to open SFTP SSH channel: {err}")))?;
+    channel
+        .request_subsystem(true, "sftp")
+        .await
+        .map_err(|err| LcError::Ssh(format!("failed to start SFTP subsystem: {err}")))?;
+    Ok(channel)
+}
+
+async fn open_exec_channel(
+    session_handle: &Handle<SshClientHandler>,
+    command: &str,
+    pty: Option<TerminalSize>,
+) -> LcResult<Channel<russh::client::Msg>> {
+    let channel = session_handle
+        .channel_open_session()
+        .await
+        .map_err(|err| LcError::Ssh(format!("failed to open SSH exec channel: {err}")))?;
+    if let Some(size) = pty {
+        channel
+            .request_pty(
+                true,
+                "xterm-256color",
+                size.cols.max(1),
+                size.rows.max(1),
+                0,
+                0,
+                &[],
+            )
+            .await
+            .map_err(|err| LcError::Ssh(format!("failed to allocate exec PTY: {err}")))?;
+    }
+    channel
+        .exec(true, command)
+        .await
+        .map_err(|err| LcError::Ssh(format!("failed to start SSH exec command: {err}")))?;
+    Ok(channel)
+}
+
+async fn open_unix_socket_channel(
+    session_handle: &Handle<SshClientHandler>,
+    socket_path: &str,
+) -> LcResult<Channel<russh::client::Msg>> {
+    session_handle
+        .channel_open_direct_streamlocal(socket_path)
+        .await
+        .map_err(|err| {
+            LcError::Ssh(format!(
+                "failed to open SSH streamlocal `{socket_path}`: {err}"
+            ))
+        })
+}
+
+async fn open_direct_tcpip_channel(
+    session_handle: &Handle<SshClientHandler>,
+    remote_host: &str,
+    remote_port: u32,
+) -> LcResult<Channel<russh::client::Msg>> {
+    session_handle
+        .channel_open_direct_tcpip(remote_host, remote_port, "127.0.0.1", 0)
+        .await
+        .map_err(|err| {
+            LcError::Ssh(format!(
+                "failed to open SSH direct-tcpip `{remote_host}:{remote_port}`: {err}"
+            ))
+        })
 }

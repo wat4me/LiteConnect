@@ -60,5 +60,9 @@ install.ps1
 
 # Rust workspace build artifacts
 rust/target/
+rust/apps/tauri-app/dist-vue/
+.vite-tauri-cache/
 *.rs.bk
+!rust/apps/tauri-app/dist/
+!rust/apps/tauri-app/dist/**
 

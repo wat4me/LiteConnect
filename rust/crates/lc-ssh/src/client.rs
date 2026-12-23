@@ -1,9 +1,13 @@
 use lc_protocol::{LcError, LcResult, SshConnectRequest};
-use russh::Channel;
-use russh::client::{self, Handle};
 use russh::keys::{HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate, decode_secret_key};
+use russh::{
+    Channel, Disconnect,
+    client::{self, Handle},
+};
+use serde::Serialize;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use tokio::net::TcpStream;
 use tracing::{debug, info};
 
 use crate::host_key::{HostKeyReject, HostKeyStore, verify_host_key};
@@ -151,6 +155,219 @@ pub(crate) async fn connect_and_open_pty(
         handle: session,
         channel,
     })
+}
+
+/// Structured connection test / diagnostic result aligned with `ConnectionForm.vue`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SshDiagnoseResult {
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latency: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tcp_latency: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ssh_ready_latency: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_latency: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host_key_host: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host_key_port: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host_key_role: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub existing_fingerprint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub new_fingerprint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host_key_unknown: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host_key_base64: Option<String>,
+}
+
+impl SshDiagnoseResult {
+    fn failed(stage: &str, error: String) -> Self {
+        Self {
+            ok: false,
+            latency: None,
+            tcp_latency: None,
+            ssh_ready_latency: None,
+            total_latency: None,
+            stage: Some(stage.to_owned()),
+            error: Some(error),
+            host_key_host: None,
+            host_key_port: None,
+            host_key_role: None,
+            existing_fingerprint: None,
+            new_fingerprint: None,
+            host_key_unknown: None,
+            host_key_base64: None,
+        }
+    }
+}
+
+/// Runs a full non-interactive SSH connectivity test (TCP -> SSH handshake + host key -> auth)
+/// and disconnects cleanly without leaving a session registered.
+pub async fn diagnose_connection(
+    req: &SshConnectRequest,
+    host_key_store: Arc<dyn HostKeyStore>,
+) -> SshDiagnoseResult {
+    let host = req.host.trim();
+    if host.is_empty() {
+        return SshDiagnoseResult::failed("tcp", "SSH host must not be empty".to_owned());
+    }
+    if req.username.trim().is_empty() {
+        return SshDiagnoseResult::failed("auth", "SSH username must not be empty".to_owned());
+    }
+
+    let timeout_secs = req
+        .connect_timeout_secs
+        .unwrap_or(DEFAULT_CONNECT_TIMEOUT_SECS)
+        .max(1);
+    let started = Instant::now();
+
+    // 1. Measure raw TCP reachability.
+    let tcp_started = Instant::now();
+    let tcp_probe = tokio::time::timeout(
+        Duration::from_secs(timeout_secs),
+        TcpStream::connect((host, req.port)),
+    )
+    .await;
+    match tcp_probe {
+        Ok(Ok(stream)) => drop(stream),
+        Ok(Err(err)) => {
+            return SshDiagnoseResult::failed("tcp", format!("TCP connect failed: {err}"));
+        }
+        Err(_) => {
+            return SshDiagnoseResult::failed(
+                "tcp",
+                format!("TCP connect timed out after {timeout_secs}s"),
+            );
+        }
+    }
+    let tcp_ms = u64::try_from(tcp_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+
+    // 2. SSH handshake + strict host-key verification.
+    let ssh_started = Instant::now();
+    let config = Arc::new(client::Config::default());
+    let rejected_host_key: Arc<Mutex<Option<HostKeyReject>>> = Arc::new(Mutex::new(None));
+    let handler = SshClientHandler {
+        host: host.to_owned(),
+        port: req.port,
+        host_key_store,
+        rejected_host_key: Arc::clone(&rejected_host_key),
+    };
+
+    let connect_result = tokio::time::timeout(
+        Duration::from_secs(timeout_secs),
+        client::connect(config, (host, req.port), handler),
+    )
+    .await;
+
+    let mut session = match connect_result {
+        Ok(Ok(handle)) => handle,
+        Ok(Err(err)) => {
+            if let Ok(mut guard) = rejected_host_key.lock()
+                && let Some(reject) = guard.take()
+            {
+                return host_key_reject_to_diagnose(reject, tcp_ms);
+            }
+            return SshDiagnoseResult::failed("ssh", format!("SSH handshake failed: {err}"));
+        }
+        Err(_) => {
+            return SshDiagnoseResult::failed(
+                "ssh",
+                format!("SSH handshake timed out after {timeout_secs}s"),
+            );
+        }
+    };
+
+    // 3. Authentication.
+    if let Err(err) = authenticate_session(&mut session, req).await {
+        let _ = session
+            .disconnect(Disconnect::ByApplication, "diagnose-failed", "en")
+            .await;
+        return SshDiagnoseResult::failed("auth", err.to_string());
+    }
+
+    let ssh_ready_ms = u64::try_from(ssh_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let _ = session
+        .disconnect(Disconnect::ByApplication, "diagnose-ok", "en")
+        .await;
+    let total_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+
+    SshDiagnoseResult {
+        ok: true,
+        latency: Some(total_ms),
+        tcp_latency: Some(tcp_ms),
+        ssh_ready_latency: Some(ssh_ready_ms),
+        total_latency: Some(total_ms),
+        stage: Some("ready".to_owned()),
+        error: None,
+        host_key_host: None,
+        host_key_port: None,
+        host_key_role: None,
+        existing_fingerprint: None,
+        new_fingerprint: None,
+        host_key_unknown: None,
+        host_key_base64: None,
+    }
+}
+
+fn host_key_reject_to_diagnose(reject: HostKeyReject, tcp_ms: u64) -> SshDiagnoseResult {
+    match reject {
+        HostKeyReject::Unknown {
+            host,
+            port,
+            fingerprint,
+        } => SshDiagnoseResult {
+            ok: false,
+            latency: None,
+            tcp_latency: Some(tcp_ms),
+            ssh_ready_latency: None,
+            total_latency: None,
+            stage: Some("host_key".to_owned()),
+            error: Some(format!(
+                "Unknown host key for {host}:{port} ({fingerprint})"
+            )),
+            host_key_host: Some(host),
+            host_key_port: Some(port),
+            host_key_role: Some("target".to_owned()),
+            existing_fingerprint: Some(String::new()),
+            new_fingerprint: Some(fingerprint.clone()),
+            host_key_unknown: Some(true),
+            host_key_base64: Some(fingerprint),
+        },
+        HostKeyReject::Mismatch {
+            host,
+            port,
+            expected_fingerprint,
+            actual_fingerprint,
+        } => SshDiagnoseResult {
+            ok: false,
+            latency: None,
+            tcp_latency: Some(tcp_ms),
+            ssh_ready_latency: None,
+            total_latency: None,
+            stage: Some("host_key".to_owned()),
+            error: Some(format!(
+                "Host key mismatch for {host}:{port}: expected {expected_fingerprint}, got {actual_fingerprint}"
+            )),
+            host_key_host: Some(host),
+            host_key_port: Some(port),
+            host_key_role: Some("target".to_owned()),
+            existing_fingerprint: Some(expected_fingerprint),
+            new_fingerprint: Some(actual_fingerprint.clone()),
+            host_key_unknown: Some(false),
+            host_key_base64: Some(actual_fingerprint),
+        },
+        HostKeyReject::StoreError(msg) => SshDiagnoseResult::failed("host_key", msg),
+    }
 }
 
 async fn authenticate_session(

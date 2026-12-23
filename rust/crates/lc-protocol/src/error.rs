@@ -18,6 +18,7 @@ pub enum ErrorCode {
     HostKeyMismatch,
     AuthFailed,
     ConnectTimeout,
+    TransferCancelled,
     SshFailure,
     Internal,
 }
@@ -72,6 +73,9 @@ pub enum LcError {
     #[error("ssh connection timed out: {0}")]
     ConnectTimeout(String),
 
+    #[error("transfer `{0}` was cancelled")]
+    TransferCancelled(String),
+
     #[error("ssh error: {0}")]
     Ssh(String),
 
@@ -94,6 +98,7 @@ impl LcError {
             Self::HostKeyMismatch { .. } => ErrorCode::HostKeyMismatch,
             Self::AuthFailed(_) => ErrorCode::AuthFailed,
             Self::ConnectTimeout(_) => ErrorCode::ConnectTimeout,
+            Self::TransferCancelled(_) => ErrorCode::TransferCancelled,
             Self::Ssh(_) => ErrorCode::SshFailure,
             Self::Internal(_) => ErrorCode::Internal,
         }

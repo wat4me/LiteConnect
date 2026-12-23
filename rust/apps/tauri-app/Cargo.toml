@@ -5,12 +5,20 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+default = []
+custom-protocol = ["tauri/custom-protocol"]
+
 [build-dependencies]
 tauri-build.workspace = true
 
 [dependencies]
 base64.workspace = true
 bytes.workspace = true
+lc-ai.workspace = true
+lc-db.workspace = true
+lc-docker.workspace = true
+lc-mcp.workspace = true
 lc-protocol.workspace = true
 lc-ssh.workspace = true
 lc-store.workspace = true
