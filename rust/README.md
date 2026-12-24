@@ -23,7 +23,8 @@ rust/
 │   ├── lc-ai/             # reqwest 多协议流式 SSE 引擎 (OpenAI Chat / Responses / Anthropic) + 模型发现/测试
 │   └── lc-mcp/            # 内嵌 Axum HTTP MCP JSON-RPC 2.0 网关 + 原生 tree-sitter-bash AST 分类器
 └── apps/
-    └── tauri-app/         # Tauri v2 极薄桌面壳 (默认内置离线工作台; 支持挂载完整 Vue 3 前端)
+    ├── tauri-app/         # Tauri v2 极薄桌面壳 (WebView2 + 完整 Vue 3 前端, ~18.28 MB / ~500 MB 内存)
+    └── native-app/        # 纯 Rust 原生 GPU 客户端 (eframe/egui + vt100 自绘终端, 零 Chromium, ~10.14 MB / ~30–60 MB 内存)
 ```
 
 ## 常用命令

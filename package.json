@@ -33,7 +33,8 @@
     "electron:build": "npm run build && node scripts/package-desktop.cjs",
     "tauri:dev": "node scripts/tauri-dev.mjs",
     "tauri:build": "node scripts/tauri-build.mjs",
-    "tauri:measure": "node scripts/tauri-measure.mjs"
+    "tauri:measure": "node scripts/tauri-measure.mjs",
+    "native:run": "cargo run --manifest-path rust/Cargo.toml --release -p liteconnect-native"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.3",

@@ -9,6 +9,7 @@ members = [
   "crates/lc-ai",
   "crates/lc-mcp",
   "apps/tauri-app",
+  "apps/native-app",
 ]
 
 [workspace.package]
@@ -16,7 +17,7 @@ version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-only"
 authors = ["LiteConnect"]
-rust-version = "1.90"
+rust-version = "1.95"
 
 [workspace.dependencies]
 lc-protocol = { path = "crates/lc-protocol" }
@@ -32,6 +33,15 @@ axum = "0.8"
 base64 = "0.22"
 bytes = "1"
 criterion = { version = "0.5", features = ["async_tokio"] }
+dirs = "6"
+eframe = { version = "0.38", default-features = false, features = [
+  "glow",
+  "default_fonts",
+  "clipboard",
+  "links",
+  "x11",
+  "wayland",
+] }
 futures-util = "0.3"
 reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "native-tls"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
@@ -73,6 +83,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 tree-sitter = "0.27"
 tree-sitter-bash = "0.25"
 uuid = { version = "1", features = ["v4", "serde"] }
+vt100 = "0.18"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
 
 [workspace.lints.rust]
