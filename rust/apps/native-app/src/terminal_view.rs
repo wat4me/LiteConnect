@@ -1,17 +1,18 @@
 use crate::theme::{ACCENT, BG_TERMINAL, TEXT_PRIMARY, vt_color_to_egui};
 use bytes::Bytes;
-use eframe::egui::{self, Align2, Color32, Event, FontId, Key, Pos2, Rect, Sense, Stroke, Vec2};
+use eframe::egui::{self, Align2, Color32, Event, FontId, Key, Pos2, Rect, Sense, Vec2};
 use std::num::NonZeroU16;
 
 const SCROLLBACK_LINES: usize = 5000;
 
-/// GPU-rendered VT100/ANSI terminal widget backed by `vt100::Parser` + `egui::Painter`.
+/// GPU-rendered VT100/ANSI terminal widget styled to match `LiteConnect`'s Clay Dark xterm surface.
 pub struct NativeTerminal {
     parser: vt100::Parser,
     cols: u16,
     rows: u16,
     font_size: f32,
     scroll_offset: usize,
+    selection: Option<((u16, u16), (u16, u16))>,
 }
 
 impl NativeTerminal {
@@ -22,8 +23,9 @@ impl NativeTerminal {
             parser: vt100::Parser::new(safe_rows, safe_cols, SCROLLBACK_LINES),
             cols: safe_cols.get(),
             rows: safe_rows.get(),
-            font_size: 14.5,
+            font_size: 14.0,
             scroll_offset: 0,
+            selection: None,
         }
     }
 
@@ -34,8 +36,45 @@ impl NativeTerminal {
         }
     }
 
-    /// Renders the terminal grid, captures keyboard/IME/paste/scroll events, and returns
+    fn selected_text(&self) -> Option<String> {
+        let (a, b) = self.selection?;
+        let (start, end) = if a <= b { (a, b) } else { (b, a) };
+        if start == end {
+            return None;
+        }
+        let screen = self.parser.screen();
+        let mut out = String::new();
+        for row in start.0..=end.0 {
+            let c_start = if row == start.0 { start.1 } else { 0 };
+            let c_end = if row == end.0 {
+                end.1
+            } else {
+                self.cols.saturating_sub(1)
+            };
+            let mut line = String::new();
+            for col in c_start..=c_end {
+                if let Some(cell) = screen.cell(row, col)
+                    && !cell.is_wide_continuation()
+                {
+                    let txt = cell.contents();
+                    if txt.is_empty() {
+                        line.push(' ');
+                    } else {
+                        line.push_str(txt);
+                    }
+                }
+            }
+            out.push_str(line.trim_end());
+            if row < end.0 {
+                out.push('\n');
+            }
+        }
+        (!out.is_empty()).then_some(out)
+    }
+
+    /// Renders the terminal grid, captures keyboard/paste/selection/scroll events, and returns
     /// `(outbound_input_bytes, optional_new_size)`.
+    #[allow(clippy::too_many_lines)]
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -51,14 +90,17 @@ impl NativeTerminal {
         let (rect, response) = ui.allocate_exact_size(avail, Sense::click_and_drag());
         if response.clicked() {
             response.request_focus();
+            self.selection = None;
         }
         if is_focused_pane && !ui.ctx().egui_wants_keyboard_input() {
             response.request_focus();
         }
 
+        let pad_x = 12.0;
+        let pad_y = 8.0;
+        let origin = Pos2::new(rect.min.x + pad_x, rect.min.y + pad_y);
+
         // Compute dynamic terminal grid size from viewport pixels.
-        let pad_x = 8.0;
-        let pad_y = 6.0;
         let inner_w = (rect.width() - pad_x * 2.0).max(cell_w * 20.0);
         let inner_h = (rect.height() - pad_y * 2.0).max(cell_h * 5.0);
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
@@ -74,6 +116,28 @@ impl NativeTerminal {
                 self.parser.set_size(r, c);
             }
             resized = Some((u32::from(target_cols), u32::from(target_rows)));
+        }
+
+        // Mouse drag text selection.
+        let pos_to_cell = |pos: Pos2| -> (u16, u16) {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let col = (((pos.x - origin.x) / cell_w).floor().max(0.0) as u16)
+                .min(self.cols.saturating_sub(1));
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let row = (((pos.y - origin.y) / cell_h).floor().max(0.0) as u16)
+                .min(self.rows.saturating_sub(1));
+            (row, col)
+        };
+        if response.drag_started()
+            && let Some(pos) = response.interact_pointer_pos()
+        {
+            let cell = pos_to_cell(pos);
+            self.selection = Some((cell, cell));
+        } else if response.dragged()
+            && let Some(pos) = response.interact_pointer_pos()
+            && let Some((start, _)) = self.selection
+        {
+            self.selection = Some((start, pos_to_cell(pos)));
         }
 
         // Handle scrollback mouse wheel.
@@ -96,25 +160,42 @@ impl NativeTerminal {
             }
         }
 
-        // Handle keyboard / text / paste when terminal has focus.
+        // Handle keyboard / text / copy / paste when terminal has focus.
         if response.has_focus() || is_focused_pane {
             let events = ui.input(|i| i.events.clone());
             for ev in events {
+                if let Event::Key {
+                    key: Key::C,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } = ev
+                    && modifiers.ctrl
+                    && modifiers.shift
+                {
+                    if let Some(text) = self.selected_text() {
+                        ui.ctx().copy_text(text);
+                    }
+                    continue;
+                }
                 if let Some(bytes) = translate_event(&ev) {
                     if self.scroll_offset > 0 {
                         self.scroll_offset = 0;
                         self.parser.screen_mut().set_scrollback(0);
                     }
+                    self.selection = None;
                     outbound.push(bytes);
                 }
             }
         }
 
-        // Paint terminal background + cells.
+        // Paint terminal background + selection + cells.
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 4.0, BG_TERMINAL);
+        painter.rect_filled(rect, 0.0, BG_TERMINAL);
 
-        let origin = Pos2::new(rect.min.x + pad_x, rect.min.y + pad_y);
+        let normalized_sel = self
+            .selection
+            .map(|(a, b)| if a <= b { (a, b) } else { (b, a) });
         let screen = self.parser.screen();
         let (cursor_row, cursor_col) = screen.cursor_position();
 
@@ -122,11 +203,20 @@ impl NativeTerminal {
             #[allow(clippy::cast_precision_loss)]
             let y = origin.y + f32::from(row) * cell_h;
             paint_row(
-                &painter, screen, row, self.cols, origin.x, y, cell_w, cell_h, &font_id,
+                &painter,
+                screen,
+                row,
+                self.cols,
+                origin.x,
+                y,
+                cell_w,
+                cell_h,
+                &font_id,
+                normalized_sel,
             );
         }
 
-        // Paint cursor when at live bottom and cursor is visible.
+        // Paint bar cursor (matching LiteConnect's 2px bar cursor).
         if self.scroll_offset == 0
             && !screen.hide_cursor()
             && cursor_row < self.rows
@@ -141,7 +231,7 @@ impl NativeTerminal {
         }
 
         if self.scroll_offset > 0 {
-            let badge_pos = Pos2::new(rect.max.x - 12.0, rect.min.y + 10.0);
+            let badge_pos = Pos2::new(rect.max.x - 14.0, rect.min.y + 10.0);
             painter.text(
                 badge_pos,
                 Align2::RIGHT_TOP,
@@ -151,13 +241,6 @@ impl NativeTerminal {
             );
         }
 
-        painter.rect_stroke(
-            rect,
-            4.0,
-            Stroke::new(1.0, Color32::from_rgb(0x33, 0x2f, 0x2b)),
-            egui::StrokeKind::Inside,
-        );
-
         (outbound, resized)
     }
 }
@@ -165,7 +248,7 @@ impl NativeTerminal {
 fn measure_cell(ui: &egui::Ui, font_id: &FontId) -> (f32, f32) {
     ui.fonts_mut(|fonts| {
         let w = fonts.glyph_width(font_id, 'W').max(7.0);
-        let h = (fonts.row_height(font_id) * 1.12).max(15.0);
+        let h = (fonts.row_height(font_id) * 1.16).max(16.0);
         (w, h)
     })
 }
@@ -181,10 +264,12 @@ fn paint_row(
     cell_w: f32,
     cell_h: f32,
     font_id: &FontId,
+    selection: Option<((u16, u16), (u16, u16))>,
 ) {
     let mut run_text = String::new();
     let mut run_start_col: u16 = 0;
     let mut run_fg = TEXT_PRIMARY;
+    let sel_bg = Color32::from_rgba_unmultiplied(0xde, 0xa1, 0x7b, 0x48);
 
     let flush_run = |text: &mut String, start_col: u16, fg: Color32| {
         if text.is_empty() {
@@ -210,6 +295,9 @@ fn paint_row(
             continue;
         }
 
+        let is_selected = selection
+            .is_some_and(|(start, end)| (row, col) >= start && (row, col) <= end && start != end);
+
         let mut fg = vt_color_to_egui(cell.fgcolor(), TEXT_PRIMARY);
         let mut bg = vt_color_to_egui(cell.bgcolor(), BG_TERMINAL);
         if cell.inverse() {
@@ -219,14 +307,14 @@ fn paint_row(
             fg = Color32::from_rgba_unmultiplied(fg.r(), fg.g(), fg.b(), 165);
         }
 
-        if bg != BG_TERMINAL {
+        if is_selected || bg != BG_TERMINAL {
             #[allow(clippy::cast_precision_loss)]
             let bx = origin_x + f32::from(col) * cell_w;
             let width_mult = if cell.is_wide() { 2.0 } else { 1.0 };
             painter.rect_filled(
                 Rect::from_min_size(Pos2::new(bx, y), Vec2::new(cell_w * width_mult, cell_h)),
                 0.0,
-                bg,
+                if is_selected { sel_bg } else { bg },
             );
         }
 

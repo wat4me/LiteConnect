@@ -3652,6 +3652,7 @@ dependencies = [
  "dirs",
  "eframe",
  "lc-docker",
+ "lc-mcp",
  "lc-protocol",
  "lc-ssh",
  "lc-store",

@@ -2,6 +2,7 @@
 
 mod app;
 mod backend;
+mod icons;
 mod terminal_view;
 mod theme;
 

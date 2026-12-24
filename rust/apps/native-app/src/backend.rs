@@ -3,13 +3,14 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use bytes::Bytes;
 use eframe::egui;
 use lc_docker::{DockerAvailability, DockerContainerAction, DockerContainerSummary, DockerService};
+use lc_mcp::{McpServerHandle, McpServerStatus};
 use lc_protocol::{
-    Connection, LcError, LcResult, SessionId, SessionSnapshot, SftpEntry, SshConnectRequest,
+    Connection, Group, LcError, LcResult, SessionId, SessionSnapshot, SftpEntry, SshConnectRequest,
     TerminalEvent, TerminalSize, TransferEvent, TransferOptions,
 };
 use lc_ssh::{
     HostKeyStore, MonitorData, MonitorEventSink, MonitorService, SessionRegistry,
-    TerminalEventSink, TransferEventSink, TransferTracker,
+    TerminalEventSink, TransferEventSink, TransferTracker, diagnose_connection,
 };
 use lc_store::{AppDatabase, DB_FILE_NAME, ElectronCompatibleProtector, SecretProtector};
 use std::path::PathBuf;
@@ -59,6 +60,7 @@ pub enum UiEvent {
         connection_id: String,
         data: MonitorData,
     },
+    McpStatusUpdated(McpServerStatus),
     StatusNotice(String),
 }
 
@@ -167,6 +169,7 @@ pub struct NativeBackend {
     pub docker: DockerService,
     pub monitor: MonitorService,
     pub transfers: TransferTracker,
+    pub mcp_server: Arc<Mutex<Option<McpServerHandle>>>,
     pub ui_tx: mpsc::UnboundedSender<UiEvent>,
     pub ui_rx: mpsc::UnboundedReceiver<UiEvent>,
     sys: System,
@@ -201,6 +204,7 @@ impl NativeBackend {
             docker,
             monitor,
             transfers,
+            mcp_server: Arc::new(Mutex::new(None)),
             ui_tx,
             ui_rx,
             sys: System::new(),
@@ -224,12 +228,27 @@ impl NativeBackend {
             .unwrap_or_default()
     }
 
+    pub fn list_groups(&self) -> Vec<Group> {
+        self.db
+            .lock()
+            .ok()
+            .and_then(|db| db.list_groups().ok())
+            .unwrap_or_default()
+    }
+
     pub fn save_connection(&self, conn: &Connection) -> LcResult<()> {
         let db = self
             .db
             .lock()
             .map_err(|_| LcError::Internal("db lock poisoned".to_owned()))?;
         db.save_connection_sealed(conn, self.secrets.as_ref())
+    }
+
+    pub fn toggle_pin(&self, conn: &Connection) -> LcResult<()> {
+        let mut next = conn.clone();
+        next.pinned = Some(!conn.pinned.unwrap_or(false));
+        next.profile.password.clear();
+        self.save_connection(&next)
     }
 
     pub fn delete_connection(&self, id: &str) -> LcResult<bool> {
@@ -247,6 +266,60 @@ impl NativeBackend {
             .map_err(|_| LcError::Internal("db lock poisoned".to_owned()))?;
         let _ = db.trust_known_host(host, port, fingerprint)?;
         Ok(())
+    }
+
+    pub fn test_saved_connection(&self, connection_id: String, ctx: egui::Context) {
+        let db = Arc::clone(&self.db);
+        let secrets = Arc::clone(&self.secrets);
+        let host_keys = Arc::clone(&self.host_keys);
+        let tx = self.ui_tx.clone();
+        self.rt.spawn(async move {
+            let conn = {
+                let guard = db.lock().ok();
+                guard.and_then(|d| {
+                    d.get_connection_unsealed(&connection_id, secrets.as_ref())
+                        .ok()
+                        .flatten()
+                })
+            };
+            let Some(conn) = conn else {
+                let _ = tx.send(UiEvent::StatusNotice(
+                    "测试失败：找不到连接或解密失败".to_owned(),
+                ));
+                ctx.request_repaint();
+                return;
+            };
+            let req = SshConnectRequest {
+                connection_id: Some(conn.profile.id.clone()),
+                host: conn.profile.host,
+                port: conn.profile.port,
+                username: conn.profile.username,
+                password: (!conn.profile.password.is_empty()).then_some(conn.profile.password),
+                private_key: conn.profile.private_key,
+                passphrase: None,
+                cols: 80,
+                rows: 24,
+                keepalive_interval_secs: Some(0),
+                connect_timeout_secs: Some(10),
+            };
+            let res = diagnose_connection(&req, host_keys).await;
+            let msg = if res.ok {
+                format!(
+                    "测试成功 · {} (总耗时 {} ms / TCP {} ms)",
+                    conn.profile.name,
+                    res.total_latency.unwrap_or(0),
+                    res.tcp_latency.unwrap_or(0)
+                )
+            } else {
+                format!(
+                    "测试失败 ({})：{}",
+                    res.stage.unwrap_or_else(|| "ssh".to_owned()),
+                    res.error.unwrap_or_else(|| "unknown error".to_owned())
+                )
+            };
+            let _ = tx.send(UiEvent::StatusNotice(msg));
+            ctx.request_repaint();
+        });
     }
 
     pub fn connect_saved(&self, connection_id: String, cols: u32, rows: u32, ctx: egui::Context) {
@@ -488,7 +561,48 @@ impl NativeBackend {
         self.monitor.stop(connection_id);
     }
 
+    pub fn toggle_mcp(&self, enable: bool, port: u16, ctx: egui::Context) {
+        let holder = Arc::clone(&self.mcp_server);
+        let ssh = self.ssh.clone();
+        let tx = self.ui_tx.clone();
+        self.rt.spawn(async move {
+            if !enable {
+                if let Ok(mut guard) = holder.lock()
+                    && let Some(h) = guard.take()
+                {
+                    h.stop();
+                }
+                let _ = tx.send(UiEvent::McpStatusUpdated(McpServerStatus {
+                    running: false,
+                    url: String::new(),
+                    port,
+                    token: String::new(),
+                }));
+                ctx.request_repaint();
+                return;
+            }
+            match lc_mcp::start_mcp_server(port, None, ssh).await {
+                Ok(handle) => {
+                    let status = handle.status();
+                    if let Ok(mut guard) = holder.lock() {
+                        *guard = Some(handle);
+                    }
+                    let _ = tx.send(UiEvent::McpStatusUpdated(status));
+                }
+                Err(err) => {
+                    let _ = tx.send(UiEvent::StatusNotice(format!("启动 MCP 失败: {err}")));
+                }
+            }
+            ctx.request_repaint();
+        });
+    }
+
     pub fn shutdown(&self) {
+        if let Ok(mut guard) = self.mcp_server.lock()
+            && let Some(h) = guard.take()
+        {
+            h.stop();
+        }
         self.monitor.shutdown_all();
         self.docker.shutdown_all();
         let ssh = self.ssh.clone();
