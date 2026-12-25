@@ -93,7 +93,7 @@ mod tests {
         assert_eq!(tabs.selected("A"), Some(&a));
         assert_eq!(tabs.open("A", &d), 3);
         tabs.close("A", &a);
-        assert_eq!(tabs.iter().next().unwrap().active, d);
+        assert_eq!(tabs.iter().next().map(|t| &t.active), Some(&d));
         tabs.close("A", &d);
         assert_eq!(tabs.iter().count(), 1);
         assert_eq!(tabs.selected("B"), Some(&b));

@@ -37,12 +37,20 @@ pub(crate) enum InputId {
     DbNavSearch,
     DbTableFilter,
     DbResultFilter,
+    DbFilterValue,
+    DbCellEdit,
+    DbTabRename,
+    DbPickerSearch,
+    DbPageJump,
+    DbCreateDbName,
     DbModalName,
+    DbModalGroup,
     DbModalHost,
     DbModalPort,
     DbModalUser,
     DbModalPassword,
     DbModalDatabase,
+    DbModalUrlImport,
 }
 
 #[allow(clippy::too_many_lines)]
@@ -268,22 +276,21 @@ pub(crate) fn init_inputs(
     );
 
     // Database
-    let db_sql = app.db_ui.sql_input.clone();
     reg(
         InputId::DbSql,
         cx.new(|cx| {
             let mut t = TextInput::new(cx, "输入 SQL 查询，Ctrl+Enter 执行…")
                 .with_monospace(true)
                 .with_multiline(true)
-                .with_height(100.0);
-            t.set_value(db_sql, cx);
+                .with_fill_height(true);
+            t.set_value("SELECT 1;", cx);
             t
         }),
     );
     reg(
         InputId::DbNavSearch,
         cx.new(|cx| {
-            TextInput::new(cx, "搜索库或表名…")
+            TextInput::new(cx, "搜索连接、库或表名…")
                 .with_icon("icons/search.svg")
                 .with_compact(true)
         }),
@@ -291,7 +298,7 @@ pub(crate) fn init_inputs(
     reg(
         InputId::DbTableFilter,
         cx.new(|cx| {
-            TextInput::new(cx, "WHERE 条件，回车筛选…")
+            TextInput::new(cx, "附加 WHERE 条件，回车筛选…")
                 .with_compact(true)
                 .with_monospace(true)
         }),
@@ -305,8 +312,58 @@ pub(crate) fn init_inputs(
         }),
     );
     reg(
+        InputId::DbFilterValue,
+        cx.new(|cx| {
+            TextInput::new(cx, "筛选值，回车添加…")
+                .with_compact(true)
+                .with_monospace(true)
+        }),
+    );
+    reg(
+        InputId::DbCellEdit,
+        cx.new(|cx| {
+            TextInput::new(cx, "NULL")
+                .with_compact(true)
+                .with_monospace(true)
+                .with_clearable(false)
+        }),
+    );
+    reg(
+        InputId::DbTabRename,
+        cx.new(|cx| {
+            TextInput::new(cx, "查询标签名称…")
+                .with_compact(true)
+                .with_clearable(false)
+        }),
+    );
+    reg(
+        InputId::DbPickerSearch,
+        cx.new(|cx| {
+            TextInput::new(cx, "搜索数据库…")
+                .with_icon("icons/search.svg")
+                .with_compact(true)
+        }),
+    );
+    reg(
+        InputId::DbPageJump,
+        cx.new(|cx| {
+            TextInput::new(cx, "页码")
+                .with_compact(true)
+                .with_monospace(true)
+                .with_clearable(false)
+        }),
+    );
+    reg(
+        InputId::DbCreateDbName,
+        cx.new(|cx| TextInput::new(cx, "例如 app_db").with_monospace(true)),
+    );
+    reg(
         InputId::DbModalName,
         cx.new(|cx| TextInput::new(cx, "如 业务主库")),
+    );
+    reg(
+        InputId::DbModalGroup,
+        cx.new(|cx| TextInput::new(cx, "可选分组，如 生产环境")),
     );
     reg(
         InputId::DbModalHost,
@@ -314,7 +371,11 @@ pub(crate) fn init_inputs(
     );
     reg(
         InputId::DbModalPort,
-        cx.new(|cx| TextInput::new(cx, "3306").with_monospace(true)),
+        cx.new(|cx| {
+            TextInput::new(cx, "3306")
+                .with_monospace(true)
+                .with_clearable(false)
+        }),
     );
     reg(
         InputId::DbModalUser,
@@ -326,7 +387,14 @@ pub(crate) fn init_inputs(
     );
     reg(
         InputId::DbModalDatabase,
-        cx.new(|cx| TextInput::new(cx, "可选默认库名").with_monospace(true)),
+        cx.new(|cx| TextInput::new(cx, "默认数据库名称").with_monospace(true)),
+    );
+    reg(
+        InputId::DbModalUrlImport,
+        cx.new(|cx| {
+            TextInput::new(cx, "mysql://user:pass@host:3306/db 或 postgres://...")
+                .with_monospace(true)
+        }),
     );
 
     for (id, entity) in items {
@@ -404,16 +472,28 @@ fn on_input_event(
                 InputId::AiBaseUrl => app.ai_profile.base_url.clone_from(val),
                 InputId::AiModel => app.ai_profile.model.clone_from(val),
                 InputId::AiApiKey => app.ai_profile.api_key.clone_from(val),
-                InputId::DbSql => app.db_ui.sql_input.clone_from(val),
+                InputId::DbSql => app.set_active_db_sql(val.clone()),
                 InputId::DbNavSearch => app.db_ui.nav_search.clone_from(val),
-                InputId::DbTableFilter => app.db_ui.table_filter.clone_from(val),
-                InputId::DbResultFilter => app.db_ui.result_filter.clone_from(val),
+                InputId::DbTableFilter => app.set_active_db_table_where(val.clone()),
+                InputId::DbResultFilter => app.set_active_db_result_filter(val.clone()),
+                InputId::DbFilterValue => app.set_active_db_filter_value(val.clone()),
+                InputId::DbCellEdit => app.set_active_db_cell_edit_draft(val.clone()),
+                InputId::DbTabRename => app.db_ui.rename_draft.clone_from(val),
+                InputId::DbPickerSearch => app.set_active_db_picker_filter(val.clone()),
+                InputId::DbPageJump => app.db_ui.page_jump_draft.clone_from(val),
+                InputId::DbCreateDbName => {
+                    if let Some(m) = &mut app.db_ui.create_db_modal {
+                        m.name.clone_from(val);
+                    }
+                }
                 InputId::DbModalName => app.db_ui.modal.name.clone_from(val),
+                InputId::DbModalGroup => app.db_ui.modal.group.clone_from(val),
                 InputId::DbModalHost => app.db_ui.modal.host.clone_from(val),
                 InputId::DbModalPort => app.db_ui.modal.port.clone_from(val),
                 InputId::DbModalUser => app.db_ui.modal.username.clone_from(val),
                 InputId::DbModalPassword => app.db_ui.modal.password.clone_from(val),
                 InputId::DbModalDatabase => app.db_ui.modal.database.clone_from(val),
+                InputId::DbModalUrlImport => app.db_ui.modal.url_import.clone_from(val),
             }
             cx.notify();
         }
@@ -443,12 +523,35 @@ fn on_input_event(
                     app.blur_inputs(window, cx);
                 }
                 InputId::DbModalName
+                | InputId::DbModalGroup
                 | InputId::DbModalHost
                 | InputId::DbModalPort
                 | InputId::DbModalUser
                 | InputId::DbModalPassword
                 | InputId::DbModalDatabase => {
                     app.commit_db_connection_modal();
+                    app.blur_inputs(window, cx);
+                }
+                InputId::DbModalUrlImport => {
+                    app.apply_db_modal_url_import(cx);
+                }
+                InputId::DbCreateDbName => {
+                    app.submit_create_database();
+                    app.blur_inputs(window, cx);
+                }
+                InputId::DbTabRename => {
+                    app.commit_rename_db_tab();
+                    app.blur_inputs(window, cx);
+                }
+                InputId::DbCellEdit => {
+                    app.commit_db_cell_edit();
+                    app.blur_inputs(window, cx);
+                }
+                InputId::DbFilterValue => {
+                    app.add_active_db_column_filter(cx);
+                }
+                InputId::DbPageJump => {
+                    app.jump_active_db_page(cx);
                     app.blur_inputs(window, cx);
                 }
                 InputId::SftpPath => {
@@ -484,6 +587,7 @@ fn on_input_event(
                 }
                 InputId::DbSql => app.execute_current_sql(),
                 InputId::DbTableFilter => app.apply_db_table_filter(),
+                InputId::DbPickerSearch => app.pick_single_matching_db(cx),
                 _ => app.blur_inputs(window, cx),
             }
             cx.notify();
@@ -497,7 +601,8 @@ fn on_input_event(
                 InputId::ModalPassword => Some(InputId::ModalPrivateKey),
                 InputId::ModalPrivateKey => Some(InputId::ModalNote),
                 InputId::ModalNote => Some(InputId::ModalName),
-                InputId::DbModalName => Some(InputId::DbModalHost),
+                InputId::DbModalName => Some(InputId::DbModalGroup),
+                InputId::DbModalGroup => Some(InputId::DbModalHost),
                 InputId::DbModalHost => Some(InputId::DbModalPort),
                 InputId::DbModalPort => Some(InputId::DbModalUser),
                 InputId::DbModalUser => Some(InputId::DbModalPassword),
@@ -512,11 +617,20 @@ fn on_input_event(
             }
         }
         TextInputEvent::Escape => {
-            if app.conn_modal.open || app.db_ui.modal.open {
+            if app.conn_modal.open || app.db_ui.modal.open || app.db_ui.create_db_modal.is_some() || app.db_ui.drop_confirm_modal.is_some() {
                 app.dismiss_connection_form(window, cx);
                 return;
             }
             match id {
+                InputId::DbTabRename => {
+                    app.cancel_rename_db_tab();
+                }
+                InputId::DbCellEdit => {
+                    app.cancel_db_cell_edit();
+                }
+                InputId::DbPickerSearch => {
+                    app.close_active_db_popovers();
+                }
                 InputId::SftpFilter => return app.close_sftp_search(window, cx),
                 InputId::SftpPath => app.sftp_path_editing = false,
                 InputId::SftpMkdir => app.sftp_mkdir_open = false,
@@ -622,7 +736,9 @@ impl LiteConnectGpuiApp {
     }
 
     pub(crate) fn sync_db_modal_inputs(&self, cx: &mut Context<Self>) {
+        let is_edit = self.db_ui.modal.editing_id.is_some();
         self.set_input_value(InputId::DbModalName, self.db_ui.modal.name.clone(), cx);
+        self.set_input_value(InputId::DbModalGroup, self.db_ui.modal.group.clone(), cx);
         self.set_input_value(InputId::DbModalHost, self.db_ui.modal.host.clone(), cx);
         self.set_input_value(InputId::DbModalPort, self.db_ui.modal.port.clone(), cx);
         self.set_input_value(InputId::DbModalUser, self.db_ui.modal.username.clone(), cx);
@@ -631,9 +747,28 @@ impl LiteConnectGpuiApp {
             self.db_ui.modal.password.clone(),
             cx,
         );
+        self.set_input_placeholder(
+            InputId::DbModalPassword,
+            if is_edit {
+                "留空保留已保存密码"
+            } else {
+                "密码"
+            },
+            cx,
+        );
         self.set_input_value(
             InputId::DbModalDatabase,
             self.db_ui.modal.database.clone(),
+            cx,
+        );
+        self.set_input_value(
+            InputId::DbModalUrlImport,
+            self.db_ui.modal.url_import.clone(),
+            cx,
+        );
+        self.set_input_masked(
+            InputId::DbModalPassword,
+            !self.db_ui.modal.show_password,
             cx,
         );
     }

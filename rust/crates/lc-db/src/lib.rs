@@ -10,6 +10,6 @@ pub use manager::DatabaseManager;
 pub use types::{
     DbBrowseOptions, DbCancelResult, DbColumnFilter, DbColumnInfo, DbConnectionConfig, DbDropReply,
     DbDropResult, DbDropTarget, DbEngine, DbErrorPayload, DbIndexInfo, DbQueryOptions,
-    DbQueryReply, DbQueryResult, DbSessionInfo, DbTableBrowseResult, DbTableInfo,
-    DbTestConnectionResult,
+    DbQueryReply, DbQueryResult, DbScriptProgress, DbSessionInfo, DbTableBrowseResult,
+    DbTableInfo, DbTestConnectionResult,
 };

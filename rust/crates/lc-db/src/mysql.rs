@@ -1,14 +1,18 @@
 use crate::decode::decode_mysql_rows;
 use crate::sql_util::{
-    build_order_clause, build_where_clause, looks_like_result_query, quote_mysql_ident,
+    build_order_clause, build_where_clause, format_sql_value, looks_like_result_query,
+    quote_mysql_ident,
 };
 use crate::types::{
     DbBrowseOptions, DbColumnInfo, DbConnectionConfig, DbDropResult, DbDropTarget, DbEngine,
     DbIndexInfo, DbQueryOptions, DbQueryResult, DbTableBrowseResult, DbTableInfo,
 };
 use lc_protocol::{LcError, LcResult};
+use serde_json::Value;
 use sqlx::Row;
-use sqlx::mysql::{MySqlConnectOptions, MySqlPool, MySqlPoolOptions, MySqlSslMode};
+use sqlx::mysql::{
+    MySqlConnectOptions, MySqlConnection, MySqlPool, MySqlPoolOptions, MySqlSslMode,
+};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
@@ -247,20 +251,20 @@ pub async fn browse_table(
     })
 }
 
-pub async fn execute_query(
-    pool: &MySqlPool,
+pub async fn execute_query_on_conn(
+    conn: &mut MySqlConnection,
     sql: &str,
     options: &DbQueryOptions,
 ) -> LcResult<DbQueryResult> {
     let started = Instant::now();
     let max_rows = options.max_rows.unwrap_or(1000).clamp(1, 20_000);
-    let mut conn = pool.acquire().await.map_err(map_sqlx_err)?;
 
-    if let Some(db) = options
-        .database
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    if options.tx_id.is_none()
+        && let Some(db) = options
+            .database
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
     {
         let use_sql = format!("USE {}", quote_mysql_ident(db));
         let _ = sqlx::query(&use_sql).execute(&mut *conn).await;
@@ -298,6 +302,124 @@ pub async fn execute_query(
             has_result_set: false,
         })
     }
+}
+
+pub async fn execute_query(
+    pool: &MySqlPool,
+    sql: &str,
+    options: &DbQueryOptions,
+) -> LcResult<DbQueryResult> {
+    let mut conn = pool.acquire().await.map_err(map_sqlx_err)?;
+    execute_query_on_conn(&mut conn, sql, options).await
+}
+
+pub async fn insert_row(
+    pool: &MySqlPool,
+    database: &str,
+    table: &str,
+    values: &BTreeMap<String, Value>,
+) -> LcResult<u64> {
+    if values.is_empty() {
+        return Err(LcError::InvalidInput("插入数据不能为空".to_owned()));
+    }
+    let fq = format!(
+        "{}.{}",
+        quote_mysql_ident(database),
+        quote_mysql_ident(table)
+    );
+    let cols: Vec<String> = values.keys().map(|k| quote_mysql_ident(k)).collect();
+    let vals: Vec<String> = values.values().map(format_sql_value).collect();
+    let sql = format!("INSERT INTO {fq} ({}) VALUES ({})", cols.join(", "), vals.join(", "));
+    let done = sqlx::query(&sql)
+        .execute(pool)
+        .await
+        .map_err(map_sqlx_err)?;
+    Ok(done.rows_affected())
+}
+
+pub async fn update_row(
+    pool: &MySqlPool,
+    database: &str,
+    table: &str,
+    pk_values: &BTreeMap<String, Value>,
+    updates: &BTreeMap<String, Value>,
+) -> LcResult<u64> {
+    if pk_values.is_empty() {
+        return Err(LcError::InvalidInput("缺少主键条件，无法更新行".to_owned()));
+    }
+    if updates.is_empty() {
+        return Err(LcError::InvalidInput("没有可更新的字段".to_owned()));
+    }
+    let fq = format!(
+        "{}.{}",
+        quote_mysql_ident(database),
+        quote_mysql_ident(table)
+    );
+    let sets: Vec<String> = updates
+        .iter()
+        .map(|(k, v)| format!("{} = {}", quote_mysql_ident(k), format_sql_value(v)))
+        .collect();
+    let preds: Vec<String> = pk_values
+        .iter()
+        .map(|(k, v)| {
+            let col = quote_mysql_ident(k);
+            if v.is_null() {
+                format!("{col} IS NULL")
+            } else {
+                format!("{col} = {}", format_sql_value(v))
+            }
+        })
+        .collect();
+    let sql = format!(
+        "UPDATE {fq} SET {} WHERE {} LIMIT 1",
+        sets.join(", "),
+        preds.join(" AND ")
+    );
+    let done = sqlx::query(&sql)
+        .execute(pool)
+        .await
+        .map_err(map_sqlx_err)?;
+    Ok(done.rows_affected())
+}
+
+pub async fn delete_rows(
+    pool: &MySqlPool,
+    database: &str,
+    table: &str,
+    pk_rows: &[BTreeMap<String, Value>],
+) -> LcResult<u64> {
+    if pk_rows.is_empty() {
+        return Err(LcError::InvalidInput("没有选中需要删除的行".to_owned()));
+    }
+    let fq = format!(
+        "{}.{}",
+        quote_mysql_ident(database),
+        quote_mysql_ident(table)
+    );
+    let mut total = 0u64;
+    for pk_values in pk_rows {
+        if pk_values.is_empty() {
+            return Err(LcError::InvalidInput("缺少主键条件，无法删除行".to_owned()));
+        }
+        let preds: Vec<String> = pk_values
+            .iter()
+            .map(|(k, v)| {
+                let col = quote_mysql_ident(k);
+                if v.is_null() {
+                    format!("{col} IS NULL")
+                } else {
+                    format!("{col} = {}", format_sql_value(v))
+                }
+            })
+            .collect();
+        let sql = format!("DELETE FROM {fq} WHERE {} LIMIT 1", preds.join(" AND "));
+        let done = sqlx::query(&sql)
+            .execute(pool)
+            .await
+            .map_err(map_sqlx_err)?;
+        total = total.saturating_add(done.rows_affected());
+    }
+    Ok(total)
 }
 
 pub async fn create_database(pool: &MySqlPool, name: &str) -> LcResult<()> {

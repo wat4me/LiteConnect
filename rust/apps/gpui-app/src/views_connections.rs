@@ -439,7 +439,7 @@ impl LiteConnectGpuiApp {
         let gq = self.group_search_query.trim().to_ascii_lowercase();
 
         // Top AI workspace entry card (neutral surface matching main branch).
-        let ai_count = self.ai_threads.len();
+        let ai_count = self.ai_threads.iter().filter(|t| !t.archived).count();
         let ai_entry = div()
             .id("group-panel-ai-entry")
             .flex()
@@ -457,8 +457,9 @@ impl LiteConnectGpuiApp {
                     .border_color(border_color())
             })
             .tooltip(make_tooltip("打开 AI 会话工作台"))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.open_ai_workspace_from_connections();
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.open_ai_workspace(None);
+                this.focus_input(InputId::AiPrompt, window, cx);
                 cx.notify();
             }))
             .child(
@@ -1518,8 +1519,10 @@ impl LiteConnectGpuiApp {
                             .text_size(px(12.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(accent_text())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.open_ai_workspace_from_connections();
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                let ids = this.conn_selected_ids.clone();
+                                this.open_ai_workspace(Some(ids));
+                                this.focus_input(InputId::AiPrompt, window, cx);
                                 cx.notify();
                             }))
                             .child(
@@ -1616,6 +1619,7 @@ impl LiteConnectGpuiApp {
         let conn_id_row = conn.profile.id.clone();
         let conn_id_check = conn.profile.id.clone();
         let conn_id_connect = conn.profile.id.clone();
+        let conn_id_ai = conn.profile.id.clone();
         let conn_for_ctx_right = conn.clone();
         let conn_for_ctx_more = conn.clone();
         let last_rel = conn
@@ -1887,8 +1891,9 @@ impl LiteConnectGpuiApp {
                     .hover(|s| s.bg(Hsla::from(bg_active_pill()).alpha(0.75)))
                     .tooltip(make_tooltip("AI 会话"))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open_ai_workspace_from_connections();
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.open_ai_workspace(Some(vec![conn_id_ai.clone()]));
+                        this.focus_input(InputId::AiPrompt, window, cx);
                         cx.notify();
                     }))
                     .child(

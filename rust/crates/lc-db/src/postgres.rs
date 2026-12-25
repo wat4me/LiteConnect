@@ -1,14 +1,17 @@
 use crate::decode::decode_pg_rows;
 use crate::sql_util::{
-    build_order_clause, build_where_clause, looks_like_result_query, quote_pg_ident, split_pg_table,
+    build_order_clause, build_where_clause, format_sql_value, looks_like_result_query,
+    quote_pg_ident, split_pg_table,
 };
 use crate::types::{
     DbBrowseOptions, DbColumnInfo, DbConnectionConfig, DbDropResult, DbDropTarget, DbEngine,
     DbIndexInfo, DbQueryOptions, DbQueryResult, DbTableBrowseResult, DbTableIdentity, DbTableInfo,
 };
 use lc_protocol::{LcError, LcResult};
+use serde_json::Value;
 use sqlx::Row;
-use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions, PgSslMode};
+use sqlx::postgres::{PgConnectOptions, PgConnection, PgPool, PgPoolOptions, PgSslMode};
+use std::collections::{BTreeMap, HashSet};
 use std::time::{Duration, Instant};
 
 pub async fn connect_pool(
@@ -103,6 +106,26 @@ pub async fn list_table_infos(pool: &PgPool) -> LcResult<Vec<DbTableInfo>> {
 
 pub async fn get_table_columns(pool: &PgPool, table: &str) -> LcResult<Vec<DbColumnInfo>> {
     let (schema, tbl) = split_pg_table(table);
+    let pk_rows = sqlx::query(
+        "SELECT kcu.column_name
+         FROM information_schema.table_constraints tc
+         JOIN information_schema.key_column_usage kcu
+           ON tc.constraint_name = kcu.constraint_name
+          AND tc.table_schema = kcu.table_schema
+         WHERE tc.constraint_type = 'PRIMARY KEY'
+           AND tc.table_schema = $1
+           AND tc.table_name = $2",
+    )
+    .bind(schema)
+    .bind(tbl)
+    .fetch_all(pool)
+    .await
+    .unwrap_or_default();
+    let pk_set: HashSet<String> = pk_rows
+        .into_iter()
+        .filter_map(|r| r.try_get::<String, _>(0).ok())
+        .collect();
+
     let rows = sqlx::query(
         "SELECT column_name, data_type, is_nullable, column_default
          FROM information_schema.columns
@@ -117,16 +140,24 @@ pub async fn get_table_columns(pool: &PgPool, table: &str) -> LcResult<Vec<DbCol
 
     Ok(rows
         .into_iter()
-        .map(|row| DbColumnInfo {
-            name: row.try_get(0).unwrap_or_default(),
-            data_type: row.try_get(1).unwrap_or_default(),
-            nullable: row
-                .try_get::<String, _>(2)
-                .is_ok_and(|s| s.eq_ignore_ascii_case("YES")),
-            key: String::new(),
-            default_value: row.try_get(3).ok(),
-            extra: String::new(),
-            comment: String::new(),
+        .map(|row| {
+            let name: String = row.try_get(0).unwrap_or_default();
+            let key = if pk_set.contains(&name) {
+                "PRI".to_owned()
+            } else {
+                String::new()
+            };
+            DbColumnInfo {
+                name,
+                data_type: row.try_get(1).unwrap_or_default(),
+                nullable: row
+                    .try_get::<String, _>(2)
+                    .is_ok_and(|s| s.eq_ignore_ascii_case("YES")),
+                key,
+                default_value: row.try_get(3).ok(),
+                extra: String::new(),
+                comment: String::new(),
+            }
         })
         .collect())
 }
@@ -240,8 +271,8 @@ pub async fn browse_table(
     })
 }
 
-pub async fn execute_query(
-    pool: &PgPool,
+pub async fn execute_query_on_conn(
+    conn: &mut PgConnection,
     sql: &str,
     options: &DbQueryOptions,
 ) -> LcResult<DbQueryResult> {
@@ -250,7 +281,7 @@ pub async fn execute_query(
 
     if looks_like_result_query(sql) {
         let raw_rows = sqlx::query(sql)
-            .fetch_all(pool)
+            .fetch_all(&mut *conn)
             .await
             .map_err(map_sqlx_err)?;
         let truncated = raw_rows.len() > max_rows;
@@ -266,7 +297,10 @@ pub async fn execute_query(
             has_result_set: true,
         })
     } else {
-        let done = sqlx::query(sql).execute(pool).await.map_err(map_sqlx_err)?;
+        let done = sqlx::query(sql)
+            .execute(&mut *conn)
+            .await
+            .map_err(map_sqlx_err)?;
         Ok(DbQueryResult {
             columns: Vec::new(),
             rows: Vec::new(),
@@ -277,6 +311,108 @@ pub async fn execute_query(
             has_result_set: false,
         })
     }
+}
+
+pub async fn execute_query(
+    pool: &PgPool,
+    sql: &str,
+    options: &DbQueryOptions,
+) -> LcResult<DbQueryResult> {
+    let mut conn = pool.acquire().await.map_err(map_sqlx_err)?;
+    execute_query_on_conn(&mut conn, sql, options).await
+}
+
+pub async fn insert_row(
+    pool: &PgPool,
+    table: &str,
+    values: &BTreeMap<String, Value>,
+) -> LcResult<u64> {
+    if values.is_empty() {
+        return Err(LcError::InvalidInput("插入数据不能为空".to_owned()));
+    }
+    let (schema, tbl) = split_pg_table(table);
+    let fq = format!("{}.{}", quote_pg_ident(schema), quote_pg_ident(tbl));
+    let cols: Vec<String> = values.keys().map(|k| quote_pg_ident(k)).collect();
+    let vals: Vec<String> = values.values().map(format_sql_value).collect();
+    let sql = format!("INSERT INTO {fq} ({}) VALUES ({})", cols.join(", "), vals.join(", "));
+    let done = sqlx::query(&sql)
+        .execute(pool)
+        .await
+        .map_err(map_sqlx_err)?;
+    Ok(done.rows_affected())
+}
+
+pub async fn update_row(
+    pool: &PgPool,
+    table: &str,
+    pk_values: &BTreeMap<String, Value>,
+    updates: &BTreeMap<String, Value>,
+) -> LcResult<u64> {
+    if pk_values.is_empty() {
+        return Err(LcError::InvalidInput("缺少主键条件，无法更新行".to_owned()));
+    }
+    if updates.is_empty() {
+        return Err(LcError::InvalidInput("没有可更新的字段".to_owned()));
+    }
+    let (schema, tbl) = split_pg_table(table);
+    let fq = format!("{}.{}", quote_pg_ident(schema), quote_pg_ident(tbl));
+    let sets: Vec<String> = updates
+        .iter()
+        .map(|(k, v)| format!("{} = {}", quote_pg_ident(k), format_sql_value(v)))
+        .collect();
+    let preds: Vec<String> = pk_values
+        .iter()
+        .map(|(k, v)| {
+            let col = quote_pg_ident(k);
+            if v.is_null() {
+                format!("{col} IS NULL")
+            } else {
+                format!("{col} = {}", format_sql_value(v))
+            }
+        })
+        .collect();
+    let sql = format!("UPDATE {fq} SET {} WHERE {}", sets.join(", "), preds.join(" AND "));
+    let done = sqlx::query(&sql)
+        .execute(pool)
+        .await
+        .map_err(map_sqlx_err)?;
+    Ok(done.rows_affected())
+}
+
+pub async fn delete_rows(
+    pool: &PgPool,
+    table: &str,
+    pk_rows: &[BTreeMap<String, Value>],
+) -> LcResult<u64> {
+    if pk_rows.is_empty() {
+        return Err(LcError::InvalidInput("没有选中需要删除的行".to_owned()));
+    }
+    let (schema, tbl) = split_pg_table(table);
+    let fq = format!("{}.{}", quote_pg_ident(schema), quote_pg_ident(tbl));
+    let mut total = 0u64;
+    for pk_values in pk_rows {
+        if pk_values.is_empty() {
+            return Err(LcError::InvalidInput("缺少主键条件，无法删除行".to_owned()));
+        }
+        let preds: Vec<String> = pk_values
+            .iter()
+            .map(|(k, v)| {
+                let col = quote_pg_ident(k);
+                if v.is_null() {
+                    format!("{col} IS NULL")
+                } else {
+                    format!("{col} = {}", format_sql_value(v))
+                }
+            })
+            .collect();
+        let sql = format!("DELETE FROM {fq} WHERE {}", preds.join(" AND "));
+        let done = sqlx::query(&sql)
+            .execute(pool)
+            .await
+            .map_err(map_sqlx_err)?;
+        total = total.saturating_add(done.rows_affected());
+    }
+    Ok(total)
 }
 
 pub async fn create_database(pool: &PgPool, name: &str) -> LcResult<()> {

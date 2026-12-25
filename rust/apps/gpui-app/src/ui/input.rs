@@ -572,7 +572,7 @@ impl Render for TextInput {
             .when(!self.multiline, gpui::Styled::items_center)
             .gap(px(6.0))
             .w_full()
-            .when(self.fill_height, gpui::Styled::flex_1)
+            .when(self.fill_height, |d| d.flex_1().h_full().min_h_0())
             .when(!self.fill_height, |d| d.h(px(height)))
             .px(px(if self.compact { 7.0 } else { 9.0 }))
             .when(self.multiline, |d| d.py(px(6.0)))

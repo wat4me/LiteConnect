@@ -43,6 +43,8 @@ pub struct DbConnectionConfig {
     #[serde(default)]
     pub default_query_database: Option<String>,
     #[serde(default)]
+    pub group: Option<String>,
+    #[serde(default)]
     pub ssl: Option<bool>,
     #[serde(default)]
     pub ssh_connection_id: Option<String>,
@@ -62,6 +64,7 @@ impl fmt::Debug for DbConnectionConfig {
             .field("has_password", &(!self.password.is_empty()))
             .field("database", &self.database)
             .field("default_query_database", &self.default_query_database)
+            .field("group", &self.group)
             .field("ssl", &self.ssl)
             .field("ssh_connection_id", &self.ssh_connection_id)
             .field("updated_at", &self.updated_at)
@@ -200,6 +203,22 @@ pub struct DbQueryOptions {
     pub query_id: Option<String>,
     #[serde(default)]
     pub database: Option<String>,
+    #[serde(default)]
+    pub tx_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DbScriptProgress {
+    pub job_id: String,
+    pub name: String,
+    pub bytes_read: u64,
+    pub size: u64,
+    pub statements: usize,
+    pub line: usize,
+    pub state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -2,9 +2,9 @@ use crate::ui::metrics;
 use crate::app::LiteConnectGpuiApp;
 use crate::inputs::InputId;
 use crate::theme::{
-    accent, accent_hover, accent_text, bg_active_pill, bg_hover, bg_primary, bg_secondary,
-    bg_tertiary, border_color, border_subtle, danger, icon_muted, success, text_primary,
-    text_secondary,
+    accent, accent_hover, accent_text, bg_active_pill, bg_hover, bg_panel, bg_primary,
+    bg_secondary, bg_tertiary, border_color, border_subtle, danger, icon_muted, success,
+    text_primary, text_secondary,
 };
 use crate::ui::{badge_pill, icon_btn, pill_btn};
 use bytes::Bytes;
@@ -25,8 +25,59 @@ pub struct AiChatBubble {
 
 #[derive(Debug, Clone)]
 pub struct AiThreadSummary {
+    pub scope_id: String,
     pub id: String,
     pub title: String,
+    pub host_label: String,
+    pub connection_ids: Vec<String>,
+    pub updated_at: i64,
+    pub message_count: usize,
+    pub pinned: bool,
+    pub archived: bool,
+}
+
+fn date_group_label(ts_ms: i64) -> String {
+    if ts_ms <= 0 {
+        return "更早".to_owned();
+    }
+    let tz_offset_ms = 8 * 3_600 * 1_000_i64;
+    let now_ms = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis(),
+    )
+    .unwrap_or(ts_ms);
+    let today_day = (now_ms + tz_offset_ms).div_euclid(86_400_000);
+    let item_day = (ts_ms + tz_offset_ms).div_euclid(86_400_000);
+    if item_day >= today_day {
+        "今天".to_owned()
+    } else if item_day == today_day - 1 {
+        "昨天".to_owned()
+    } else {
+        // Howard Hinnant's civil-from-days algorithm.
+        let z = item_day + 719_468;
+        let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+        let doe = z - era * 146_097;
+        let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+        let y = yoe + era * 400;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = doy - (153 * mp + 2) / 5 + 1;
+        let m = if mp < 10 { mp + 3 } else { mp - 9 };
+        let year = if m <= 2 { y + 1 } else { y };
+        format!("{year}年{m:02}月{d:02}日")
+    }
+}
+
+fn truncate_chars_simple(s: &str, max: usize) -> String {
+    let mut chars = s.chars();
+    let head: String = chars.by_ref().take(max).collect();
+    if chars.next().is_some() {
+        format!("{head}…")
+    } else {
+        head
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -200,6 +251,1296 @@ fn footer_action_btn(
 }
 
 impl LiteConnectGpuiApp {
+    #[allow(clippy::too_many_lines)]
+    pub(crate) fn render_ai_workspace_page(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let sidebar = self.render_ai_workspace_sidebar(cx);
+        let header = self.render_ai_workspace_header(cx);
+        let host_picker_card = self.ai_host_picker_open.then(|| {
+            div()
+                .w_full()
+                .max_w(px(780.0))
+                .mx_auto()
+                .px(px(24.0))
+                .pt(px(8.0))
+                .child(
+                    div()
+                        .p(px(12.0))
+                        .rounded(px(10.0))
+                        .bg(bg_panel())
+                        .border_1()
+                        .border_color(border_color())
+                        .shadow_sm()
+                        .child(self.render_ai_ws_hosts_section(cx)),
+                )
+                .into_any_element()
+        });
+        let model_picker_card = self.ai_show_model_picker.then(|| {
+            div()
+                .w_full()
+                .max_w(px(780.0))
+                .mx_auto()
+                .px(px(24.0))
+                .pt(px(8.0))
+                .child(self.render_ai_model_picker(cx))
+                .into_any_element()
+        });
+        let config_card = self.ai_show_config.then(|| {
+            div()
+                .w_full()
+                .max_w(px(780.0))
+                .mx_auto()
+                .px(px(24.0))
+                .pt(px(8.0))
+                .child(self.render_ai_config_panel(cx))
+                .into_any_element()
+        });
+
+        let mut inner = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .max_w(px(780.0))
+            .mx_auto()
+            .px(px(24.0))
+            .py(px(18.0))
+            .gap(px(18.0));
+
+        if self.ai_messages.is_empty() {
+            inner = inner.child(self.render_ai_workspace_empty(cx));
+        } else {
+            let total = self.ai_messages.len();
+            for (idx, msg) in self.ai_messages.iter().enumerate() {
+                let is_last = idx + 1 == total;
+                inner = inner.child(self.render_ai_ws_message(idx, msg, is_last, cx));
+            }
+        }
+
+        let msg_area = div()
+            .id("ai-ws-messages-scroll")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .w_full()
+            .overflow_y_scroll()
+            .child(inner);
+
+        let composer_footer = div()
+            .w_full()
+            .flex_shrink_0()
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(780.0))
+                    .mx_auto()
+                    .px(px(24.0))
+                    .pt(px(6.0))
+                    .pb(px(14.0))
+                    .child(self.render_ai_ws_composer(cx)),
+            );
+
+        div()
+            .flex()
+            .size_full()
+            .overflow_hidden()
+            .child(sidebar)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .h_full()
+                    .min_w_0()
+                    .bg(bg_primary())
+                    .overflow_hidden()
+                    .child(header)
+                    .children(host_picker_card)
+                    .children(model_picker_card)
+                    .children(config_card)
+                    .child(msg_area)
+                    .child(composer_footer),
+            )
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn render_ai_workspace_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let active_count = self.ai_threads.iter().filter(|t| !t.archived).count();
+        let archived_count = self.ai_threads.iter().filter(|t| t.archived).count();
+
+        let back_link = div()
+            .id("ai-ws-back-connections")
+            .flex()
+            .items_center()
+            .gap(px(5.0))
+            .h(px(26.0))
+            .px(px(6.0))
+            .mb(px(8.0))
+            .rounded(px(6.0))
+            .cursor_pointer()
+            .text_size(px(12.5))
+            .text_color(text_secondary())
+            .hover(|s| s.bg(gpui::Hsla::from(bg_hover()).alpha(0.55)).text_color(text_primary()))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.ai_workspace_active = false;
+                this.home_active = true;
+                cx.notify();
+            }))
+            .child(
+                svg()
+                    .path("icons/chevron-left.svg")
+                    .size(px(12.5))
+                    .text_color(text_secondary()),
+            )
+            .child("返回连接列表");
+
+        let new_btn = div()
+            .id("ai-ws-new-thread")
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(6.0))
+            .h(px(32.0))
+            .w_full()
+            .rounded(px(7.0))
+            .bg(bg_primary())
+            .border_1()
+            .border_color(border_subtle())
+            .shadow_xs()
+            .cursor_pointer()
+            .hover(|s| s.bg(gpui::Hsla::from(bg_hover()).alpha(0.45)).border_color(border_color()))
+            .text_size(px(12.5))
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .text_color(text_primary())
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.new_ai_thread();
+                this.ai_confirm_exec_key = None;
+                this.focus_input(InputId::AiPrompt, window, cx);
+                cx.notify();
+            }))
+            .child(svg().path("icons/plus.svg").size(px(13.0)).text_color(icon_muted()))
+            .child("新建对话");
+
+        // Currently active session card under "已打开会话"
+        let active_thread = self
+            .ai_threads
+            .iter()
+            .find(|t| t.scope_id == self.ai_active_scope_id && t.id == self.ai_active_thread_id);
+        let active_card = active_thread.map(|t| {
+            let live_any = t.connection_ids.iter().any(|cid| {
+                self.sessions
+                    .iter()
+                    .any(|s| &s.connection_id == cid && !s.disconnected)
+            });
+            let multi_n = t.connection_ids.len();
+            let title = if t.title.trim().is_empty() {
+                "新对话".to_owned()
+            } else {
+                truncate_chars_simple(t.title.trim(), 22)
+            };
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .px(px(6.0))
+                        .text_size(px(11.0))
+                        .text_color(gpui::Hsla::from(text_secondary()).alpha(0.85))
+                        .child("已打开会话"),
+                )
+                .child(
+                    div()
+                        .id("ai-ws-active-session-card")
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(6.0))
+                        .px(px(9.0))
+                        .py(px(7.0))
+                        .rounded(px(7.0))
+                        .bg(bg_primary())
+                        .border_1()
+                        .border_color(border_subtle())
+                        .shadow_xs()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(5.0))
+                                        .min_w_0()
+                                        .child(
+                                            div()
+                                                .size(px(6.0))
+                                                .flex_shrink_0()
+                                                .rounded_full()
+                                                .bg(if live_any { success() } else { accent() }),
+                                        )
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .text_size(px(12.0))
+                                                .font_weight(gpui::FontWeight::MEDIUM)
+                                                .text_color(text_primary())
+                                                .child(title),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(10.5))
+                                        .text_color(text_secondary())
+                                        .child(t.host_label.clone()),
+                                ),
+                        )
+                        .when(multi_n > 1, |d| {
+                            d.child(badge_pill(format!("{multi_n} 台"), text_secondary()))
+                        }),
+                )
+        });
+
+        let hist_header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .px(px(6.0))
+            .pt(px(10.0))
+            .pb(px(4.0))
+            .child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(gpui::Hsla::from(text_secondary()).alpha(0.85))
+                    .child(if self.ai_show_archived {
+                        format!("已归档 {archived_count}")
+                    } else {
+                        format!("历史会话 {active_count}")
+                    }),
+            )
+            .child(
+                div()
+                    .id("ai-ws-toggle-archived")
+                    .cursor_pointer()
+                    .px(px(4.0))
+                    .py(px(1.0))
+                    .rounded(px(4.0))
+                    .hover(|s| s.bg(bg_hover()).text_color(text_primary()))
+                    .text_size(px(11.0))
+                    .text_color(if self.ai_show_archived {
+                        accent()
+                    } else {
+                        text_secondary()
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.ai_show_archived = !this.ai_show_archived;
+                        cx.notify();
+                    }))
+                    .child(if self.ai_show_archived {
+                        "返回列表"
+                    } else {
+                        "已归档"
+                    }),
+            );
+
+        let mut thread_rows = div()
+            .id("ai-ws-threads-scroll")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(px(80.0))
+            .gap(px(2.0))
+            .pb(px(8.0))
+            .overflow_y_scroll();
+
+        let mut last_date_label = String::new();
+        let mut shown = 0usize;
+        for (idx, thread) in self.ai_threads.iter().enumerate() {
+            if thread.archived != self.ai_show_archived {
+                continue;
+            }
+            shown += 1;
+            let day_label = if thread.pinned {
+                "已置顶".to_owned()
+            } else {
+                date_group_label(thread.updated_at)
+            };
+            if day_label != last_date_label {
+                thread_rows = thread_rows.child(
+                    div()
+                        .px(px(8.0))
+                        .pt(px(if shown == 1 { 2.0 } else { 8.0 }))
+                        .pb(px(2.0))
+                        .text_size(px(10.5))
+                        .text_color(gpui::Hsla::from(text_secondary()).alpha(0.75))
+                        .child(day_label.clone()),
+                );
+                last_date_label = day_label;
+            }
+            thread_rows = thread_rows.child(self.render_ai_ws_thread_row(idx, thread, cx));
+        }
+        if shown == 0 {
+            thread_rows = thread_rows.child(
+                div()
+                    .px(px(8.0))
+                    .py(px(16.0))
+                    .text_size(px(11.5))
+                    .text_color(text_secondary())
+                    .child(if self.ai_show_archived {
+                        "暂无已归档对话"
+                    } else {
+                        "暂无对话记录"
+                    }),
+            );
+        }
+
+        let manage_models_footer = div()
+            .flex_shrink_0()
+            .pt(px(8.0))
+            .mt(px(4.0))
+            .border_t_1()
+            .border_color(border_subtle())
+            .child(
+                div()
+                    .id("ai-ws-manage-models")
+                    .flex()
+                    .items_center()
+                    .gap(px(7.0))
+                    .h(px(30.0))
+                    .px(px(8.0))
+                    .rounded(px(6.0))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(gpui::Hsla::from(bg_hover()).alpha(0.55)))
+                    .text_size(px(12.0))
+                    .text_color(text_secondary())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.ai_show_config = !this.ai_show_config;
+                        if this.ai_show_config {
+                            this.ai_show_model_picker = false;
+                            this.ai_host_picker_open = false;
+                        }
+                        cx.notify();
+                    }))
+                    .child(
+                        svg()
+                            .path("icons/settings.svg")
+                            .size(px(13.0))
+                            .text_color(icon_muted()),
+                    )
+                    .child("管理模型"),
+            );
+
+        div()
+            .flex()
+            .flex_col()
+            .w(px(244.0))
+            .flex_shrink_0()
+            .h_full()
+            .p(px(10.0))
+            .bg(bg_panel())
+            .border_r_1()
+            .border_color(border_subtle())
+            .child(back_link)
+            .child(new_btn)
+            .child(div().my(px(10.0)).h(px(1.0)).w_full().bg(gpui::Hsla::from(border_subtle()).alpha(0.80)))
+            .children(active_card)
+            .child(hist_header)
+            .child(thread_rows)
+            .child(manage_models_footer)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn render_ai_ws_thread_row(
+        &self,
+        idx: usize,
+        thread: &AiThreadSummary,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let is_active =
+            thread.scope_id == self.ai_active_scope_id && thread.id == self.ai_active_thread_id;
+        let sw_scope = thread.scope_id.clone();
+        let sw_id = thread.id.clone();
+        let pin_scope = thread.scope_id.clone();
+        let pin_id = thread.id.clone();
+        let arc_scope = thread.scope_id.clone();
+        let arc_id = thread.id.clone();
+        let del_scope = thread.scope_id.clone();
+        let del_id = thread.id.clone();
+        let title = if thread.title.trim().is_empty() {
+            "未命名对话".to_owned()
+        } else {
+            thread.title.clone()
+        };
+        let multi_n = thread.connection_ids.len();
+
+        div()
+            .id(("ai-ws-thread-row", idx))
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .px(px(8.0))
+            .py(px(6.0))
+            .rounded(px(6.0))
+            .cursor_pointer()
+            .when(is_active, |d| {
+                d.bg(gpui::Hsla::from(bg_active_pill()).alpha(0.75))
+            })
+            .when(!is_active, |d| {
+                d.hover(|s| s.bg(gpui::Hsla::from(bg_hover()).alpha(0.55)))
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.switch_ai_thread(sw_scope.clone(), sw_id.clone());
+                this.ai_confirm_exec_key = None;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.0))
+                            .flex_1()
+                            .min_w_0()
+                            .when(thread.pinned, |d| {
+                                d.child(
+                                    svg()
+                                        .path("icons/pin-fill.svg")
+                                        .size(px(9.5))
+                                        .flex_shrink_0()
+                                        .text_color(accent()),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(12.0))
+                                    .font_weight(if is_active {
+                                        gpui::FontWeight::MEDIUM
+                                    } else {
+                                        gpui::FontWeight::NORMAL
+                                    })
+                                    .text_color(text_primary())
+                                    .child(title),
+                            ),
+                    )
+                    .when(is_active, |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(1.0))
+                                .flex_shrink_0()
+                                .child(
+                                    icon_btn(
+                                        ("ai-ws-thread-pin", idx),
+                                        if thread.pinned {
+                                            "icons/pin-fill.svg"
+                                        } else {
+                                            "icons/pin.svg"
+                                        },
+                                        18.0,
+                                        10.0,
+                                        false,
+                                        if thread.pinned {
+                                            accent()
+                                        } else {
+                                            text_secondary()
+                                        },
+                                    )
+                                    .tooltip(crate::ui::make_tooltip(if thread.pinned {
+                                        "取消置顶"
+                                    } else {
+                                        "置顶"
+                                    }))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.toggle_pin_ai_thread(&pin_scope, &pin_id);
+                                        cx.notify();
+                                    })),
+                                )
+                                .child(
+                                    icon_btn(
+                                        ("ai-ws-thread-arc", idx),
+                                        if thread.archived {
+                                            "icons/refresh.svg"
+                                        } else {
+                                            "icons/folder.svg"
+                                        },
+                                        18.0,
+                                        10.0,
+                                        false,
+                                        text_secondary(),
+                                    )
+                                    .tooltip(crate::ui::make_tooltip(if thread.archived {
+                                        "恢复对话"
+                                    } else {
+                                        "归档"
+                                    }))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.toggle_archive_ai_thread(&arc_scope, &arc_id);
+                                        cx.notify();
+                                    })),
+                                )
+                                .child(
+                                    div()
+                                        .id(("ai-ws-thread-del", idx))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .size(px(18.0))
+                                        .rounded(px(4.0))
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(bg_tertiary()))
+                                        .tooltip(crate::ui::make_tooltip("删除对话"))
+                                        .text_size(px(11.5))
+                                        .text_color(text_secondary())
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.delete_ai_thread(&del_scope, &del_id);
+                                            this.ai_confirm_exec_key = None;
+                                            cx.notify();
+                                        }))
+                                        .child("×"),
+                                ),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(10.5))
+                            .text_color(gpui::Hsla::from(text_secondary()).alpha(0.80))
+                            .child(thread.host_label.clone()),
+                    )
+                    .when(multi_n > 1, |d| {
+                        d.child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(px(10.0))
+                                .text_color(text_secondary())
+                                .child(format!("{multi_n} 台")),
+                        )
+                    }),
+            )
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn render_ai_ws_hosts_section(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let host_count = self.ai_workspace_hosts.len();
+        let header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .pb(px(6.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(gpui::Hsla::from(text_secondary()).alpha(0.85))
+                            .child("关联主机"),
+                    )
+                    .when(host_count > 0, |d| {
+                        d.child(badge_pill(host_count.to_string(), accent()))
+                    }),
+            )
+            .child(
+                div()
+                    .id("ai-ws-pick-hosts")
+                    .px(px(7.0))
+                    .py(px(2.0))
+                    .rounded(px(5.0))
+                    .cursor_pointer()
+                    .when(self.ai_host_picker_open, |d| d.bg(bg_active_pill()))
+                    .hover(|s| s.bg(bg_hover()))
+                    .text_size(px(11.0))
+                    .text_color(if self.ai_host_picker_open {
+                        accent()
+                    } else {
+                        text_secondary()
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.ai_host_picker_open = !this.ai_host_picker_open;
+                        cx.notify();
+                    }))
+                    .child(if self.ai_host_picker_open {
+                        "完成"
+                    } else {
+                        "选择主机"
+                    }),
+            );
+
+        let picker = self.ai_host_picker_open.then(|| {
+            let mut list = div()
+                .id("ai-ws-host-picker-scroll")
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .max_h(px(170.0))
+                .mb(px(8.0))
+                .p(px(4.0))
+                .rounded(px(7.0))
+                .bg(bg_primary())
+                .border_1()
+                .border_color(border_subtle())
+                .overflow_y_scroll();
+
+            if self.connections.is_empty() {
+                list = list.child(
+                    div()
+                        .p(px(8.0))
+                        .text_size(px(11.5))
+                        .text_color(text_secondary())
+                        .child("暂无已保存主机"),
+                );
+            } else {
+                for (ci, conn) in self.connections.iter().enumerate() {
+                    let cid = conn.profile.id.clone();
+                    let checked = self.ai_workspace_hosts.iter().any(|id| id == &cid);
+                    list = list.child(
+                        div()
+                            .id(("ai-ws-pick-conn", ci))
+                            .flex()
+                            .items_center()
+                            .gap(px(7.0))
+                            .px(px(6.0))
+                            .py(px(5.0))
+                            .rounded(px(5.0))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(bg_hover()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.toggle_ai_workspace_host(&cid);
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .size(px(13.0))
+                                    .flex_shrink_0()
+                                    .rounded(px(3.0))
+                                    .border_1()
+                                    .border_color(if checked { accent() } else { border_color() })
+                                    .bg(if checked {
+                                        accent()
+                                    } else {
+                                        gpui::transparent_black().into()
+                                    })
+                                    .when(checked, |d| {
+                                        d.child(
+                                            svg()
+                                                .path("icons/check.svg")
+                                                .size(px(9.0))
+                                                .text_color(accent_text()),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(px(12.0))
+                                            .text_color(text_primary())
+                                            .child(conn.profile.name.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(px(10.5))
+                                            .text_color(text_secondary())
+                                            .child(conn.profile.host.clone()),
+                                    ),
+                            ),
+                    );
+                }
+            }
+            list
+        });
+
+        let mut attached = div()
+            .id("ai-ws-attached-hosts")
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .max_h(px(190.0))
+            .overflow_y_scroll();
+
+        let mut rendered_any = false;
+        for (hi, cid) in self.ai_workspace_hosts.iter().enumerate() {
+            let Some(conn) = self.connections.iter().find(|c| &c.profile.id == cid) else {
+                continue;
+            };
+            rendered_any = true;
+            let is_live = self
+                .sessions
+                .iter()
+                .any(|s| &s.connection_id == cid && !s.disconnected);
+            let cid_term = cid.clone();
+            let cid_rm = cid.clone();
+            attached = attached.child(
+                div()
+                    .id(("ai-ws-host-card", hi))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.0))
+                    .px(px(8.0))
+                    .py(px(6.0))
+                    .rounded(px(6.0))
+                    .bg(bg_primary())
+                    .border_1()
+                    .border_color(border_subtle())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.0))
+                                    .when(is_live, |d| {
+                                        d.child(div().size(px(6.0)).rounded_full().bg(success()))
+                                    })
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(px(12.0))
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .text_color(text_primary())
+                                            .child(conn.profile.name.clone()),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(10.5))
+                                    .text_color(text_secondary())
+                                    .child(format!(
+                                        "{}@{}:{}",
+                                        conn.profile.username, conn.profile.host, conn.profile.port
+                                    )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(2.0))
+                            .flex_shrink_0()
+                            .child(
+                                icon_btn(
+                                    ("ai-ws-host-term", hi),
+                                    "icons/terminal.svg",
+                                    22.0,
+                                    12.0,
+                                    false,
+                                    icon_muted(),
+                                )
+                                .tooltip(crate::ui::make_tooltip(if is_live {
+                                    "切换到此主机终端"
+                                } else {
+                                    "连接并打开终端"
+                                }))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.open_host_terminal_from_ai(&cid_term);
+                                    cx.notify();
+                                })),
+                            )
+                            .child(
+                                icon_btn(
+                                    ("ai-ws-host-rm", hi),
+                                    "icons/close.svg",
+                                    20.0,
+                                    10.5,
+                                    false,
+                                    text_secondary(),
+                                )
+                                .tooltip(crate::ui::make_tooltip("取消关联"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.toggle_ai_workspace_host(&cid_rm);
+                                    cx.notify();
+                                })),
+                            ),
+                    ),
+            );
+        }
+
+        if !rendered_any && !self.ai_host_picker_open {
+            attached = attached.child(
+                div()
+                    .px(px(4.0))
+                    .py(px(6.0))
+                    .text_size(px(11.5))
+                    .text_color(text_secondary())
+                    .child("未关联主机（通用对话模式）"),
+            );
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .child(header)
+            .children(picker)
+            .child(attached)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn render_ai_workspace_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let title = self
+            .ai_threads
+            .iter()
+            .find(|t| t.scope_id == self.ai_active_scope_id && t.id == self.ai_active_thread_id)
+            .map(|t| t.title.trim())
+            .filter(|t| !t.is_empty())
+            .unwrap_or("新对话")
+            .to_owned();
+
+        let total_hosts = self.ai_workspace_hosts.len();
+        let live_hosts = self
+            .ai_workspace_hosts
+            .iter()
+            .filter(|cid| {
+                self.sessions
+                    .iter()
+                    .any(|s| &s.connection_id == *cid && !s.disconnected)
+            })
+            .count();
+        let host_pill_label = if total_hosts == 0 {
+            "选择主机".to_owned()
+        } else {
+            format!("已连接 {live_hosts}/{total_hosts}")
+        };
+        let first_host_id = self.ai_workspace_hosts.first().cloned();
+
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(12.0))
+            .h(px(44.0))
+            .flex_shrink_0()
+            .px(px(20.0))
+            .border_b_1()
+            .border_color(border_subtle())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .min_w_0()
+                    .child(
+                        div()
+                            .truncate()
+                            .max_w(px(360.0))
+                            .text_size(px(14.0))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(text_primary())
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .id("ai-ws-header-hosts-pill")
+                            .flex()
+                            .items_center()
+                            .gap(px(4.0))
+                            .h(px(24.0))
+                            .px(px(8.0))
+                            .rounded(px(6.0))
+                            .bg(if self.ai_host_picker_open {
+                                bg_active_pill()
+                            } else {
+                                bg_tertiary()
+                            })
+                            .border_1()
+                            .border_color(border_subtle())
+                            .cursor_pointer()
+                            .hover(|s| s.bg(bg_hover()))
+                            .text_size(px(11.0))
+                            .text_color(if live_hosts > 0 && live_hosts == total_hosts {
+                                success()
+                            } else {
+                                text_secondary()
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.ai_host_picker_open = !this.ai_host_picker_open;
+                                if this.ai_host_picker_open {
+                                    this.ai_show_config = false;
+                                    this.ai_show_model_picker = false;
+                                }
+                                cx.notify();
+                            }))
+                            .child(host_pill_label)
+                            .child(
+                                svg()
+                                    .path("icons/chevron-down.svg")
+                                    .size(px(10.0))
+                                    .text_color(text_secondary()),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .flex_shrink_0()
+                    .when_some(first_host_id, |d, hid| {
+                        d.child(
+                            icon_btn(
+                                "ai-ws-open-term",
+                                "icons/terminal.svg",
+                                26.0,
+                                13.5,
+                                false,
+                                icon_muted(),
+                            )
+                            .tooltip(crate::ui::make_tooltip("打开关联主机终端"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.open_host_terminal_from_ai(&hid);
+                                cx.notify();
+                            })),
+                        )
+                    })
+                    .child(
+                        icon_btn(
+                            "ai-ws-clear-chat",
+                            "icons/trash.svg",
+                            26.0,
+                            13.5,
+                            false,
+                            icon_muted(),
+                        )
+                        .tooltip(crate::ui::make_tooltip("清空当前对话"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.ai_messages.clear();
+                            this.ai_confirm_exec_key = None;
+                            this.persist_ai_history();
+                            "已清空当前对话".clone_into(&mut this.status_line);
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        icon_btn(
+                            "ai-ws-header-close",
+                            "icons/close.svg",
+                            26.0,
+                            13.0,
+                            false,
+                            text_secondary(),
+                        )
+                        .tooltip(crate::ui::make_tooltip("关闭 AI 会话"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.close_ai_workspace();
+                            cx.notify();
+                        })),
+                    ),
+            )
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn render_ai_ws_message(
+        &self,
+        idx: usize,
+        msg: &AiChatBubble,
+        is_last: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        if msg.role == AiRole::User {
+            return div()
+                .flex()
+                .justify_end()
+                .w_full()
+                .child(
+                    div()
+                        .max_w(px(560.0))
+                        .px(px(14.0))
+                        .py(px(9.0))
+                        .rounded(px(14.0))
+                        .bg(bg_tertiary())
+                        .text_size(px(13.0))
+                        .text_color(text_primary())
+                        .child(msg.content.clone()),
+                )
+                .into_any_element();
+        }
+
+        let mut col = div().flex().flex_col().w_full().gap(px(8.0));
+
+        if !msg.reasoning.trim().is_empty() {
+            let expanded = msg.reasoning_expanded;
+            let mut r_block = div().flex().flex_col().gap(px(4.0)).child(
+                div()
+                    .id(("ai-ws-reason-toggle", idx))
+                    .flex()
+                    .items_center()
+                    .gap(px(5.0))
+                    .cursor_pointer()
+                    .text_size(px(12.0))
+                    .text_color(text_secondary())
+                    .hover(|s| s.text_color(text_primary()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(m) = this.ai_messages.get_mut(idx) {
+                            m.reasoning_expanded = !m.reasoning_expanded;
+                        }
+                        cx.notify();
+                    }))
+                    .child(
+                        svg()
+                            .path(if expanded {
+                                "icons/chevron-down.svg"
+                            } else {
+                                "icons/chevron-right.svg"
+                            })
+                            .size(px(11.0))
+                            .text_color(text_secondary()),
+                    )
+                    .child("深度思考"),
+            );
+            if expanded {
+                r_block = r_block.child(
+                    div()
+                        .pl(px(12.0))
+                        .border_l_2()
+                        .border_color(border_subtle())
+                        .text_size(px(12.0))
+                        .text_color(text_secondary())
+                        .child(msg.reasoning.clone()),
+                );
+            }
+            col = col.child(r_block);
+        }
+
+        if msg.content.trim().is_empty() && msg.streaming {
+            col = col.child(
+                div()
+                    .text_size(px(13.0))
+                    .text_color(text_secondary())
+                    .child("正在生成…"),
+            );
+        } else {
+            let mut block_idx = 0usize;
+            for block in parse_markdown_blocks(&msg.content) {
+                match block {
+                    MdBlock::Text(text) => {
+                        for para in text.split("\n\n") {
+                            let trimmed = para.trim();
+                            if !trimmed.is_empty() {
+                                col = col.child(
+                                    div()
+                                        .w_full()
+                                        .text_size(px(13.5))
+                                        .line_height(px(21.5))
+                                        .text_color(text_primary())
+                                        .child(trimmed.to_owned()),
+                                );
+                            }
+                        }
+                    }
+                    MdBlock::Code { lang, code } => {
+                        col = col.child(self.render_ai_code_block(idx, block_idx, &lang, &code, cx));
+                        block_idx += 1;
+                    }
+                }
+            }
+        }
+
+        if !msg.streaming {
+            col = col.child(self.render_ai_message_footer(idx, msg, is_last, cx));
+        }
+
+        col.into_any_element()
+    }
+
+    fn render_ai_ws_composer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let is_streaming = self.ai_active_request_id.is_some();
+        let host_count = self.ai_workspace_hosts.len();
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .w_full()
+            .p(px(10.0))
+            .rounded(px(12.0))
+            .bg(bg_primary())
+            .border_1()
+            .border_color(border_color())
+            .shadow_xs()
+            .child(self.input_view(InputId::AiPrompt))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(self.render_ai_model_badge(cx))
+                            .when(host_count > 0, |d| {
+                                d.child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .text_color(text_secondary())
+                                        .child(format!("已关联 {host_count} 台主机")),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id("ai-ws-send-or-stop")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(30.0))
+                            .rounded(px(8.0))
+                            .bg(if is_streaming {
+                                bg_active_pill()
+                            } else {
+                                accent()
+                            })
+                            .hover(|s| {
+                                s.bg(if is_streaming {
+                                    bg_hover()
+                                } else {
+                                    accent_hover()
+                                })
+                            })
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(req_id) = this.ai_active_request_id.take() {
+                                    this.backend.abort_ai_stream(&req_id);
+                                    if let Some(last) = this.ai_messages.last_mut() {
+                                        last.streaming = false;
+                                    }
+                                    this.persist_ai_history();
+                                } else {
+                                    this.submit_ai_prompt();
+                                }
+                                cx.notify();
+                            }))
+                            .child(
+                                svg()
+                                    .path(if is_streaming {
+                                        "icons/stop.svg"
+                                    } else {
+                                        "icons/send.svg"
+                                    })
+                                    .size(px(14.0))
+                                    .text_color(if is_streaming {
+                                        danger()
+                                    } else {
+                                        accent_text()
+                                    }),
+                            ),
+                    ),
+            )
+    }
+
+    fn render_ai_workspace_empty(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let host_count = self
+            .ai_workspace_hosts
+            .iter()
+            .filter(|cid| self.connections.iter().any(|c| &c.profile.id == *cid))
+            .count();
+        let subtitle = if host_count == 0 {
+            "独立工作台支持通用对话，也可在左侧「关联主机」绑定一台或多台服务器提供上下文。".to_owned()
+        } else {
+            format!("已关联 {host_count} 台主机，提问时会自动携带服务器信息上下文。")
+        };
+
+        let mut grid = div().flex().flex_wrap().gap(px(8.0)).pt(px(14.0));
+        for (idx, &(icon, label, prompt)) in QUICK_PROMPTS.iter().enumerate() {
+            grid = grid.child(
+                div()
+                    .id(("ai-ws-quick-prompt", idx))
+                    .flex()
+                    .items_center()
+                    .gap(px(9.0))
+                    .w(px(360.0))
+                    .px(px(12.0))
+                    .py(px(11.0))
+                    .rounded(px(8.0))
+                    .bg(bg_panel())
+                    .border_1()
+                    .border_color(border_subtle())
+                    .cursor_pointer()
+                    .hover(|s| s.bg(bg_hover()).border_color(border_color()))
+                    .tooltip(crate::ui::make_tooltip(prompt))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.send_quick_ai_prompt(prompt);
+                        cx.notify();
+                    }))
+                    .child(svg().path(icon).size(px(15.0)).text_color(accent()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(12.5))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(text_primary())
+                            .child(label),
+                    )
+                    .child(
+                        svg()
+                            .path("icons/chevron-right.svg")
+                            .size(px(11.0))
+                            .text_color(icon_muted()),
+                    ),
+            );
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .pt(px(48.0))
+            .child(
+                div()
+                    .text_size(px(20.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(text_primary())
+                    .child("AI 会话工作台"),
+            )
+            .child(
+                div()
+                    .text_size(px(13.0))
+                    .text_color(text_secondary())
+                    .child(subtitle),
+            )
+            .child(grid)
+    }
+
     pub(crate) fn render_ai_drawer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let header = self.render_ai_header(cx);
         let threads_card = self
@@ -258,9 +1599,9 @@ impl LiteConnectGpuiApp {
             .flex()
             .items_center()
             .gap(px(2.0))
-            .max_w(px(92.0))
-            .px(px(5.0))
-            .py(px(1.5))
+            .max_w(px(180.0))
+            .px(px(7.0))
+            .py(px(2.5))
             .rounded(px(4.0))
             .bg(if self.ai_show_model_picker {
                 bg_active_pill()
@@ -443,8 +1784,11 @@ impl LiteConnectGpuiApp {
         thread: &AiThreadSummary,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let is_active = thread.id == self.ai_active_thread_id;
+        let is_active =
+            thread.scope_id == self.ai_active_scope_id && thread.id == self.ai_active_thread_id;
+        let switch_scope = thread.scope_id.clone();
         let switch_id = thread.id.clone();
+        let delete_scope = thread.scope_id.clone();
         let delete_id = thread.id.clone();
         let title = if thread.title.trim().is_empty() {
             "未命名对话".to_owned()
@@ -471,7 +1815,7 @@ impl LiteConnectGpuiApp {
             .border_color(if is_active { accent() } else { border_subtle() })
             .hover(|s| s.bg(bg_hover()))
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.switch_ai_thread(switch_id.clone());
+                this.switch_ai_thread(switch_scope.clone(), switch_id.clone());
                 this.ai_show_threads = false;
                 this.ai_confirm_exec_key = None;
                 cx.notify();
@@ -504,7 +1848,7 @@ impl LiteConnectGpuiApp {
                     .text_color(text_secondary())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                        this.delete_ai_thread(&delete_id);
+                        this.delete_ai_thread(&delete_scope, &delete_id);
                         this.ai_confirm_exec_key = None;
                         cx.notify();
                     }))
@@ -531,7 +1875,9 @@ impl LiteConnectGpuiApp {
             );
         } else {
             for (idx, thread) in self.ai_threads.iter().enumerate() {
-                rows = rows.child(self.render_ai_thread_row(idx, thread, cx));
+                if !thread.archived {
+                    rows = rows.child(self.render_ai_thread_row(idx, thread, cx));
+                }
             }
         }
 

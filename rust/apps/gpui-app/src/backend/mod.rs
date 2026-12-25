@@ -7,7 +7,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use lc_ai::{AiEventSink, AiProtocol, AiStreamEvent, AiStreamTracker, HttpAiClient};
 use lc_db::{
-    DatabaseManager, DbColumnInfo, DbQueryReply, DbSessionInfo, DbTableBrowseResult, DbTableInfo,
+    DatabaseManager, DbColumnInfo, DbIndexInfo, DbQueryReply, DbSessionInfo, DbTableBrowseResult,
+    DbTableInfo,
 };
 use lc_docker::{
     DockerAvailability, DockerContainerSummary, DockerExecEvent, DockerExecSink, DockerLogEvent,
@@ -175,23 +176,69 @@ pub enum UiEvent {
         session: DbSessionInfo,
         databases: Vec<String>,
     },
+    DbConnectFailed {
+        connection_id: String,
+        message: String,
+    },
+    DbDatabasesLoaded {
+        connection_id: String,
+        databases: Vec<String>,
+    },
     DbTablesLoaded {
+        connection_id: String,
         database: String,
         tables: Vec<DbTableInfo>,
     },
     DbBrowseLoaded {
-        database: String,
-        table: String,
+        tab_id: String,
         result: DbTableBrowseResult,
     },
+    DbBrowseFailed {
+        tab_id: String,
+        error: String,
+    },
     DbStructureLoaded {
-        database: String,
-        table: String,
+        tab_id: String,
         columns: Vec<DbColumnInfo>,
+        indexes: Vec<DbIndexInfo>,
         ddl: String,
     },
     DbQueryFinished {
+        tab_id: String,
+        sql: String,
+        database: Option<String>,
         reply: DbQueryReply,
+    },
+    DbTxChanged {
+        tab_id: String,
+        in_transaction: bool,
+        error: Option<String>,
+    },
+    DbRowMutated {
+        tab_id: String,
+        summary: String,
+        error: Option<String>,
+        reload: bool,
+    },
+    DbObjectMutated {
+        connection_id: String,
+        reload_databases: bool,
+        reload_tables_db: Option<String>,
+        message: String,
+        is_error: bool,
+    },
+    DbScriptStatus {
+        job_id: String,
+        state: String,
+        text: String,
+    },
+    DbExportFinished {
+        message: String,
+        is_error: bool,
+    },
+    DbTestResult {
+        ok: bool,
+        message: String,
     },
     McpStatusUpdated(McpServerStatus),
     ConnectionTested {
@@ -343,6 +390,7 @@ pub struct GpuiBackend {
     pub ssh: SessionRegistry,
     pub docker: DockerService,
     pub db_manager: DatabaseManager,
+    pub db_script_cancels: Arc<Mutex<std::collections::HashMap<String, tokio_util::sync::CancellationToken>>>,
     pub monitor: MonitorService,
     pub transfers: TransferTracker,
     pub ai_client: HttpAiClient,
@@ -384,6 +432,7 @@ impl GpuiBackend {
                 ssh,
                 docker,
                 db_manager,
+                db_script_cancels: Arc::new(Mutex::new(std::collections::HashMap::new())),
                 monitor,
                 transfers,
                 ai_client,
