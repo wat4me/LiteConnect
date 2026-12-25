@@ -1,3 +1,5 @@
+#[path = "terminal_input.rs"]
+mod terminal_input;
 use crate::backend::{
     AiProviderProfile, AppPreferences, GpuiBackend, PendingHostKey, SftpLoadSource, UiEvent,
 };
@@ -9,7 +11,7 @@ use crate::theme::{
     border_color, border_subtle, danger, icon_muted, set_theme_by_id, success, text_primary,
     text_secondary,
 };
-use crate::ui::{TextInput, make_tooltip};
+use crate::ui::{IconButton, TextInput, make_tooltip, metrics};
 use crate::views_ai::{AiChatBubble, AiThreadSummary};
 use crate::views_batch_mcp::{BatchExecOutput, McpClientTab};
 use crate::views_connections::{ConnContextMenu, ConnSortMode, GroupContextMenu};
@@ -25,7 +27,7 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use bytes::Bytes;
 use gpui::{
     App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, ScrollDelta, ScrollEvent,
-    SharedString, Subscription, Window, WindowControlArea, canvas, div, prelude::*, px, rgb, svg,
+    Subscription, Window, WindowControlArea, canvas, div, prelude::*, px, rgb, svg,
 };
 use lc_ai::{AiMessage, AiRole, AiStreamEvent};
 use lc_db::{DbConnectionConfig, DbQueryReply};
@@ -159,6 +161,7 @@ pub struct LiteConnectGpuiApp {
     pub(crate) settings_tab: SettingsTab,
     pub(crate) show_shortcuts: bool,
     pub(crate) show_resources_popup: bool,
+    pub(crate) quick_connect: Option<crate::quick_connect::QuickConnect>,
     pub(crate) jump_open: bool,
     pub(crate) jump_query: String,
     pub(crate) prefs: AppPreferences,
@@ -176,14 +179,21 @@ pub struct LiteConnectGpuiApp {
     pub(crate) new_group_parent_id: Option<String>,
     pub(crate) group_context_menu: Option<GroupContextMenu>,
     pub(crate) conn_tools_menu_open: bool,
+    pub(crate) conn_tag_dropdown_open: bool,
+    pub(crate) conn_sort_dropdown_open: bool,
     pub(crate) connections: Vec<Connection>,
     pub(crate) groups: Vec<Group>,
     pub(crate) conn_sort_mode: ConnSortMode,
     pub(crate) conn_color_filter: Option<String>,
+    pub(crate) conn_cursor: Option<String>,
+    pub(crate) conn_scroll: gpui::ScrollHandle,
     pub(crate) conn_compact: bool,
     pub(crate) conn_selected_ids: Vec<String>,
     pub(crate) conn_last_selected_id: Option<String>,
     pub(crate) conn_context_menu: Option<ConnContextMenu>,
+    host_tabs: crate::host_tabs::HostTabs,
+    host_scroll: gpui::ScrollHandle,
+    terminal_scroll: gpui::ScrollHandle,
     pub(crate) sessions: Vec<OpenSession>,
     pub(crate) active_session_idx: Option<usize>,
     split_secondary_idx: Option<usize>,
@@ -205,7 +215,7 @@ pub struct LiteConnectGpuiApp {
     // Terminal search bar state
     pub(crate) term_search_open: bool,
     pub(crate) term_search_query: String,
-    term_search_hits: Vec<usize>,
+    term_search_hits: Vec<crate::terminal::SearchHit>,
     term_search_idx: usize,
     // Per-connection test results
     pub(crate) conn_test_badges: HashMap<String, ConnTestBadge>,
@@ -251,7 +261,6 @@ pub struct LiteConnectGpuiApp {
     pub(crate) status_line: String,
     transfer_line: Option<String>,
     pub(crate) self_mem_bytes: u64,
-    pub(crate) last_term_px: (f32, f32),
 }
 
 impl Focusable for LiteConnectGpuiApp {
@@ -272,6 +281,7 @@ impl LiteConnectGpuiApp {
         focus_handle.focus(window, cx);
 
         let prefs = backend.load_preferences();
+        let conn_compact = prefs.compact_connections;
         set_theme_by_id(&prefs.theme);
         let known_hosts = backend.list_known_hosts();
         let connections = backend.list_connections();
@@ -320,9 +330,7 @@ impl LiteConnectGpuiApp {
                     for ev in batch {
                         let sync_editor = matches!(&ev, UiEvent::SftpFileLoaded { .. });
                         app.handle_ui_event(ev);
-                        if sync_editor
-                            && let Some(ed) = &app.sftp_editor
-                        {
+                        if sync_editor && let Some(ed) = &app.sftp_editor {
                             let content = ed.content.clone();
                             app.set_input_value(InputId::SftpEditor, content, cx);
                         }
@@ -364,6 +372,7 @@ impl LiteConnectGpuiApp {
             settings_tab: SettingsTab::Appearance,
             show_shortcuts: false,
             show_resources_popup: false,
+            quick_connect: None,
             jump_open: false,
             jump_query: String::new(),
             prefs,
@@ -381,14 +390,21 @@ impl LiteConnectGpuiApp {
             new_group_parent_id: None,
             group_context_menu: None,
             conn_tools_menu_open: false,
+            conn_tag_dropdown_open: false,
+            conn_sort_dropdown_open: false,
             connections,
             groups,
             conn_sort_mode: ConnSortMode::Default,
             conn_color_filter: None,
-            conn_compact: false,
+            conn_compact,
+            conn_cursor: None,
+            conn_scroll: gpui::ScrollHandle::new(),
             conn_selected_ids: Vec::new(),
             conn_last_selected_id: None,
             conn_context_menu: None,
+            host_tabs: Default::default(),
+            host_scroll: gpui::ScrollHandle::new(),
+            terminal_scroll: gpui::ScrollHandle::new(),
             sessions: Vec::new(),
             active_session_idx: None,
             split_secondary_idx: None,
@@ -458,7 +474,6 @@ impl LiteConnectGpuiApp {
             status_line: "就绪".to_owned(),
             transfer_line: None,
             self_mem_bytes,
-            last_term_px: (0.0, 0.0),
         };
         let (inputs, subs) = crate::inputs::init_inputs(&app, window, cx);
         app.inputs = inputs;
@@ -469,21 +484,65 @@ impl LiteConnectGpuiApp {
     #[allow(clippy::too_many_lines)]
     fn handle_ui_event(&mut self, ev: UiEvent) {
         match ev {
-            UiEvent::SshConnected { title, snapshot } => {
+            UiEvent::SshConnected {
+                title,
+                snapshot,
+                pane,
+            } => {
+                use crate::backend::PaneRequest;
+                let split_from = match pane {
+                    Some(PaneRequest::Reconnect(old)) => {
+                        let Some(idx) = self.sessions.iter().position(|s| {
+                            s.session_id == old
+                                && s.disconnected
+                                && s.connection_id == snapshot.connection_id
+                        }) else {
+                            self.backend.close_ssh(snapshot.session_id);
+                            return;
+                        };
+                        let sess = &mut self.sessions[idx];
+                        self.host_tabs.replace_session(&old, &snapshot.session_id);
+                        sess.session_id = snapshot.session_id;
+                        sess.disconnected = false;
+                        sess.pwd_tracker = TerminalPwdTracker::new();
+                        sess.terminal.reconnected();
+                        sess.sftp_tree_cache.clear();
+                        sess.sftp_entries.clear();
+                        sess.sftp_dir.clear();
+                        sess.sftp_selected_files.clear();
+                        if self.active_session_idx == Some(idx) {
+                            self.activate_terminal(idx);
+                        }
+                        self.status_line = format!("已重新连接 {title}");
+                        return;
+                    }
+                    Some(PaneRequest::Split(sid)) => Some(sid),
+                    None => None,
+                };
+                let parent = split_from.as_ref().and_then(|sid| {
+                    self.sessions.iter().position(|s| {
+                        &s.session_id == sid && s.connection_id == snapshot.connection_id
+                    })
+                });
+                if split_from.is_some() && parent.is_none() {
+                    self.backend.close_ssh(snapshot.session_id);
+                    return;
+                }
                 let host_label =
                     format!("{}@{}:{}", snapshot.username, snapshot.host, snapshot.port);
                 let mut term = GpuiTerminal::new(120, 36);
                 term.set_font_size(self.prefs.terminal_font_size);
+                term.line_spacing = self.prefs.line_spacing;
                 let sid = snapshot.session_id.clone();
                 let cid = snapshot.connection_id.clone();
-                let next_tab_num = self
-                    .sessions
-                    .iter()
-                    .filter(|s| s.connection_id == cid)
-                    .map(|s| s.tab_number)
-                    .max()
-                    .unwrap_or(0)
-                    + 1;
+                if let Some(conn) = self.connections.iter_mut().find(|c| c.profile.id == cid)
+                    && let Ok(elapsed) = SystemTime::now().duration_since(UNIX_EPOCH)
+                    && let Ok(ms) = i64::try_from(elapsed.as_millis())
+                {
+                    conn.last_connected_at = Some(ms);
+                }
+                let previous_tab = self.host_tabs.selected(&cid).cloned();
+                let next_tab_num = self.host_tabs.open(&cid, &sid);
                 let sftp_bookmarks = self.backend.load_sftp_bookmarks(&cid);
                 self.sessions.push(OpenSession {
                     session_id: snapshot.session_id,
@@ -510,15 +569,25 @@ impl LiteConnectGpuiApp {
                     docker_logs: None,
                     docker_exec: None,
                 });
-                self.active_session_idx = Some(self.sessions.len() - 1);
-                self.app_mode = AppMode::Ssh;
-                self.home_active = false;
-                self.status_line = format!("已连接 {title}");
-                if self.dock_panel == DockPanel::Sftp {
-                    self.backend.load_sftp_path_chain(sid, String::new());
-                } else if self.dock_panel == DockPanel::Monitor {
-                    self.backend.start_monitor(cid, sid);
+                let new_idx = self.sessions.len() - 1;
+                if let Some(primary) = parent {
+                    let p = &self.sessions[primary];
+                    if let Some(previous) = previous_tab {
+                        self.host_tabs.select(&cid, &previous);
+                    }
+                    if self.active_session_idx == Some(primary)
+                        && self.split_secondary_idx.is_none()
+                    {
+                        self.host_tabs.select(&p.connection_id, &p.session_id);
+                        self.split_secondary_idx = Some(new_idx);
+                        self.reveal_tab(new_idx);
+                        self.split_focus_secondary = true;
+                    }
+                } else {
+                    self.app_mode = AppMode::Ssh;
+                    self.activate_terminal(new_idx);
                 }
+                self.status_line = format!("已连接 {title}");
             }
             UiEvent::SshHostKeyRequired { pending } => {
                 self.status_line = format!("等待确认主机指纹 {}:{}", pending.host, pending.port);
@@ -820,7 +889,12 @@ impl LiteConnectGpuiApp {
                     sess.docker_exec = Some(DockerExecPane {
                         container_name,
                         terminal_id,
-                        terminal: GpuiTerminal::new(110, 30),
+                        terminal: {
+                            let mut term = GpuiTerminal::new(110, 30);
+                            term.set_font_size(self.prefs.terminal_font_size);
+                            term.line_spacing = self.prefs.line_spacing;
+                            term
+                        },
                     });
                 }
             }
@@ -1011,9 +1085,17 @@ impl LiteConnectGpuiApp {
     #[allow(clippy::too_many_lines)]
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let ks = &event.keystroke;
-        // Global shortcuts matching LiteConnect (`Ctrl+K`, `Ctrl+,`, `Ctrl+/`, `Esc`).
+        if self.quick_connect.is_some() {
+            self.quick_connect_key(&ks.key, window, cx);
+            return;
+        }
+        if self.workspace_key(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        // Global shortcuts matching LiteConnect (`Ctrl+P`, `Ctrl+,`, `Ctrl+/`, `Esc`).
         if ks.modifiers.control && !ks.modifiers.shift && !ks.modifiers.alt {
-            if ks.key.eq_ignore_ascii_case("k") {
+            if ks.key.eq_ignore_ascii_case("p") {
                 self.jump_open = !self.jump_open;
                 self.jump_query.clear();
                 self.set_input_value(InputId::JumpSearch, "", cx);
@@ -1048,6 +1130,7 @@ impl LiteConnectGpuiApp {
                 && !self.show_settings
                 && self.active_session_idx.is_some()
             {
+                self.clear_term_matches();
                 self.term_search_open = !self.term_search_open;
                 if self.term_search_open {
                     self.focus_input(InputId::TermSearch, window, cx);
@@ -1059,13 +1142,22 @@ impl LiteConnectGpuiApp {
             }
         }
         if ks.key == "escape" {
+            if self.conn_modal.open || self.db_ui.modal.open {
+                self.dismiss_connection_form(window, cx);
+                return;
+            }
             if self.group_context_menu.is_some() {
                 self.group_context_menu = None;
                 cx.notify();
                 return;
             }
-            if self.conn_tools_menu_open {
+            if self.conn_tools_menu_open
+                || self.conn_tag_dropdown_open
+                || self.conn_sort_dropdown_open
+            {
                 self.conn_tools_menu_open = false;
+                self.conn_tag_dropdown_open = false;
+                self.conn_sort_dropdown_open = false;
                 cx.notify();
                 return;
             }
@@ -1109,6 +1201,7 @@ impl LiteConnectGpuiApp {
             }
             if self.term_search_open {
                 self.term_search_open = false;
+                self.clear_term_matches();
                 self.blur_inputs(window, cx);
                 cx.notify();
                 return;
@@ -1143,31 +1236,52 @@ impl LiteConnectGpuiApp {
             return;
         }
 
-        // 2. Otherwise, route keystrokes to the active SSH terminal or Docker container exec terminal.
-        if self.app_mode == AppMode::Ssh
-            && !self.show_settings
-            && !self.jump_open
-            && !self.show_shortcuts
-            && !self.home_active
-            && !self.conn_modal.open
-            && !self.db_ui.modal.open
-            && self.sftp_editor.is_none()
-            && self.pending_host_key.is_none()
-            && self.active_session_idx.is_some()
-        {
+        if self.terminal_input_enabled() {
             let ks = &event.keystroke;
-            let pasted_bytes =
-                if ks.modifiers.control && ks.modifiers.shift && ks.key.eq_ignore_ascii_case("v") {
-                    cx.read_from_clipboard()
-                        .and_then(|item| item.text())
-                        .filter(|t| !t.is_empty())
-                        .map(|t| Bytes::from(t.as_bytes().to_vec()))
+            if ks.modifiers.control && ks.modifiers.shift && ks.key.eq_ignore_ascii_case("c") {
+                let target = if self.split_focus_secondary {
+                    self.split_secondary_idx
                 } else {
-                    None
+                    self.active_session_idx
                 };
-
-            let maybe_bytes = pasted_bytes.or_else(|| translate_gpui_key(event));
-            if let Some(bytes) = maybe_bytes {
+                if let Some(sess) = target.and_then(|idx| self.sessions.get(idx))
+                    && !sess.docker_selected
+                    && let Some(text) = sess.terminal.selected_text()
+                {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                    self.status_line = "已复制终端选区".to_owned();
+                    cx.notify();
+                }
+                return;
+            }
+            if ks.modifiers.control && ks.modifiers.shift && ks.key.eq_ignore_ascii_case("v") {
+                if let Some(text) = cx
+                    .read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .filter(|s| !s.is_empty())
+                {
+                    self.paste_terminal(text);
+                    cx.notify();
+                }
+                return;
+            }
+            let Some(idx) = self.focused_idx() else {
+                return;
+            };
+            let sess = &self.sessions[idx];
+            let native_text = !sess.docker_selected && self.focus_handle.is_focused(window);
+            if native_text
+                && (!sess.terminal.composition.is_empty()
+                    || (!ks.modifiers.control
+                        && !ks.modifiers.platform
+                        && (ks.key == "space"
+                            || ks.key_char.as_ref().is_some_and(|c| {
+                                !c.is_empty() && !c.chars().any(char::is_control)
+                            }))))
+            {
+                return;
+            }
+            if let Some(bytes) = translate_gpui_key(event, sess.terminal.application_cursor()) {
                 self.send_bytes_to_focused_terminal(bytes);
                 cx.notify();
             }
@@ -1256,37 +1370,35 @@ impl LiteConnectGpuiApp {
         self.status_line = format!("正在向 {count} 个会话并发执行命令…");
     }
 
-    pub(crate) fn run_term_search(&mut self) {
-        let Some(idx) = self.active_session_idx else {
-            return;
-        };
-        let q = self.term_search_query.clone();
-        let hits = self.sessions[idx].terminal.find_scroll_offsets(&q);
-        self.term_search_hits = hits;
+    pub(crate) fn clear_term_matches(&mut self) {
+        self.term_search_hits.clear();
         self.term_search_idx = 0;
-        if let Some(&first_off) = self.term_search_hits.first() {
-            self.sessions[idx].terminal.set_scroll_offset(first_off);
-            self.status_line = format!("找到 {} 处匹配", self.term_search_hits.len());
-        } else if !q.trim().is_empty() {
-            "未找到匹配内容".clone_into(&mut self.status_line);
+        for s in &mut self.sessions {
+            s.terminal.search_hit = None;
         }
     }
 
-    fn step_term_search(&mut self, forward: bool) {
-        if self.term_search_hits.is_empty() {
-            self.run_term_search();
+    pub(crate) fn run_term_search(&mut self) {
+        self.clear_term_matches();
+        self.step_term_search(true);
+    }
+
+    pub(crate) fn step_term_search(&mut self, forward: bool) {
+        let Some(idx) = self.focused_idx() else {
             return;
-        }
-        let n = self.term_search_hits.len();
-        self.term_search_idx = if forward {
-            (self.term_search_idx + 1) % n
-        } else {
-            (self.term_search_idx + n - 1) % n
         };
-        if let Some(idx) = self.active_session_idx
-            && let Some(&off) = self.term_search_hits.get(self.term_search_idx)
-        {
-            self.sessions[idx].terminal.set_scroll_offset(off);
+        let term = &mut self.sessions[idx].terminal;
+        if self.term_search_hits.is_empty() || term.search_hit.is_none() {
+            self.term_search_hits = term.find_matches(&self.term_search_query);
+            let n = self.term_search_hits.len();
+            self.term_search_idx = if forward { 0 } else { n.saturating_sub(1) };
+            self.status_line = format!("找到 {n} 处匹配");
+        } else {
+            let n = self.term_search_hits.len();
+            self.term_search_idx = (self.term_search_idx + if forward { 1 } else { n - 1 }) % n;
+        }
+        if let Some(hit) = self.term_search_hits.get(self.term_search_idx) {
+            term.show_match(*hit);
         }
     }
 
@@ -1311,8 +1423,9 @@ impl LiteConnectGpuiApp {
         let sid = sess.session_id.clone();
         let tracked = sess.pwd_tracker.current_pwd().map(str::to_owned);
         let home = sess.pwd_tracker.home_path().map(str::to_owned);
-        let should_probe =
-            !sess.disconnected && (tracked.is_none() || (tracked == home && sess.sftp_dir == home.clone().unwrap_or_default()));
+        let should_probe = !sess.disconnected
+            && (tracked.is_none()
+                || (tracked == home && sess.sftp_dir == home.clone().unwrap_or_default()));
         if should_probe {
             self.sftp_query_terminal_cwd(idx);
         }
@@ -1333,6 +1446,17 @@ impl LiteConnectGpuiApp {
         let expanded = sess.sftp_expanded.clone();
         "正在刷新目录…".clone_into(&mut self.status_line);
         self.backend.refresh_sftp_tree(sid, cur_dir, expanded);
+    }
+
+    pub(crate) fn dismiss_connection_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.db_ui.modal.open {
+            self.db_ui.modal.open = false;
+            self.db_ui.modal.editing_id = None;
+        } else {
+            self.conn_modal.open = false;
+        }
+        self.blur_inputs(window, cx);
+        cx.notify();
     }
 
     pub(crate) fn open_new_conn_modal(&mut self) {
@@ -1414,6 +1538,7 @@ impl LiteConnectGpuiApp {
         self.conn_last_selected_id = Some(conn_id);
     }
 
+    #[allow(dead_code)]
     pub(crate) fn connect_selected_connections(&mut self) {
         let ids = std::mem::take(&mut self.conn_selected_ids);
         self.conn_last_selected_id = None;
@@ -1426,6 +1551,7 @@ impl LiteConnectGpuiApp {
         }
     }
 
+    #[allow(dead_code)]
     pub(crate) fn test_selected_connections(&mut self) {
         let ids = self.conn_selected_ids.clone();
         let count = ids.len();
@@ -1456,11 +1582,22 @@ impl LiteConnectGpuiApp {
         }
     }
 
+    pub(crate) fn apply_terminal_appearance(&mut self) {
+        for session in &mut self.sessions {
+            session
+                .terminal
+                .set_font_size(self.prefs.terminal_font_size);
+            session.terminal.line_spacing = self.prefs.line_spacing;
+            if let Some(exec) = &mut session.docker_exec {
+                exec.terminal.set_font_size(self.prefs.terminal_font_size);
+                exec.terminal.line_spacing = self.prefs.line_spacing;
+            }
+        }
+    }
+
     pub(crate) fn apply_terminal_font_size(&mut self, size: f32) {
         self.prefs.terminal_font_size = size;
-        for s in &mut self.sessions {
-            s.terminal.set_font_size(size);
-        }
+        self.apply_terminal_appearance();
         self.backend.save_preferences(&self.prefs);
         self.status_line = format!("终端字体大小已调整为 {size:.1} px");
     }
@@ -2033,18 +2170,98 @@ impl LiteConnectGpuiApp {
         self.sftp_mkdir_open = false;
     }
 
-    fn close_session(&mut self, idx: usize) {
-        if idx >= self.sessions.len() {
+    fn reveal_tab(&self, idx: usize) {
+        let cid = &self.sessions[idx].connection_id;
+        if let Some(pos) = self.host_tabs.iter().position(|h| &h.connection_id == cid) {
+            self.host_scroll.scroll_to_item(pos);
+        }
+        let pos = self.sessions[..idx]
+            .iter()
+            .filter(|s| &s.connection_id == cid)
+            .count();
+        self.terminal_scroll.scroll_to_item(pos);
+    }
+
+    fn activate_terminal(&mut self, idx: usize) {
+        self.reveal_tab(idx);
+        if self.active_session_idx != Some(idx) {
+            if let Some(old) = self.focused_idx().and_then(|i| self.sessions.get_mut(i)) {
+                old.terminal.composition.clear();
+                old.terminal.composition_cursor = 0;
+            }
+            self.split_secondary_idx = None;
+            self.split_focus_secondary = false;
+            self.clear_term_matches();
+        }
+        self.active_session_idx = Some(idx);
+        self.home_active = false;
+        let sess = &self.sessions[idx];
+        self.host_tabs.select(&sess.connection_id, &sess.session_id);
+        if sess.disconnected {
             return;
         }
+        let sid = sess.session_id.clone();
+        if self.dock_panel == DockPanel::Sftp {
+            if sess.sftp_dir.is_empty() {
+                self.backend.load_sftp_path_chain(sid, String::new());
+            } else if sess.sftp_follow_cwd
+                && let Some(pwd) = sess.pwd_tracker.current_pwd()
+                && sess.sftp_dir != pwd
+            {
+                self.backend.sftp_follow_to_path(sid, pwd);
+            }
+        } else if self.dock_panel == DockPanel::Monitor {
+            self.backend.start_monitor(sess.connection_id.clone(), sid);
+        }
+    }
+
+    fn close_session(&mut self, idx: usize) {
+        self.close_tabs(idx, false);
+    }
+
+    fn close_tabs(&mut self, idx: usize, whole_host: bool) {
+        let Some(target) = self.sessions.get(idx) else {
+            return;
+        };
+        let cid = target.connection_id.clone();
+        let active_host = self
+            .active_session_idx
+            .map(|i| self.sessions[i].connection_id.clone());
+        let was_home = self.home_active;
+        for i in (0..self.sessions.len()).rev() {
+            if i == idx || (whole_host && self.sessions[i].connection_id == cid) {
+                self.remove_terminal(i);
+            }
+        }
+        if self.host_tabs.selected(&cid).is_none() {
+            self.backend.stop_monitor(&cid);
+        }
+        if self.active_session_idx.is_none() {
+            let next = active_host
+                .as_deref()
+                .and_then(|id| self.host_tabs.selected(id))
+                .or_else(|| self.host_tabs.iter().next().map(|h| &h.active));
+            if let Some(i) =
+                next.and_then(|sid| self.sessions.iter().position(|s| &s.session_id == sid))
+            {
+                self.activate_terminal(i);
+                self.home_active = was_home;
+            } else {
+                self.home_active = true;
+            }
+        }
+    }
+
+    fn remove_terminal(&mut self, idx: usize) {
         let removed = self.sessions.remove(idx);
+        self.host_tabs
+            .close(&removed.connection_id, &removed.session_id);
         if let Some(logs) = removed.docker_logs {
             self.backend.stop_docker_logs(&logs.stream_id);
         }
         if let Some(exec) = removed.docker_exec {
             self.backend.stop_docker_exec(&exec.terminal_id);
         }
-        self.backend.stop_monitor(&removed.connection_id);
         self.backend.close_ssh(removed.session_id.clone());
         self.batch_selected_ids
             .retain(|id| id != &removed.session_id);
@@ -2060,17 +2277,13 @@ impl LiteConnectGpuiApp {
         {
             self.split_secondary_idx = Some(sec - 1);
         }
-        if self.sessions.is_empty() {
-            self.active_session_idx = None;
-            self.split_secondary_idx = None;
-            self.home_active = true;
-        } else {
-            self.active_session_idx = Some(idx.min(self.sessions.len() - 1));
-            if self.split_secondary_idx == self.active_session_idx {
-                self.split_secondary_idx = None;
-                self.split_focus_secondary = false;
-            }
-        }
+        self.active_session_idx =
+            self.active_session_idx
+                .and_then(|active| match active.cmp(&idx) {
+                    std::cmp::Ordering::Less => Some(active),
+                    std::cmp::Ordering::Equal => None,
+                    std::cmp::Ordering::Greater => Some(active - 1),
+                });
     }
 
     pub(crate) fn commit_new_connection(&mut self) {
@@ -2159,7 +2372,15 @@ impl LiteConnectGpuiApp {
     fn render_titlebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let home_active = self.app_mode == AppMode::Ssh && self.home_active && !self.show_settings;
 
-        let mut tabs_row = div().flex().items_end().h_full().gap(px(3.0));
+        let mut tabs_row = div()
+            .id("host-tabs-scroll")
+            .track_scroll(&self.host_scroll)
+            .flex()
+            .items_end()
+            .h_full()
+            .min_w_0()
+            .overflow_x_scroll()
+            .gap(px(3.0));
         if self.show_settings {
             tabs_row = tabs_row.child(
                 div()
@@ -2167,12 +2388,21 @@ impl LiteConnectGpuiApp {
                     .items_center()
                     .h_full()
                     .px(px(6.0))
-                    .text_size(px(12.5))
+                    .text_size(px(metrics::BODY))
                     .text_color(text_secondary())
                     .child("设置"),
             );
         } else if self.app_mode == AppMode::Ssh {
-            for (idx, sess) in self.sessions.iter().enumerate() {
+            for (host_idx, host) in self.host_tabs.iter().enumerate() {
+                let Some((idx, sess)) = self
+                    .sessions
+                    .iter()
+                    .enumerate()
+                    .find(|(_, s)| s.session_id == host.active)
+                else {
+                    continue;
+                };
+
                 let is_active = !self.home_active && self.active_session_idx == Some(idx);
                 let dot_color = if sess.disconnected {
                     danger()
@@ -2182,37 +2412,28 @@ impl LiteConnectGpuiApp {
                 let title = sess.title.clone();
 
                 let mut tab = div()
-                    .id(("host-tab", idx))
+                    .id(("host-tab", host_idx))
+                    .flex_shrink_0()
+                    .max_w(px(208.0))
                     .flex()
                     .items_center()
                     .gap(px(7.0))
                     .h(px(30.0))
                     .px(px(11.0))
-                    .rounded_t(px(7.0))
+                    .rounded_t(px(5.0))
                     .cursor_pointer()
-                    .text_size(px(12.5))
+                    .text_size(px(metrics::BODY))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.active_session_idx = Some(idx);
-                        this.home_active = false;
-                        if this.dock_panel == DockPanel::Sftp
-                            && let Some(sess) = this.sessions.get(idx)
-                            && sess.sftp_follow_cwd
-                            && let Some(pwd) = sess.pwd_tracker.current_pwd().map(str::to_owned)
-                            && sess.sftp_dir != pwd
-                        {
-                            this.backend
-                                .sftp_follow_to_path(sess.session_id.clone(), &pwd);
-                        }
+                        this.activate_terminal(idx);
                         cx.notify();
                     }));
 
                 if is_active {
                     tab = tab
                         .bg(bg_primary())
-                        .border_t_1()
-                        .border_l_1()
-                        .border_r_1()
-                        .border_color(border_color())
+                        .border_t_2()
+                        .border_color(accent())
+                        .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(text_primary());
                 } else {
                     tab = tab
@@ -2222,20 +2443,20 @@ impl LiteConnectGpuiApp {
 
                 tab = tab
                     .child(div().size(px(6.5)).rounded_full().bg(dot_color))
-                    .child(title)
+                    .child(div().min_w_0().truncate().child(title))
                     .child(
                         div()
-                            .id(("close-tab", idx))
+                            .id(("close-tab", host_idx))
                             .flex()
                             .items_center()
                             .justify_center()
                             .size(px(18.0))
                             .rounded(px(4.0))
                             .hover(|s| s.bg(bg_tertiary()))
-                            .tooltip(make_tooltip("关闭标签"))
+                            .tooltip(make_tooltip("关闭此连接的所有终端"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
-                                this.close_session(idx);
+                                this.close_tabs(idx, true);
                                 cx.notify();
                             }))
                             .child(
@@ -2250,25 +2471,20 @@ impl LiteConnectGpuiApp {
 
             tabs_row = tabs_row.child(
                 div()
-                    .id("new-conn-titlebar-btn")
+                    .id("quick-connect-titlebar-btn")
+                    .flex_shrink_0()
                     .flex()
                     .items_center()
                     .justify_center()
                     .mb(px(3.0))
                     .size(px(26.0))
-                    .rounded(px(6.0))
+                    .rounded(px(metrics::RADIUS))
                     .cursor_pointer()
                     .hover(|s| s.bg(bg_active_pill()))
-                    .tooltip(make_tooltip("新建 SSH 连接"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.conn_modal = ConnectionModal {
-                            open: true,
-                            port: "22".to_owned(),
-                            username: "root".to_owned(),
-                            ..ConnectionModal::default()
-                        };
-                        this.sync_conn_modal_inputs(cx);
-                        cx.notify();
+                    .when(self.quick_connect.is_some(), |d| d.bg(bg_active_pill()))
+                    .tooltip(make_tooltip("打开 SSH 连接"))
+                    .on_click(cx.listener(|this, event: &gpui::ClickEvent, window, cx| {
+                        this.open_quick_connect(event.position().x, window, cx);
                     }))
                     .child(
                         svg()
@@ -2286,7 +2502,7 @@ impl LiteConnectGpuiApp {
             tabs_row = tabs_row.child(
                 div()
                     .mb(px(8.0))
-                    .text_size(px(12.5))
+                    .text_size(px(metrics::BODY))
                     .text_color(text_secondary())
                     .child(label),
             );
@@ -2295,7 +2511,7 @@ impl LiteConnectGpuiApp {
         div()
             .flex()
             .items_center()
-            .h(px(36.0))
+            .h(px(metrics::BAR)).flex_shrink_0()
             .w_full()
             .bg(bg_secondary())
             // Home zone aligned with the 48px left module rail.
@@ -2304,7 +2520,7 @@ impl LiteConnectGpuiApp {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .w(px(48.0))
+                    .w(px(metrics::RAIL))
                     .h_full()
                     .child(
                         div()
@@ -2313,12 +2529,10 @@ impl LiteConnectGpuiApp {
                             .items_center()
                             .justify_center()
                             .size(px(28.0))
-                            .rounded(px(6.0))
+                            .rounded(px(metrics::RADIUS))
                             .cursor_pointer()
                             .when(home_active, |d| {
                                 d.bg(bg_active_pill())
-                                    .border_1()
-                                    .border_color(border_color())
                             })
                             .hover(|s| s.bg(bg_active_pill()))
                             .tooltip(make_tooltip("连接管理首页"))
@@ -2360,7 +2574,7 @@ impl LiteConnectGpuiApp {
                             .items_center()
                             .justify_center()
                             .size(px(28.0))
-                            .rounded(px(6.0))
+                            .rounded(px(metrics::RADIUS))
                             .cursor_pointer()
                             .when(self.show_shortcuts, |d| d.bg(bg_active_pill()))
                             .hover(|s| s.bg(bg_active_pill()))
@@ -2388,7 +2602,7 @@ impl LiteConnectGpuiApp {
                             .items_center()
                             .justify_center()
                             .size(px(28.0))
-                            .rounded(px(6.0))
+                            .rounded(px(metrics::RADIUS))
                             .cursor_pointer()
                             .when(self.show_resources_popup, |d| d.bg(bg_active_pill()))
                             .hover(|s| s.bg(bg_active_pill()))
@@ -2419,12 +2633,10 @@ impl LiteConnectGpuiApp {
                             .items_center()
                             .justify_center()
                             .size(px(28.0))
-                            .rounded(px(6.0))
+                            .rounded(px(metrics::RADIUS))
                             .cursor_pointer()
                             .when(self.show_settings, |d| {
                                 d.bg(bg_active_pill())
-                                    .border_1()
-                                    .border_color(border_color())
                             })
                             .hover(|s| s.bg(bg_active_pill()))
                             .tooltip(make_tooltip("设置 (Ctrl+,)"))
@@ -2509,20 +2721,28 @@ impl LiteConnectGpuiApp {
             )
     }
 
-    fn render_module_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_module_rail(&self, cx: &mut Context<Self>) -> gpui::Div {
         let mut rail = div()
             .flex()
             .flex_col()
             .items_center()
-            .w(px(48.0))
+            .w(px(metrics::RAIL))
             .h_full()
-            .pt(px(4.0))
+            .flex_shrink_0()
+            .pt(px(7.0))
+            .border_r_1()
+            .border_color(border_subtle())
             .gap(px(5.0))
             .bg(bg_secondary());
 
         for (idx, (mode, label, icon_path, tip)) in [
             (AppMode::Ssh, "SSH", "icons/terminal.svg", "SSH 终端与连接"),
-            (AppMode::Database, "DB", "icons/database.svg", "数据库工作台"),
+            (
+                AppMode::Database,
+                "DB",
+                "icons/database.svg",
+                "数据库工作台",
+            ),
             (AppMode::Mcp, "MCP", "icons/plug.svg", "MCP 服务"),
         ]
         .into_iter()
@@ -2537,9 +2757,10 @@ impl LiteConnectGpuiApp {
                 .items_center()
                 .justify_center()
                 .gap(px(3.0))
-                .w(px(38.0))
+                .flex_shrink_0()
+                .w(px(36.0))
                 .h(px(44.0))
-                .rounded(px(9.0))
+                .rounded(px(metrics::RADIUS))
                 .cursor_pointer()
                 .tooltip(make_tooltip(tip))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -2553,88 +2774,220 @@ impl LiteConnectGpuiApp {
                 }));
 
             if active {
-                btn = btn
-                    .bg(bg_active_pill())
-                    .border_1()
-                    .border_color(rgb(0x005c_544c))
-                    .child(
-                        // Signature 3px left accent indicator bar.
-                        div()
-                            .absolute()
-                            .left(px(-5.0))
-                            .top(px(8.0))
-                            .bottom(px(8.0))
-                            .w(px(3.0))
-                            .rounded(px(2.0))
-                            .bg(accent()),
-                    );
+                btn = btn.bg(bg_active_pill());
             } else {
                 btn = btn.hover(|s| s.bg(bg_hover()));
             }
 
-            let fg = if active { text_primary() } else { icon_muted() };
+            let fg = if active { accent() } else { icon_muted() };
             btn = btn
-                .child(svg().path(icon_path).size(px(16.0)).text_color(fg))
+                .child(svg().path(icon_path).size(px(17.0)).text_color(fg))
                 .child(div().text_size(px(10.0)).text_color(fg).child(label));
             rail = rail.child(btn);
         }
         rail
     }
 
-    pub(crate) fn render_group_row(
-        &self,
-        label: &str,
-        count: usize,
-        filter: GroupFilter,
+    #[allow(clippy::too_many_lines)]
+    fn toggle_panel(&mut self, idx: usize, panel: DockPanel) {
+        let sess = &mut self.sessions[idx];
+        let closing = !sess.docker_selected && self.dock_panel == panel;
+        sess.docker_selected = false;
+        if self.dock_panel == DockPanel::Monitor {
+            self.backend.stop_monitor(&sess.connection_id);
+        }
+        self.dock_panel = if closing { DockPanel::None } else { panel };
+        match self.dock_panel {
+            DockPanel::Sftp => {
+                let path = sess
+                    .pwd_tracker
+                    .current_pwd()
+                    .filter(|_| sess.sftp_follow_cwd)
+                    .unwrap_or(&sess.sftp_dir)
+                    .to_owned();
+                self.backend
+                    .load_sftp_path_chain(sess.session_id.clone(), path);
+            }
+            DockPanel::Monitor => self
+                .backend
+                .start_monitor(sess.connection_id.clone(), sess.session_id.clone()),
+            DockPanel::Batch if self.batch_selected_ids.is_empty() => {
+                self.batch_selected_ids = self
+                    .sessions
+                    .iter()
+                    .filter(|s| !s.disconnected)
+                    .map(|s| s.session_id.clone())
+                    .collect();
+            }
+            _ => {}
+        }
+    }
+
+    fn toggle_docker(&mut self, idx: usize) {
+        let sess = &mut self.sessions[idx];
+        sess.docker_open = true;
+        sess.docker_selected = !sess.docker_selected;
+        if sess.docker_selected {
+            self.backend.load_docker(sess.session_id.clone());
+        }
+    }
+
+    fn reconnect_terminal(&mut self, idx: usize) {
+        let sess = &self.sessions[idx];
+        if !sess.disconnected || sess.connection_id.starts_with("adhoc:") {
+            return;
+        }
+        self.status_line = format!("正在重新连接 {}…", sess.title);
+        self.backend.connect_for_pane(
+            sess.connection_id.clone(),
+            120,
+            36,
+            Some(crate::backend::PaneRequest::Reconnect(
+                sess.session_id.clone(),
+            )),
+        );
+    }
+
+    pub(crate) fn can_send_snippet(&self, sid: &SessionId) -> bool {
+        self.terminal_input_enabled()
+            && !self.sync_input_enabled
+            && self
+                .focused_idx()
+                .and_then(|i| self.sessions.get(i))
+                .is_some_and(|s| &s.session_id == sid && !s.disconnected && !s.docker_selected)
+    }
+
+    fn focused_idx(&self) -> Option<usize> {
+        if self.split_focus_secondary {
+            self.split_secondary_idx.or(self.active_session_idx)
+        } else {
+            self.active_session_idx
+        }
+    }
+
+    fn workspace_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let active = self.group_filter == filter;
-        let label_owned = label.to_owned();
-        let filter_click = filter;
-        div()
-            .id(SharedString::from(format!("grp-{label}")))
-            .relative()
-            .flex()
-            .items_center()
-            .justify_between()
-            .h(px(28.0))
-            .px(px(9.0))
-            .rounded(px(6.0))
-            .cursor_pointer()
-            .when(active, |d| {
-                d.bg(bg_active_pill()).child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top(px(5.0))
-                        .bottom(px(5.0))
-                        .w(px(3.0))
-                        .rounded(px(2.0))
-                        .bg(accent()),
-                )
-            })
-            .hover(|s| s.bg(bg_hover()))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.group_filter = filter_click.clone();
+    ) -> bool {
+        let ks = &event.keystroke;
+        let mods = ks.modifiers;
+        let key = ks.key.to_ascii_lowercase();
+        if self.app_mode != AppMode::Ssh
+            || self.show_settings
+            || self.pending_host_key.is_some()
+            || self.conn_modal.open
+            || self.db_ui.modal.open
+            || self.sftp_editor.is_some()
+            || self.jump_open
+            || self.show_shortcuts
+            || self.show_resources_popup
+            || self.sftp_context_menu.is_some()
+            || self.conn_context_menu.is_some()
+            || self.group_context_menu.is_some()
+            || self.sftp_props_modal.is_some()
+            || self.sftp_dir_sync_modal.is_some()
+            || mods.alt
+            || mods.platform
+        {
+            return false;
+        }
+        let focused = self.any_input_focused(window, cx);
+        if self.home_active || self.active_session_idx.is_none() {
+            if mods.control || mods.shift {
+                return false;
+            }
+            let searching = self
+                .inputs
+                .get(&InputId::ConnSearch)
+                .is_some_and(|input| input.read(cx).is_focused(window));
+            if key == "/" && !focused {
+                self.focus_input(InputId::ConnSearch, window, cx);
+            } else if (!focused || searching)
+                && matches!(key.as_str(), "up" | "down" | "enter" | "space")
+                && !(searching && key == "space")
+            {
+                if !event.is_held || matches!(key.as_str(), "up" | "down") {
+                    self.navigate_connections(&key, window, cx);
+                }
+            } else if key == "escape" && self.conn_cursor.take().is_some() {
                 cx.notify();
-            }))
-            .child(
-                div()
-                    .text_size(px(12.0))
-                    .text_color(if active {
-                        text_primary()
+            } else {
+                return false;
+            }
+            return true;
+        }
+        if focused {
+            return false;
+        }
+        let Some(primary) = self.active_session_idx else {
+            return false;
+        };
+        let idx = self.focused_idx().unwrap_or(primary);
+        let cid = self.sessions[primary].connection_id.clone();
+        match (mods.control, mods.shift, key.as_str()) {
+            (false, false, "r")
+                if self.sessions[idx].disconnected && !self.sessions[idx].docker_selected =>
+            {
+                if !event.is_held {
+                    self.reconnect_terminal(idx);
+                }
+            }
+            (true, false, "k") if !self.sessions[idx].docker_selected => {
+                if self.sync_input_enabled {
+                    self.status_line = "请先关闭同步输入，再快速运行命令片段".to_owned();
+                } else if !self.sessions[idx].disconnected {
+                    self.open_snippet_picker(self.sessions[idx].session_id.clone(), window, cx);
+                }
+            }
+            (true, false, "b") => self.toggle_panel(primary, DockPanel::Sftp),
+            (true, true, "a") => self.toggle_panel(primary, DockPanel::Ai),
+            (true, true, "m") => self.toggle_panel(primary, DockPanel::Monitor),
+            (true, true, "b") => self.toggle_panel(primary, DockPanel::Batch),
+            (true, true, "s") => self.toggle_panel(primary, DockPanel::Snippets),
+            (true, true, "d") => self.toggle_docker(primary),
+            (true, true, "t") if !cid.starts_with("adhoc:") => {
+                if !event.is_held {
+                    self.backend.connect_saved(cid, 120, 36);
+                }
+            }
+            (true, _, "tab") => {
+                let tabs: Vec<_> = self
+                    .sessions
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| s.connection_id == cid)
+                    .map(|(i, _)| i)
+                    .collect();
+                if let Some(i) = tabs.iter().position(|&n| n == idx) {
+                    let next = tabs[if mods.shift {
+                        (i + tabs.len() - 1) % tabs.len()
                     } else {
-                        text_secondary()
-                    })
-                    .child(label_owned),
-            )
-            .child(
-                div()
-                    .font_family("Cascadia Mono")
-                    .text_size(px(11.0))
-                    .text_color(text_secondary())
-                    .child(count.to_string()),
-            )
+                        (i + 1) % tabs.len()
+                    }];
+                    if Some(next) == self.split_secondary_idx || next == primary {
+                        self.split_focus_secondary = next != primary;
+                        self.clear_term_matches();
+                    } else {
+                        self.activate_terminal(next);
+                    }
+                    self.sessions[next].docker_selected = false;
+                    self.reveal_tab(next);
+                }
+            }
+            (true, _, "=" | "+") => self.sessions[idx].terminal.zoom(1.0),
+            (true, false, "-") => self.sessions[idx].terminal.zoom(-1.0),
+            (true, false, "0") => self.sessions[idx]
+                .terminal
+                .set_font_size(self.prefs.terminal_font_size),
+            (false, true, "pageup" | "pagedown") => {
+                self.sessions[idx].terminal.scroll_page(key == "pageup")
+            }
+            _ => return false,
+        }
+        cx.notify();
+        true
     }
 
     #[allow(clippy::too_many_lines)]
@@ -2646,6 +2999,7 @@ impl LiteConnectGpuiApp {
         let session_id = sess.session_id.clone();
         let connection_id = sess.connection_id.clone();
         let docker_active = sess.docker_selected;
+        let focused_idx = self.focused_idx().unwrap_or(idx);
         let ai_on = self.dock_panel == DockPanel::Ai && !docker_active;
         let sftp_on = self.dock_panel == DockPanel::Sftp && !docker_active;
         let mon_on = self.dock_panel == DockPanel::Monitor && !docker_active;
@@ -2653,200 +3007,70 @@ impl LiteConnectGpuiApp {
         let sync_on = (self.sync_input_open || self.sync_input_enabled) && !docker_active;
         let snip_on = self.dock_panel == DockPanel::Snippets && !docker_active;
 
-        // 1. 40px LeftToolbar (`LeftToolbar.vue`).
-        let sid_sftp = session_id.clone();
-        let sftp_dir_cur = sess.sftp_dir.clone();
-        let sid_mon = session_id.clone();
-        let cid_mon = connection_id.clone();
-        let sid_docker = session_id.clone();
-
+        // Session tools share the module rail.
         let left_toolbar = div()
+            .id("session-tools")
             .flex()
             .flex_col()
             .items_center()
-            .w(px(40.0))
-            .h_full()
-            .pt(px(8.0))
-            .gap(px(5.0))
-            .bg(bg_secondary())
-            .border_r_1()
-            .border_color(border_subtle())
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .gap(px(4.0))
             .child(
                 div()
-                    .id("tool-ai")
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(30.0))
-                    .rounded(px(7.0))
-                    .cursor_pointer()
-                    .when(ai_on, |d| {
-                        d.bg(bg_active_pill())
-                            .border_1()
-                            .border_color(border_color())
-                    })
-                    .hover(|s| s.bg(bg_active_pill()))
-                    .tooltip(make_tooltip("AI 助手"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.sessions[idx].docker_selected = false;
-                        this.dock_panel = if ai_on {
-                            DockPanel::None
-                        } else {
-                            DockPanel::Ai
-                        };
-                        cx.notify();
-                    }))
-                    .child(
-                        svg()
-                            .path("icons/ai.svg")
-                            .size(px(16.0))
-                            .text_color(if ai_on { accent() } else { icon_muted() }),
-                    ),
+                    .my(px(5.0))
+                    .w(px(24.0))
+                    .h(px(1.0))
+                    .flex_shrink_0()
+                    .bg(border_subtle()),
             )
             .child(
-                div()
-                    .id("tool-sftp")
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(30.0))
-                    .rounded(px(7.0))
-                    .cursor_pointer()
-                    .when(sftp_on, |d| {
-                        d.bg(bg_active_pill())
-                            .border_1()
-                            .border_color(border_color())
-                    })
-                    .hover(|s| s.bg(bg_active_pill()))
-                    .tooltip(make_tooltip("SFTP 文件管理"))
+                IconButton::rail("tool-ai", "icons/ai.svg", "AI 助手 · Ctrl+Shift+A", ai_on)
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.sessions[idx].docker_selected = false;
-                        this.dock_panel = if sftp_on {
-                            DockPanel::None
-                        } else {
-                            DockPanel::Sftp
-                        };
-                        if this.dock_panel == DockPanel::Sftp {
-                            let target = this
-                                .sessions
-                                .get(idx)
-                                .and_then(|s| {
-                                    if s.sftp_follow_cwd {
-                                        s.pwd_tracker.current_pwd().map(str::to_owned)
-                                    } else {
-                                        None
-                                    }
-                                })
-                                .unwrap_or_else(|| sftp_dir_cur.clone());
-                            this.backend.load_sftp_path_chain(sid_sftp.clone(), target);
-                        }
+                        this.toggle_panel(idx, DockPanel::Ai);
                         cx.notify();
-                    }))
-                    .child(
-                        svg()
-                            .path("icons/folder.svg")
-                            .size(px(16.0))
-                            .text_color(if sftp_on {
-                                text_primary()
-                            } else {
-                                icon_muted()
-                            }),
-                    ),
+                    })),
             )
             .child(
-                div()
-                    .id("tool-monitor")
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(30.0))
-                    .rounded(px(7.0))
-                    .cursor_pointer()
-                    .when(mon_on, |d| {
-                        d.bg(bg_active_pill())
-                            .border_1()
-                            .border_color(border_color())
-                    })
-                    .hover(|s| s.bg(bg_active_pill()))
-                    .tooltip(make_tooltip("系统监控"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.sessions[idx].docker_selected = false;
-                        if mon_on {
-                            this.backend.stop_monitor(&cid_mon);
-                            this.dock_panel = DockPanel::None;
-                        } else {
-                            this.dock_panel = DockPanel::Monitor;
-                            this.backend.start_monitor(cid_mon.clone(), sid_mon.clone());
-                        }
-                        cx.notify();
-                    }))
-                    .child(
-                        svg()
-                            .path("icons/monitor.svg")
-                            .size(px(16.0))
-                            .text_color(if mon_on { text_primary() } else { icon_muted() }),
-                    ),
+                IconButton::rail(
+                    "tool-sftp",
+                    "icons/folder.svg",
+                    "SFTP 文件管理 · Ctrl+B",
+                    sftp_on,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.toggle_panel(idx, DockPanel::Sftp);
+                    cx.notify();
+                })),
             )
             .child(
-                div()
-                    .id("tool-batch")
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(30.0))
-                    .rounded(px(7.0))
-                    .cursor_pointer()
-                    .when(batch_on, |d| {
-                        d.bg(bg_active_pill())
-                            .border_1()
-                            .border_color(border_color())
-                    })
-                    .hover(|s| s.bg(bg_active_pill()))
-                    .tooltip(make_tooltip("批量命令"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.sessions[idx].docker_selected = false;
-                        if batch_on {
-                            this.dock_panel = DockPanel::None;
-                        } else {
-                            if this.batch_selected_ids.is_empty() {
-                                this.batch_selected_ids =
-                                    this.sessions.iter().map(|s| s.session_id.clone()).collect();
-                            }
-                            this.dock_panel = DockPanel::Batch;
-                        }
-                        cx.notify();
-                    }))
-                    .child(
-                        svg()
-                            .path("icons/batch-command.svg")
-                            .size(px(16.0))
-                            .text_color(if batch_on {
-                                text_primary()
-                            } else {
-                                icon_muted()
-                            }),
-                    ),
+                IconButton::rail(
+                    "tool-monitor",
+                    "icons/monitor.svg",
+                    "系统监控 · Ctrl+Shift+M",
+                    mon_on,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.toggle_panel(idx, DockPanel::Monitor);
+                    cx.notify();
+                })),
             )
             .child(
-                div()
-                    .id("tool-sync")
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(30.0))
-                    .rounded(px(7.0))
-                    .cursor_pointer()
-                    .when(sync_on, |d| {
-                        d.bg(bg_active_pill())
-                            .border_1()
-                            .border_color(if self.sync_input_enabled {
-                                accent()
-                            } else {
-                                border_color()
-                            })
-                    })
-                    .hover(|s| s.bg(bg_active_pill()))
-                    .tooltip(make_tooltip("同步输入"))
+                IconButton::rail(
+                    "tool-batch",
+                    "icons/batch-command.svg",
+                    "批量命令 · Ctrl+Shift+B",
+                    batch_on,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.toggle_panel(idx, DockPanel::Batch);
+                    cx.notify();
+                })),
+            )
+            .child(
+                IconButton::rail("tool-sync", "icons/terminal-sync.svg", "同步输入", sync_on)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.sessions[idx].docker_selected = false;
                         this.sync_input_open = !this.sync_input_open;
@@ -2855,84 +3079,31 @@ impl LiteConnectGpuiApp {
                                 this.sessions.iter().map(|s| s.session_id.clone()).collect();
                         }
                         cx.notify();
-                    }))
-                    .child(
-                        svg()
-                            .path("icons/terminal-sync.svg")
-                            .size(px(16.0))
-                            .text_color(if self.sync_input_enabled {
-                                accent()
-                            } else if sync_on {
-                                text_primary()
-                            } else {
-                                icon_muted()
-                            }),
-                    ),
+                    })),
             )
             .child(
-                div()
-                    .id("tool-snippets")
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(30.0))
-                    .rounded(px(7.0))
-                    .cursor_pointer()
-                    .when(snip_on, |d| {
-                        d.bg(bg_active_pill())
-                            .border_1()
-                            .border_color(border_color())
-                    })
-                    .hover(|s| s.bg(bg_active_pill()))
-                    .tooltip(make_tooltip("命令片段"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.sessions[idx].docker_selected = false;
-                        this.dock_panel = if snip_on {
-                            DockPanel::None
-                        } else {
-                            DockPanel::Snippets
-                        };
-                        cx.notify();
-                    }))
-                    .child(svg().path("icons/snippets.svg").size(px(16.0)).text_color(
-                        if snip_on {
-                            text_primary()
-                        } else {
-                            icon_muted()
-                        },
-                    )),
+                IconButton::rail(
+                    "tool-snippets",
+                    "icons/snippets.svg",
+                    "命令片段 · Ctrl+Shift+S",
+                    snip_on,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.toggle_panel(idx, DockPanel::Snippets);
+                    cx.notify();
+                })),
             )
             .child(
-                div()
-                    .id("tool-docker")
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(30.0))
-                    .rounded(px(7.0))
-                    .cursor_pointer()
-                    .when(docker_active, |d| {
-                        d.bg(bg_active_pill())
-                            .border_1()
-                            .border_color(border_color())
-                    })
-                    .hover(|s| s.bg(bg_active_pill()))
-                    .tooltip(make_tooltip("Docker 容器管理"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.sessions[idx].docker_open = true;
-                        this.sessions[idx].docker_selected = !docker_active;
-                        if this.sessions[idx].docker_selected {
-                            this.backend.load_docker(sid_docker.clone());
-                        }
-                        cx.notify();
-                    }))
-                    .child(svg().path("icons/docker.svg").size(px(16.0)).text_color(
-                        if docker_active {
-                            accent()
-                        } else {
-                            icon_muted()
-                        },
-                    )),
+                IconButton::rail(
+                    "tool-docker",
+                    "icons/docker.svg",
+                    "Docker 容器管理 · Ctrl+Shift+D",
+                    docker_active,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.toggle_docker(idx);
+                    cx.notify();
+                })),
             );
 
         // 2. Side-by-side AI / SFTP / Monitor drawer.
@@ -2980,35 +3151,56 @@ impl LiteConnectGpuiApp {
             .map(|(i, s)| (i, s.tab_number, s.disconnected))
             .collect();
 
-        let mut left_subtabs = div().flex().items_center().gap(px(5.0));
+        let mut left_subtabs = div()
+            .id("terminal-tabs")
+            .track_scroll(&self.terminal_scroll)
+            .flex()
+            .items_center()
+            .gap(px(3.0))
+            .min_w_0()
+            .overflow_x_scroll();
         for (s_idx, tab_no, is_disc) in sibling_tabs {
-            let is_cur = s_idx == idx && !docker_active;
+            let is_cur = s_idx == focused_idx && !docker_active;
             left_subtabs = left_subtabs.child(
                 div()
                     .id(("subtab-term", s_idx))
+                    .group("terminal-tab")
+                    .flex_shrink_0()
                     .flex()
                     .items_center()
                     .gap(px(5.0))
-                    .px(px(9.0))
-                    .py(px(3.0))
-                    .rounded(px(6.0))
+                    .px(px(7.0))
+                    .h(px(26.0))
+                    .rounded(px(metrics::RADIUS))
                     .cursor_pointer()
                     .text_size(px(12.0))
                     .when(is_cur, |d| {
                         d.bg(bg_active_pill())
-                            .border_1()
-                            .border_color(border_color())
-                            .text_color(text_primary())
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(accent())
                     })
                     .when(!is_cur, |d| {
                         d.text_color(text_secondary())
                             .hover(|s| s.bg(bg_hover()).text_color(text_primary()))
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.active_session_idx = Some(s_idx);
+                        if Some(s_idx) == this.split_secondary_idx {
+                            this.split_focus_secondary = true;
+                        } else if Some(s_idx) == this.active_session_idx {
+                            this.split_focus_secondary = false;
+                        } else {
+                            this.activate_terminal(s_idx);
+                        }
+                        this.clear_term_matches();
                         this.sessions[s_idx].docker_selected = false;
                         cx.notify();
                     }))
+                    .child(
+                        svg()
+                            .path("icons/terminal.svg")
+                            .size(px(13.0))
+                            .text_color(if is_cur { accent() } else { icon_muted() }),
+                    )
                     .child(format!("终端 {tab_no}"))
                     .when(is_disc, |d| {
                         d.child(
@@ -3017,7 +3209,31 @@ impl LiteConnectGpuiApp {
                                 .text_color(danger())
                                 .child("已断开"),
                         )
-                    }),
+                    })
+                    .child(
+                        div()
+                            .id(("close-terminal", s_idx))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(15.0))
+                            .rounded(px(4.0))
+                            .opacity(0.0)
+                            .group_hover("terminal-tab", |s| s.opacity(1.0))
+                            .hover(|s| s.bg(bg_tertiary()))
+                            .tooltip(make_tooltip("关闭终端"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.close_session(s_idx);
+                                cx.notify();
+                            }))
+                            .child(
+                                svg()
+                                    .path("icons/close.svg")
+                                    .size(px(10.0))
+                                    .text_color(text_secondary()),
+                            ),
+                    ),
             );
         }
 
@@ -3025,10 +3241,11 @@ impl LiteConnectGpuiApp {
             .flex()
             .items_center()
             .justify_between()
-            .h(px(32.0))
+            .h(px(metrics::BAR))
+            .flex_shrink_0()
             .w_full()
-            .px(px(10.0))
-            .bg(bg_secondary())
+            .px(px(8.0))
+            .bg(bg_panel())
             .border_b_1()
             .border_color(border_subtle())
             .child(
@@ -3039,7 +3256,7 @@ impl LiteConnectGpuiApp {
                                 .id("subtab-docker")
                                 .px(px(9.0))
                                 .py(px(3.0))
-                                .rounded(px(6.0))
+                                .rounded(px(metrics::RADIUS))
                                 .cursor_pointer()
                                 .text_size(px(12.0))
                                 .when(docker_active, |d| {
@@ -3085,7 +3302,8 @@ impl LiteConnectGpuiApp {
                             ),
                     )
                     .when(
-                        sess.disconnected && !cid_reconnect.starts_with("adhoc:"),
+                        self.sessions[focused_idx].disconnected
+                            && !cid_reconnect.starts_with("adhoc:"),
                         |d| {
                             d.child(
                                 div()
@@ -3098,11 +3316,10 @@ impl LiteConnectGpuiApp {
                                     .text_size(px(11.0))
                                     .text_color(accent_text())
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.close_session(idx);
-                                        this.backend.connect_saved(cid_reconnect.clone(), 120, 36);
+                                        this.reconnect_terminal(focused_idx);
                                         cx.notify();
                                     }))
-                                    .child("重新连接"),
+                                    .child("重新连接 (R)"),
                             )
                         },
                     ),
@@ -3124,8 +3341,7 @@ impl LiteConnectGpuiApp {
                             .text_size(px(11.0))
                             .text_color(text_secondary())
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.sessions[idx].terminal.zoom(-1.0);
-                                this.last_term_px = (0.0, 0.0);
+                                this.sessions[focused_idx].terminal.zoom(-1.0);
                                 cx.notify();
                             }))
                             .child("A-"),
@@ -3134,7 +3350,10 @@ impl LiteConnectGpuiApp {
                         div()
                             .text_size(px(10.5))
                             .text_color(text_secondary())
-                            .child(format!("{:.0}px", sess.terminal.font_size())),
+                            .child(format!(
+                                "{}px",
+                                self.sessions[focused_idx].terminal.font_size()
+                            )),
                     )
                     .child(
                         div()
@@ -3148,8 +3367,7 @@ impl LiteConnectGpuiApp {
                             .text_size(px(11.0))
                             .text_color(text_secondary())
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.sessions[idx].terminal.zoom(1.0);
-                                this.last_term_px = (0.0, 0.0);
+                                this.sessions[focused_idx].terminal.zoom(1.0);
                                 cx.notify();
                             }))
                             .child("A+"),
@@ -3168,23 +3386,35 @@ impl LiteConnectGpuiApp {
                             .cursor_pointer()
                             .when(is_split, |d| d.bg(bg_active_pill()))
                             .hover(|s| s.bg(bg_active_pill()).text_color(text_primary()))
-                            .tooltip(make_tooltip(if is_split { "退出分屏" } else { "垂直分屏" }))
+                            .tooltip(make_tooltip(if is_split {
+                                "退出分屏"
+                            } else {
+                                "垂直分屏"
+                            }))
                             .text_size(px(11.0))
                             .text_color(if is_split { accent() } else { text_secondary() })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if this.split_secondary_idx.is_some() {
                                     this.split_secondary_idx = None;
                                     this.split_focus_secondary = false;
-                                } else if let Some(other) =
-                                    (0..this.sessions.len()).find(|&i| i != idx)
-                                {
+                                } else if let Some(other) = (0..this.sessions.len()).find(|&i| {
+                                    i != idx
+                                        && this.sessions[i].connection_id == cid_split
+                                        && !this.sessions[i].disconnected
+                                }) {
                                     this.split_secondary_idx = Some(other);
                                     this.split_focus_secondary = false;
                                 } else if !cid_split.starts_with("adhoc:") {
                                     "正在为分屏开启第二个终端…".clone_into(&mut this.status_line);
-                                    this.backend.connect_saved(cid_split.clone(), 80, 36);
+                                    this.backend.connect_for_pane(
+                                        cid_split.clone(),
+                                        80,
+                                        36,
+                                        Some(crate::backend::PaneRequest::Split(
+                                            this.sessions[idx].session_id.clone(),
+                                        )),
+                                    );
                                 }
-                                this.last_term_px = (0.0, 0.0);
                                 cx.notify();
                             }))
                             .child(
@@ -3212,6 +3442,7 @@ impl LiteConnectGpuiApp {
                             .hover(|s| s.bg(bg_active_pill()))
                             .tooltip(make_tooltip("终端搜索 (Ctrl+F)"))
                             .on_click(cx.listener(|this, _, window, cx| {
+                                this.clear_term_matches();
                                 this.term_search_open = !this.term_search_open;
                                 if this.term_search_open {
                                     this.focus_input(InputId::TermSearch, window, cx);
@@ -3264,9 +3495,11 @@ impl LiteConnectGpuiApp {
                     )
                     .child(
                         div()
-                            .font_family("Cascadia Mono")
+                            .font_family(metrics::MONO_FONT)
                             .text_size(px(11.0))
                             .text_color(text_secondary())
+                            .max_w(px(180.0))
+                            .truncate()
                             .child(sess.host_label.clone()),
                     ),
             );
@@ -3309,7 +3542,7 @@ impl LiteConnectGpuiApp {
         div()
             .flex()
             .size_full()
-            .child(left_toolbar)
+            .child(self.render_module_rail(cx).child(left_toolbar))
             .children(drawer)
             .child(
                 div()
@@ -3346,11 +3579,15 @@ impl LiteConnectGpuiApp {
             .bg(bg_panel())
             .border_b_1()
             .border_color(border_subtle())
-            .child(div().w(px(230.0)).child(self.input_view(InputId::TermSearch)))
+            .child(
+                div()
+                    .w(px(230.0))
+                    .child(self.input_view(InputId::TermSearch)),
+            )
             .when(!match_label.is_empty(), |d| {
                 d.child(
                     div()
-                        .font_family("Cascadia Mono")
+                        .font_family(metrics::MONO_FONT)
                         .text_size(px(11.0))
                         .text_color(accent())
                         .child(match_label),
@@ -3417,6 +3654,7 @@ impl LiteConnectGpuiApp {
                     .tooltip(make_tooltip("关闭搜索 (Esc)"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.term_search_open = false;
+                        this.clear_term_matches();
                         this.blur_inputs(window, cx);
                         cx.notify();
                     }))
@@ -3439,6 +3677,8 @@ impl LiteConnectGpuiApp {
         let sess = &self.sessions[sess_idx];
         let entity_weak = cx.entity().downgrade();
         let in_split = self.split_secondary_idx.is_some();
+        let ime = (focused && self.terminal_input_enabled() && !sess.disconnected)
+            .then(|| (self.focus_handle.clone(), cx.entity()));
         div()
             .id(("term-pane", sess_idx))
             .relative()
@@ -3451,16 +3691,59 @@ impl LiteConnectGpuiApp {
             .overflow_hidden()
             .on_mouse_down(
                 gpui::MouseButton::Left,
-                cx.listener(move |this, _, window, cx| {
+                cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
+                    if this.split_focus_secondary != is_secondary {
+                        this.clear_term_matches();
+                    }
+                    let term = &mut this.sessions[sess_idx].terminal;
+                    if event.click_count >= 2 {
+                        term.select_unit(event.position, event.click_count >= 3);
+                    } else {
+                        term.begin_selection(event.position);
+                    }
                     this.split_focus_secondary = is_secondary;
                     this.blur_inputs(window, cx);
                     cx.notify();
                 }),
             )
+            .cursor_text()
+            .on_mouse_move(cx.listener(move |this, ev: &gpui::MouseMoveEvent, _, cx| {
+                if ev.dragging()
+                    && this.sessions[sess_idx]
+                        .terminal
+                        .extend_selection(ev.position, true)
+                {
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                gpui::MouseButton::Left,
+                cx.listener(move |this, ev: &gpui::MouseUpEvent, _, cx| {
+                    if this.sessions[sess_idx]
+                        .terminal
+                        .extend_selection(ev.position, false)
+                    {
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                gpui::MouseButton::Left,
+                cx.listener(move |this, ev: &gpui::MouseUpEvent, _, cx| {
+                    if this.sessions[sess_idx]
+                        .terminal
+                        .extend_selection(ev.position, false)
+                    {
+                        cx.notify();
+                    }
+                }),
+            )
             .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
                 let dy = match ev.delta {
                     ScrollDelta::Lines(pt) => pt.y,
-                    ScrollDelta::Pixels(pt) => f32::from(pt.y) / 20.0,
+                    ScrollDelta::Pixels(pt) => {
+                        f32::from(pt.y) / this.sessions[sess_idx].terminal.line_height()
+                    }
                 };
                 #[allow(clippy::cast_possible_truncation)]
                 let lines = (dy * 3.0).round() as isize;
@@ -3474,16 +3757,10 @@ impl LiteConnectGpuiApp {
             .child(sess.terminal.render_lines())
             .child(
                 canvas(
-                    move |bounds, _window, cx| {
-                        let w = f32::from(bounds.size.width);
-                        let h = f32::from(bounds.size.height);
+                    move |bounds, window, cx| {
                         let _ = entity_weak.update(cx, |this, cx| {
                             if let Some(sess) = this.sessions.get_mut(sess_idx) {
-                                let (cw, ch) = sess.terminal.cell_metrics();
-                                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                                let cols = (((w - 24.0).max(160.0)) / cw).floor() as u16;
-                                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                                let rows = (((h - 16.0).max(100.0)) / ch).floor() as u16;
+                                let (cols, rows) = sess.terminal.layout_grid(bounds, window);
                                 if let Some((c, r)) = sess.terminal.resize_if_needed(cols, rows) {
                                     this.backend.resize_ssh(sess.session_id.clone(), c, r);
                                     cx.notify();
@@ -3491,7 +3768,17 @@ impl LiteConnectGpuiApp {
                             }
                         });
                     },
-                    |_, (), _, _| {},
+                    move |bounds, (), window, cx| {
+                        if let Some((handle, entity)) = ime
+                            && handle.is_focused(window)
+                        {
+                            window.handle_input(
+                                &handle,
+                                gpui::ElementInputHandler::new(bounds, entity),
+                                cx,
+                            );
+                        }
+                    },
                 )
                 .absolute()
                 .inset_0(),
@@ -3595,7 +3882,7 @@ impl LiteConnectGpuiApp {
 
 impl Render for LiteConnectGpuiApp {
     #[allow(clippy::too_many_lines)]
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let workspace_content = if self.show_settings {
             self.render_settings_page(cx).into_any_element()
         } else {
@@ -3616,7 +3903,8 @@ impl Render for LiteConnectGpuiApp {
             .size_full()
             .bg(bg_secondary())
             .text_color(text_primary())
-            .font_family("Microsoft YaHei UI")
+            .font_family(metrics::UI_FONT)
+            .text_size(px(metrics::BODY))
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
             .child(self.render_titlebar(cx))
@@ -3626,26 +3914,8 @@ impl Render for LiteConnectGpuiApp {
                     .flex_1()
                     .w_full()
                     .overflow_hidden()
-                    .child(self.render_module_rail(cx))
-                    .child(
-                        // Rounded `.workspace` card matching `AppWorkspaceShell.vue`.
-                        div()
-                            .flex_1()
-                            .h_full()
-                            .pr(px(6.0))
-                            .pb(px(4.0))
-                            .child(
-                                div()
-                                    .size_full()
-                                    .rounded(px(10.0))
-                                    .bg(bg_primary())
-                                    .border_1()
-                                    .border_color(border_color())
-                                    .shadow_md()
-                                    .overflow_hidden()
-                                    .child(workspace_content),
-                            ),
-                    ),
+                    .when(self.show_settings || self.app_mode != AppMode::Ssh || self.home_active || self.active_session_idx.is_none(), |d| d.child(self.render_module_rail(cx)))
+                    .child(div().flex_1().min_w_0().h_full().bg(bg_primary()).overflow_hidden().child(workspace_content)),
             )
             // Compact bottom status strip.
             .child(
@@ -3653,7 +3923,7 @@ impl Render for LiteConnectGpuiApp {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .h(px(22.0))
+                    .h(px(24.0)).flex_shrink_0().border_t_1().border_color(border_subtle())
                     .px(px(12.0))
                     .bg(bg_secondary())
                     .text_size(px(11.0))
@@ -3662,8 +3932,8 @@ impl Render for LiteConnectGpuiApp {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(12.0))
-                            .child(self.status_line.clone())
+                            .gap(px(metrics::GAP)).min_w_0()
+                            .child(div().truncate().child(self.status_line.clone()))
                             .when_some(self.transfer_line.clone(), |d, line| {
                                 d.child(div().text_color(accent()).child(line))
                             }),
@@ -3671,8 +3941,8 @@ impl Render for LiteConnectGpuiApp {
                     .child(
                         div()
                             .text_size(px(10.5))
-                            .text_color(rgb(0x007c_746c))
-                            .child(format!("活跃会话: {}", self.sessions.len())),
+                            .text_color(text_secondary())
+                            .child(format!("{} 个连接   /   {} 个终端", self.host_tabs.iter().count(), self.sessions.len())),
                     ),
             );
 
@@ -3692,13 +3962,18 @@ impl Render for LiteConnectGpuiApp {
             root = root.child(Self::render_sftp_dir_sync_modal(sync, cx));
         }
         if let Some(ctx_target) = &self.sftp_context_menu {
-            root = root.child(self.render_sftp_context_menu(ctx_target, cx));
+            root =
+                root.child(self.render_sftp_context_menu(ctx_target, window.viewport_size(), cx));
         }
         if let Some(gmenu) = &self.group_context_menu {
-            root = root.child(Self::render_group_context_menu(gmenu, cx));
+            root = root.child(Self::render_group_context_menu(
+                gmenu,
+                window.viewport_size(),
+                cx,
+            ));
         }
         if let Some(menu) = &self.conn_context_menu {
-            root = root.child(self.render_conn_context_menu(menu, cx));
+            root = root.child(self.render_conn_context_menu(menu, window.viewport_size(), cx));
         }
         if let Some(pending) = &self.pending_host_key {
             root = root.child(Self::render_host_key_modal(pending, cx));
@@ -3708,6 +3983,9 @@ impl Render for LiteConnectGpuiApp {
         }
         if self.show_shortcuts {
             root = root.child(Self::render_shortcuts_overlay(cx));
+        }
+        if let Some(picker) = &self.quick_connect {
+            root = root.child(self.render_quick_connect(picker, window, cx));
         }
         if self.jump_open {
             root = root.child(self.render_jump_palette(cx));

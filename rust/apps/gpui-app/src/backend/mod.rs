@@ -33,6 +33,8 @@ use tokio::runtime::Runtime;
 pub struct AppPreferences {
     pub theme: String,
     pub terminal_font_size: f32,
+    pub line_spacing: u16,
+    pub compact_connections: bool,
     pub keepalive_secs: u32,
     pub download_dir: String,
 }
@@ -42,6 +44,8 @@ impl Default for AppPreferences {
         Self {
             theme: "dark".to_owned(),
             terminal_font_size: 13.5,
+            line_spacing: 160,
+            compact_connections: false,
             keepalive_secs: 30,
             download_dir: String::new(),
         }
@@ -74,9 +78,16 @@ pub enum SftpLoadSource {
     Follow,
 }
 
+#[derive(Debug,Clone)]
+pub enum PaneRequest {
+    Split(SessionId),
+    Reconnect(SessionId),
+}
+
 #[derive(Debug)]
 pub enum UiEvent {
     SshConnected {
+        pane: Option<PaneRequest>,
         title: String,
         snapshot: SessionSnapshot,
     },
@@ -199,6 +210,7 @@ pub enum UiEvent {
 
 #[derive(Debug, Clone)]
 pub struct PendingHostKey {
+    pub pane: Option<PaneRequest>,
     pub connection_id: Option<String>,
     pub adhoc_request: Option<SshConnectRequest>,
     pub title: String,

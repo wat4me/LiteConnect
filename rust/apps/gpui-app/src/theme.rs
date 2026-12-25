@@ -27,76 +27,76 @@ pub struct ThemeSpec {
     pub file_code: u32,
 }
 
-/// All 9 built-in `LiteConnect` theme presets copied verbatim from `src/styles/main.css`.
+/// Surface, selection and semantic colors shared by native GPUI views.
 pub const THEMES: &[ThemeSpec] = &[
     ThemeSpec {
         id: "dark",
         label: "深色",
-        bg_primary: 0x24_2220,
-        bg_secondary: 0x1b_1917,
-        bg_panel: 0x1f_1d1b,
-        bg_tertiary: 0x30_2c28,
-        bg_hover: 0x2e_2b28,
-        bg_active_pill: 0x39_342f,
-        border_color: 0x45_403a,
-        border_subtle: 0x34_302c,
-        text_primary: 0xf3_eee7,
-        text_secondary: 0xb6_aba0,
-        icon_muted: 0xd8_cfc5,
-        accent: 0xde_a17b,
-        accent_hover: 0xea_b492,
-        accent_text: 0x1b_1714,
-        success: 0xa1_c28c,
-        warning: 0xeb_bc78,
-        danger: 0xf1_8483,
-        file_folder: 0xd9_a65f,
-        file_code: 0x8e_aae2,
+        bg_primary: 0x19_1c23,
+        bg_secondary: 0x12_151b,
+        bg_panel: 0x1e_222b,
+        bg_tertiary: 0x29_2f3b,
+        bg_hover: 0x2c_3340,
+        bg_active_pill: 0x26_3c5b,
+        border_color: 0x40_4858,
+        border_subtle: 0x30_3643,
+        text_primary: 0xe6_ebf3,
+        text_secondary: 0xa2_adbf,
+        icon_muted: 0x97_a5b9,
+        accent: 0x86_b6ff,
+        accent_hover: 0xa6_caff,
+        accent_text: 0x10_1e35,
+        success: 0x5b_d6a1,
+        warning: 0xf5_be71,
+        danger: 0xff_858e,
+        file_folder: 0xe9_ba73,
+        file_code: 0x88_b7ff,
     },
     ThemeSpec {
         id: "light",
         label: "浅色",
-        bg_primary: 0xfc_fdfd,
-        bg_secondary: 0xed_f2f3,
-        bg_panel: 0xf4_f7f8,
-        bg_tertiary: 0xe5_edef,
-        bg_hover: 0xe2_eaec,
-        bg_active_pill: 0xd9_e5e8,
-        border_color: 0xcb_d7da,
-        border_subtle: 0xdc_e5e7,
-        text_primary: 0x1c_2b30,
-        text_secondary: 0x4e_6268,
-        icon_muted: 0x4e_6268,
-        accent: 0x11_6970,
-        accent_hover: 0x0e_5960,
+        bg_primary: 0xff_ffff,
+        bg_secondary: 0xf1_f4f9,
+        bg_panel: 0xf8_fafd,
+        bg_tertiary: 0xe8_edf5,
+        bg_hover: 0xe9_eef6,
+        bg_active_pill: 0xe0_ebff,
+        border_color: 0xc7_d1e0,
+        border_subtle: 0xe0_e6ef,
+        text_primary: 0x18_2439,
+        text_secondary: 0x52_6279,
+        icon_muted: 0x5c_6c84,
+        accent: 0x22_5cca,
+        accent_hover: 0x17_4baa,
         accent_text: 0xff_ffff,
-        success: 0x32_6d45,
-        warning: 0x82_5a1f,
-        danger: 0xa9_3548,
-        file_folder: 0xb5_822c,
-        file_code: 0x45_6db3,
+        success: 0x09_845f,
+        warning: 0x99_610e,
+        danger: 0xc4_3746,
+        file_folder: 0xc5_8a33,
+        file_code: 0x32_6aca,
     },
     ThemeSpec {
         id: "eyecare",
         label: "护眼",
-        bg_primary: 0xf7_f3e8,
-        bg_secondary: 0xeb_e6d7,
-        bg_panel: 0xf1_ecde,
-        bg_tertiary: 0xe2_ddcd,
-        bg_hover: 0xdf_d9c9,
-        bg_active_pill: 0xd5_ceb9,
-        border_color: 0xc8_bfab,
-        border_subtle: 0xd9_d1be,
-        text_primary: 0x42_392d,
-        text_secondary: 0x60_5849,
-        icon_muted: 0x60_5849,
-        accent: 0x47_6346,
-        accent_hover: 0x3b_543b,
-        accent_text: 0xf7_f3e8,
-        success: 0x40_6345,
-        warning: 0x77_5521,
-        danger: 0x9e_3e3d,
-        file_folder: 0x88_6b25,
-        file_code: 0x3d_6f98,
+        bg_primary: 0xff_fdf7,
+        bg_secondary: 0xf1_f0e8,
+        bg_panel: 0xf8_f7ef,
+        bg_tertiary: 0xeb_ece3,
+        bg_hover: 0xe8_ede4,
+        bg_active_pill: 0xd9_ede3,
+        border_color: 0xcd_d4c8,
+        border_subtle: 0xe1_e5da,
+        text_primary: 0x23_3631,
+        text_secondary: 0x51_665f,
+        icon_muted: 0x58_6d64,
+        accent: 0x12_6750,
+        accent_hover: 0x0d_523f,
+        accent_text: 0xff_ffff,
+        success: 0x16_764d,
+        warning: 0x91_5e13,
+        danger: 0xba_4140,
+        file_folder: 0xb4_8235,
+        file_code: 0x38_6e98,
     },
     ThemeSpec {
         id: "nord",
@@ -309,6 +309,12 @@ pub fn file_code() -> Rgba {
     rgb(current_theme().file_code)
 }
 
+// Keep standard terminal colors readable on paper and other light surfaces.
+const ANSI_LIGHT: [u32; 16] = [
+    0x20_2836, 0xb8_293b, 0x13_7046, 0x92_5b0c, 0x25_54be, 0x8d_4092, 0x06_6976, 0xda_dfe5,
+    0x62_6b77, 0xce_3440, 0x0c_8054, 0xa4_6209, 0x26_64d6, 0xa0_399c, 0x00_7986, 0xff_ffff,
+];
+
 const ANSI_16: [u32; 16] = [
     0x1b_1917, 0xf1_8483, 0xa1_c28c, 0xeb_bc78, 0x8e_aae2, 0xb9_a0e6, 0x74_bdb3, 0xe6_e0d8,
     0x73_6b63, 0xf6_a09f, 0xb8_d8a3, 0xf5_d397, 0xa9_c1ef, 0xce_b9f2, 0x91_d4cb, 0xf8_f5f0,
@@ -327,7 +333,12 @@ pub fn vt_color_to_hsla(color: Color, default: Hsla) -> Hsla {
 
 fn ansi_256(idx: u8) -> Rgba {
     if usize::from(idx) < ANSI_16.len() {
-        return rgb(ANSI_16[usize::from(idx)]);
+        let palette = if current_theme().bg_primary >> 16 > 0x90 {
+            ANSI_LIGHT
+        } else {
+            ANSI_16
+        };
+        return rgb(palette[usize::from(idx)]);
     }
     if idx < 232 {
         let v = idx - 16;

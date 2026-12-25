@@ -1,3 +1,4 @@
+use crate::ui::metrics;
 use crate::app::LiteConnectGpuiApp;
 use crate::inputs::InputId;
 use crate::theme::{
@@ -41,7 +42,7 @@ impl LiteConnectGpuiApp {
                     )
                     .child(
                         div()
-                            .text_size(px(12.5))
+                            .text_size(px(metrics::BODY))
                             .text_color(text_primary())
                             .child("命令片段"),
                     ),
@@ -106,11 +107,7 @@ impl LiteConnectGpuiApp {
 
         if self.snippets.is_empty() {
             list = list.child(
-                div()
-                    .pt(px(20.0))
-                    .text_size(px(12.0))
-                    .text_color(text_secondary())
-                    .child("暂无常用命令片段，点击右上角 + 添加，点击片段即可发送到当前终端。"),
+                crate::ui::empty_state("icons/snippets.svg", "暂无命令片段", "点击右上角的「+」保存常用命令。"),
             );
         } else {
             for (i, snip) in self.snippets.iter().enumerate() {
@@ -135,7 +132,7 @@ impl LiteConnectGpuiApp {
                                 .justify_between()
                                 .child(
                                     div()
-                                        .text_size(px(12.5))
+                                        .text_size(px(metrics::BODY))
                                         .text_color(text_primary())
                                         .child(snip.name.clone()),
                                 )
@@ -185,7 +182,7 @@ impl LiteConnectGpuiApp {
                         )
                         .child(
                             div()
-                                .font_family("Cascadia Mono")
+                                .font_family(metrics::MONO_FONT)
                                 .text_size(px(11.0))
                                 .text_color(text_secondary())
                                 .overflow_hidden()

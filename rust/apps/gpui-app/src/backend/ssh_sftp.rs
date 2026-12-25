@@ -156,6 +156,16 @@ impl GpuiBackend {
     }
 
     pub fn connect_saved(&self, connection_id: String, cols: u32, rows: u32) {
+        self.connect_for_pane(connection_id, cols, rows, None);
+    }
+
+    pub fn connect_for_pane(
+        &self,
+        connection_id: String,
+        cols: u32,
+        rows: u32,
+        pane: Option<super::PaneRequest>,
+    ) {
         let db = Arc::clone(&self.db);
         let secrets = Arc::clone(&self.secrets);
         let ssh = self.ssh.clone();
@@ -191,7 +201,17 @@ impl GpuiBackend {
                 keepalive_interval_secs: conn.profile.keepalive_interval.map(u64::from),
                 connect_timeout_secs: Some(15),
             };
-            run_connect(ssh, host_keys, tx, req, title, Some(connection_id), None).await;
+            run_connect(
+                ssh,
+                host_keys,
+                tx,
+                req,
+                title,
+                Some(connection_id),
+                None,
+                pane,
+            )
+            .await;
         });
     }
 
@@ -201,7 +221,7 @@ impl GpuiBackend {
         let tx = self.ui_tx.clone();
         self.rt.spawn(async move {
             let retry_req = req.clone();
-            run_connect(ssh, host_keys, tx, req, title, None, Some(retry_req)).await;
+            run_connect(ssh, host_keys, tx, req, title, None, Some(retry_req), None).await;
         });
     }
 
@@ -1026,11 +1046,16 @@ async fn run_connect(
     title: String,
     connection_id: Option<String>,
     adhoc_retry: Option<SshConnectRequest>,
+    pane: Option<super::PaneRequest>,
 ) {
     let sink: Arc<dyn TerminalEventSink> = Arc::new(GpuiTerminalSink { tx: tx.clone() });
     match ssh.open_ssh_session(req, host_keys, sink).await {
         Ok(snapshot) => {
-            let _ = tx.try_send(UiEvent::SshConnected { title, snapshot });
+            let _ = tx.try_send(UiEvent::SshConnected {
+                title,
+                snapshot,
+                pane,
+            });
         }
         Err(LcError::HostKeyUnknown {
             host,
@@ -1039,6 +1064,7 @@ async fn run_connect(
         }) => {
             let _ = tx.try_send(UiEvent::SshHostKeyRequired {
                 pending: PendingHostKey {
+                    pane,
                     connection_id,
                     adhoc_request: adhoc_retry,
                     title,
@@ -1057,6 +1083,7 @@ async fn run_connect(
         }) => {
             let _ = tx.try_send(UiEvent::SshHostKeyRequired {
                 pending: PendingHostKey {
+                    pane,
                     connection_id,
                     adhoc_request: adhoc_retry,
                     title,

@@ -1,5 +1,6 @@
-use crate::theme::{bg_active_pill, bg_panel, border_color, text_primary, text_secondary};
-use crate::ui::tooltip::make_tooltip;
+use crate::theme::{bg_panel, border_color, border_subtle, text_primary};
+use crate::ui::IconButton;
+use crate::ui::metrics;
 use gpui::{
     App, ClickEvent, Div, ElementId, MouseButton, SharedString, Stateful, Window, div, prelude::*,
     px, rgba,
@@ -10,10 +11,44 @@ pub fn modal_backdrop(id: impl Into<ElementId>) -> Stateful<Div> {
         .id(id)
         .absolute()
         .inset_0()
+        .occlude()
+        .p(px(16.0))
         .flex()
         .items_center()
         .justify_center()
-        .bg(rgba(0x0c0a_08a8))
+        .bg(rgba(0x0e16_256e))
+}
+
+pub fn modal_surface(id: impl Into<ElementId>, width: f32) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_col()
+        .w(px(width))
+        .max_w_full()
+        .max_h_full()
+        .overflow_y_scroll()
+        .p(px(18.0))
+        .gap(px(metrics::INSET))
+        .rounded(px(metrics::PANEL_RADIUS))
+        .bg(bg_panel())
+        .border_1()
+        .border_color(border_color())
+        .shadow_lg()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+}
+
+pub fn modal_footer() -> Div {
+    div()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .justify_between()
+        .gap(px(metrics::GAP))
+        .pt(px(metrics::INSET))
+        .border_t_1()
+        .border_color(border_subtle())
 }
 
 pub fn modal_card(
@@ -23,44 +58,29 @@ pub fn modal_card(
     title: impl Into<SharedString>,
     on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex()
-        .flex_col()
-        .w(px(width))
-        .p(px(18.0))
-        .gap(px(12.0))
-        .rounded(px(12.0))
-        .bg(bg_panel())
-        .border_1()
-        .border_color(border_color())
-        .shadow_lg()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .text_size(px(14.5))
-                        .text_color(text_primary())
-                        .child(title.into()),
-                )
-                .child(
-                    div()
-                        .id(close_id)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(px(24.0))
-                        .rounded(px(5.0))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(bg_active_pill()).text_color(text_primary()))
-                        .tooltip(make_tooltip("关闭 (Esc)"))
-                        .text_color(text_secondary())
-                        .on_click(on_close)
-                        .child("×"),
-                ),
-        )
+    modal_surface(id, width).child(
+        div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .justify_between()
+            .gap(px(metrics::GAP))
+            .pb(px(metrics::INSET))
+            .border_b_1()
+            .border_color(border_subtle())
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(15.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(text_primary())
+                    .child(title.into()),
+            )
+            .child(
+                IconButton::new(close_id, "icons/close.svg")
+                    .tooltip("关闭 (Esc)")
+                    .on_click(on_close),
+            ),
+    )
 }

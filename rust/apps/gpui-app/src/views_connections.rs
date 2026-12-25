@@ -1,3 +1,4 @@
+use crate::ui::metrics;
 use crate::app::{ConnTestBadge, GroupFilter, LiteConnectGpuiApp};
 use crate::inputs::InputId;
 use crate::theme::{
@@ -7,8 +8,8 @@ use crate::theme::{
 };
 use crate::ui::make_tooltip;
 use gpui::{
-    ClickEvent, Context, Hsla, MouseButton, MouseDownEvent, PathPromptOptions, Pixels, Point,
-    SharedString, Window, div, prelude::*, px, rgb, svg,
+    ClickEvent, Context, FontWeight, Hsla, MouseButton, MouseDownEvent, PathPromptOptions, Pixels,
+    Point, SharedString, Window, div, prelude::*, px, rgb, svg,
 };
 use lc_protocol::{Connection, Group};
 use std::cmp::Ordering;
@@ -46,11 +47,95 @@ const COLOR_TAG_FILTERS: &[(&str, &str, u32)] = &[
 ];
 
 const SORT_OPTIONS: &[(ConnSortMode, &str)] = &[
-    (ConnSortMode::Default, "默认"),
-    (ConnSortMode::Recent, "最近"),
-    (ConnSortMode::Frequent, "常用"),
-    (ConnSortMode::NameAsc, "名称"),
+    (ConnSortMode::Default, "手动排序"),
+    (ConnSortMode::Recent, "最近连接"),
+    (ConnSortMode::Frequent, "最常使用"),
+    (ConnSortMode::NameAsc, "按名称"),
 ];
+
+fn render_count_pill(count: usize, active: bool) -> gpui::Div {
+    gpui::div()
+        .flex()
+        .items_center()
+        .justify_center()
+        .min_w(px(22.0))
+        .px(px(7.0))
+        .py(px(1.5))
+        .rounded_full()
+        .bg(if active {
+            bg_secondary()
+        } else {
+            Hsla::from(bg_tertiary()).alpha(0.85).into()
+        })
+        .text_size(px(11.0))
+        .font_weight(if active {
+            FontWeight::MEDIUM
+        } else {
+            FontWeight::NORMAL
+        })
+        .text_color(if active {
+            text_primary()
+        } else {
+            text_secondary()
+        })
+        .child(count.to_string())
+}
+
+fn render_smart_nav_row(
+    id: &'static str,
+    icon: &'static str,
+    label: &'static str,
+    count: usize,
+    active: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_between()
+        .flex_shrink_0()
+        .h(px(35.0))
+        .px(px(10.0))
+        .rounded(px(5.0))
+        .border_1()
+        .cursor_pointer()
+        .when(active, |d| {
+            d.bg(bg_active_pill()).border_color(gpui::transparent_black())
+        })
+        .when(!active, |d| {
+            d.border_color(gpui::transparent_black())
+                .hover(|s| s.bg(Hsla::from(bg_hover()).alpha(0.55)))
+        })
+        .on_click(on_click)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(metrics::GAP))
+                .child(svg().path(icon).size(px(14.5)).text_color(if active {
+                    text_primary()
+                } else {
+                    icon_muted()
+                }))
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .font_weight(if active {
+                            FontWeight::MEDIUM
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_color(if active {
+                            text_primary()
+                        } else {
+                            text_secondary()
+                        })
+                        .child(label),
+                ),
+        )
+        .child(render_count_pill(count, active))
+}
 
 fn conn_tag_rgb(tag: Option<&str>) -> u32 {
     let key = tag.unwrap_or("");
@@ -60,7 +145,7 @@ fn conn_tag_rgb(tag: Option<&str>) -> u32 {
         .map_or(0x008b_949e, |(_, _, c)| *c)
 }
 
-fn conn_tag_label(tag: &str) -> &'static str {
+pub(crate) fn conn_tag_label(tag: &str) -> &'static str {
     COLOR_TAG_FILTERS
         .iter()
         .find(|(id, _, _)| *id == tag)
@@ -90,7 +175,7 @@ fn format_relative_ts(ts_ms: i64) -> String {
     }
 }
 
-fn conn_matches_query(c: &Connection, query: &str) -> bool {
+pub(crate) fn conn_matches_query(c: &Connection, query: &str) -> bool {
     if query.is_empty() {
         return true;
     }
@@ -134,6 +219,29 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
 }
 
 impl LiteConnectGpuiApp {
+    pub(crate) fn navigate_connections(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let (_, rows, _) = self.filtered_and_sorted_connections();
+        if rows.is_empty() { return; }
+        let current = rows.iter().position(|c| Some(&c.profile.id) == self.conn_cursor.as_ref());
+        let index = match key {
+            "down" => current.map_or(0, |i| (i+1).min(rows.len()-1)),
+            "up" => current.map_or(rows.len()-1, |i| i.saturating_sub(1)),
+            "enter" if current.is_none() && !self.search_query.trim().is_empty() => 0,
+            _ => { let Some(i) = current else {return}; i }
+        };
+        let id = rows[index].profile.id.clone();
+        self.conn_cursor = Some(id.clone());
+        self.conn_scroll.scroll_to_item(index);
+        if key == "enter" {
+            self.blur_inputs(window,cx);
+            self.status_line = format!("正在连接 {}…", rows[index].profile.name);
+            self.backend.connect_saved(id,120,36);
+        } else if key == "space" {
+            self.toggle_conn_selection(id,true,false,&[]);
+        }
+        cx.notify();
+    }
+
     fn filtered_and_sorted_connections(&self) -> (usize, Vec<Connection>, usize) {
         let group_matches: Vec<&Connection> = self
             .connections
@@ -250,7 +358,7 @@ impl LiteConnectGpuiApp {
                     .px(px(12.0))
                     .py(px(6.0))
                     .mb(px(8.0))
-                    .rounded(px(7.0))
+                    .rounded(px(5.0))
                     .bg(Hsla::from(accent()).alpha(0.10))
                     .border_1()
                     .border_color(Hsla::from(accent()).alpha(0.32))
@@ -278,10 +386,13 @@ impl LiteConnectGpuiApp {
 
         let mut list_col = div()
             .id("conn-list-scroll")
+            .track_scroll(&self.conn_scroll)
+            .min_h_0()
+            .pt(px(6.0))
+            .gap(px(metrics::Density::from(self.conn_compact).gap()))
             .flex()
             .flex_col()
             .flex_1()
-            .gap(px(if self.conn_compact { 3.0 } else { 6.0 }))
             .overflow_y_scroll();
 
         if filtered.is_empty() {
@@ -292,7 +403,7 @@ impl LiteConnectGpuiApp {
             }
         }
 
-        div().flex().size_full().child(group_panel).child(
+        div().relative().flex().size_full().child(group_panel).child(
             div()
                 .flex()
                 .flex_col()
@@ -300,11 +411,12 @@ impl LiteConnectGpuiApp {
                 .h_full()
                 .overflow_hidden()
                 .px(px(20.0))
-                .py(px(16.0))
+                .pt(px(16.0))
+                .pb(px(12.0))
                 .child(toolbar)
                 .when_some(cross_hint, gpui::ParentElement::child)
-                .when_some(multi_bar, gpui::ParentElement::child)
-                .child(list_col),
+                .child(list_col)
+                .when_some(multi_bar, gpui::ParentElement::child),
         )
     }
 
@@ -323,21 +435,24 @@ impl LiteConnectGpuiApp {
             .count();
         let gq = self.group_search_query.trim().to_ascii_lowercase();
 
-        // Top AI workspace entry card matching GroupPanel.vue.
+        // Top AI workspace entry card (neutral surface matching main branch).
+        let ai_count = self.ai_threads.len();
         let ai_entry = div()
             .id("group-panel-ai-entry")
             .flex()
             .items_center()
             .justify_between()
-            .px(px(10.0))
-            .py(px(8.0))
-            .mb(px(6.0))
+            .h(px(36.0))
+            .px(px(11.0))
             .rounded(px(8.0))
-            .bg(Hsla::from(accent()).alpha(0.11))
+            .bg(bg_primary())
             .border_1()
-            .border_color(Hsla::from(accent()).alpha(0.28))
+            .border_color(border_subtle())
             .cursor_pointer()
-            .hover(|s| s.bg(Hsla::from(accent()).alpha(0.19)))
+            .hover(|s| {
+                s.bg(Hsla::from(bg_hover()).alpha(0.40))
+                    .border_color(border_color())
+            })
             .tooltip(make_tooltip("打开 AI 会话工作台"))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.open_ai_workspace_from_connections();
@@ -347,52 +462,106 @@ impl LiteConnectGpuiApp {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(7.0))
+                    .gap(px(metrics::GAP))
                     .child(
                         svg()
                             .path("icons/ai-chat.svg")
                             .size(px(15.0))
-                            .text_color(accent()),
+                            .text_color(icon_muted()),
                     )
                     .child(
                         div()
-                            .text_size(px(12.5))
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(text_primary())
                             .child("AI 会话"),
                     ),
             )
             .child(
-                svg()
-                    .path("icons/chevron-right.svg")
-                    .size(px(12.0))
-                    .text_color(text_secondary()),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .when(ai_count > 0, |d| d.child(render_count_pill(ai_count, false)))
+                    .child(
+                        svg()
+                            .path("icons/chevron-right.svg")
+                            .size(px(12.0))
+                            .text_color(text_secondary()),
+                    ),
             );
 
-        // Native IME Group search box (`ui::TextInput`).
-        let group_search_box = div().mb(px(6.0)).child(self.input_view(InputId::GroupSearch));
+        let ai_divider = div()
+            .my(px(10.0))
+            .h(px(1.0))
+            .w_full()
+            .bg(Hsla::from(border_subtle()).alpha(0.80));
+
+        // Navigation label + native IME search box.
+        let nav_label = div()
+            .px(px(4.0))
+            .pb(px(4.0))
+            .text_size(px(metrics::CAPTION))
+            .text_color(Hsla::from(text_secondary()).alpha(0.85))
+            .child("导航");
+        let group_search_box = div().mb(px(10.0)).child(self.input_view(InputId::GroupSearch));
 
         let mut scroll_col = div()
             .id("conn-group-panel-scroll")
+            .min_h_0()
             .flex()
             .flex_col()
             .flex_1()
-            .gap(px(2.0))
+            .gap(px(3.0))
+            .pb(px(8.0))
             .overflow_y_scroll();
 
         if gq.is_empty() {
+            let all_active = self.group_filter == GroupFilter::All;
+            let pin_active = self.group_filter == GroupFilter::Pinned;
+            let rec_active = self.group_filter == GroupFilter::Recent;
             scroll_col = scroll_col
                 .child(
                     div()
-                        .px(px(8.0))
-                        .pt(px(2.0))
-                        .pb(px(3.0))
-                        .text_size(px(10.5))
-                        .text_color(text_secondary())
+                        .px(px(10.0))
+                        .pb(px(4.0))
+                        .text_size(px(metrics::CAPTION))
+                        .text_color(Hsla::from(text_secondary()).alpha(0.85))
                         .child("智能视图"),
                 )
-                .child(self.render_group_row("全部连接", total, GroupFilter::All, cx))
-                .child(self.render_group_row("已置顶", pinned, GroupFilter::Pinned, cx))
-                .child(self.render_group_row("最近使用", recent_count, GroupFilter::Recent, cx));
+                .child(render_smart_nav_row(
+                    "smart-all",
+                    "icons/home.svg",
+                    "全部连接",
+                    total,
+                    all_active,
+                    cx.listener(|this, _, _, cx| {
+                        this.group_filter = GroupFilter::All;
+                        cx.notify();
+                    }),
+                ))
+                .child(render_smart_nav_row(
+                    "smart-pinned",
+                    "icons/pin.svg",
+                    "置顶",
+                    pinned,
+                    pin_active,
+                    cx.listener(|this, _, _, cx| {
+                        this.group_filter = GroupFilter::Pinned;
+                        cx.notify();
+                    }),
+                ))
+                .child(render_smart_nav_row(
+                    "smart-recent",
+                    "icons/history.svg",
+                    "最近连接",
+                    recent_count,
+                    rec_active,
+                    cx.listener(|this, _, _, cx| {
+                        this.group_filter = GroupFilter::Recent;
+                        cx.notify();
+                    }),
+                ));
 
             // Dynamic tags section.
             let used_tags: Vec<(&str, &str, u32, usize)> = COLOR_TAG_FILTERS
@@ -408,13 +577,19 @@ impl LiteConnectGpuiApp {
                 .collect();
             if !used_tags.is_empty() {
                 scroll_col = scroll_col
-                    .child(div().my(px(5.0)).h(px(1.0)).w_full().bg(border_subtle()))
                     .child(
                         div()
-                            .px(px(8.0))
-                            .pb(px(3.0))
-                            .text_size(px(10.5))
-                            .text_color(text_secondary())
+                            .my(px(8.0))
+                            .h(px(1.0))
+                            .w_full()
+                            .bg(Hsla::from(border_subtle()).alpha(0.70)),
+                    )
+                    .child(
+                        div()
+                            .px(px(10.0))
+                            .pb(px(4.0))
+                            .text_size(px(metrics::CAPTION))
+                            .text_color(Hsla::from(text_secondary()).alpha(0.85))
                             .child("标签"),
                     );
                 for (ti, (tag_id, tag_label, hex, count)) in used_tags.into_iter().enumerate() {
@@ -423,27 +598,22 @@ impl LiteConnectGpuiApp {
                     scroll_col = scroll_col.child(
                         div()
                             .id(("grp-tag", ti))
-                            .relative()
                             .flex()
                             .items_center()
                             .justify_between()
-                            .h(px(26.0))
-                            .px(px(9.0))
-                            .rounded(px(6.0))
+                            .flex_shrink_0()
+                            .h(px(33.0))
+                            .px(px(10.0))
+                            .rounded(px(5.0))
+                            .border_1()
                             .cursor_pointer()
                             .when(active, |d| {
-                                d.bg(bg_active_pill()).child(
-                                    div()
-                                        .absolute()
-                                        .left_0()
-                                        .top(px(5.0))
-                                        .bottom(px(5.0))
-                                        .w(px(3.0))
-                                        .rounded(px(2.0))
-                                        .bg(accent()),
-                                )
+                                d.bg(bg_active_pill()).border_color(gpui::transparent_black())
                             })
-                            .hover(|s| s.bg(bg_hover()))
+                            .when(!active, |d| {
+                                d.border_color(gpui::transparent_black())
+                                    .hover(|s| s.bg(Hsla::from(bg_hover()).alpha(0.55)))
+                            })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.group_filter = filter.clone();
                                 cx.notify();
@@ -452,11 +622,16 @@ impl LiteConnectGpuiApp {
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(px(7.0))
+                                    .gap(px(metrics::GAP))
                                     .child(div().size(px(8.0)).rounded_full().bg(rgb(hex)))
                                     .child(
                                         div()
-                                            .text_size(px(12.0))
+                                            .text_size(px(metrics::BODY))
+                                            .font_weight(if active {
+                                                FontWeight::MEDIUM
+                                            } else {
+                                                FontWeight::NORMAL
+                                            })
                                             .text_color(if active {
                                                 text_primary()
                                             } else {
@@ -465,76 +640,29 @@ impl LiteConnectGpuiApp {
                                             .child(tag_label),
                                     ),
                             )
-                            .child(
-                                div()
-                                    .font_family("Cascadia Mono")
-                                    .text_size(px(10.5))
-                                    .text_color(text_secondary())
-                                    .child(count.to_string()),
-                            ),
+                            .child(render_count_pill(count, active)),
                     );
                 }
             }
 
-            scroll_col = scroll_col.child(div().my(px(5.0)).h(px(1.0)).w_full().bg(border_subtle()));
-        }
-
-        // Groups header with "+" button.
-        scroll_col = scroll_col.child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .px(px(8.0))
-                .pb(px(3.0))
-                .child(
-                    div()
-                        .text_size(px(10.5))
-                        .text_color(text_secondary())
-                        .child("连接分组"),
-                )
-                .child(
-                    div()
-                        .id("new-group-toggle")
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(px(20.0))
-                        .rounded(px(4.0))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(bg_active_pill()))
-                        .tooltip(make_tooltip("新建分组"))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.new_group_parent_id = None;
-                            this.new_group_open = !this.new_group_open;
-                            if this.new_group_open {
-                                this.set_input_placeholder(
-                                    InputId::GroupNew,
-                                    "分组名称，回车确认…",
-                                    cx,
-                                );
-                                this.focus_input(InputId::GroupNew, window, cx);
-                            } else {
-                                this.blur_inputs(window, cx);
-                            }
-                            cx.notify();
-                        }))
-                        .child(
-                            svg()
-                                .path("icons/plus.svg")
-                                .size(px(12.0))
-                                .text_color(icon_muted()),
-                        ),
-                ),
-        );
-
-        if self.new_group_open {
             scroll_col = scroll_col.child(
                 div()
-                    .mb(px(4.0))
-                    .child(self.input_view(InputId::GroupNew)),
+                    .my(px(8.0))
+                    .h(px(1.0))
+                    .w_full()
+                    .bg(Hsla::from(border_subtle()).alpha(0.70)),
             );
         }
+
+        // Groups header (clean label; right-click group for actions, bottom button to add group).
+        scroll_col = scroll_col.child(
+            div()
+                .px(px(10.0))
+                .pb(px(4.0))
+                .text_size(px(metrics::CAPTION))
+                .text_color(Hsla::from(text_secondary()).alpha(0.85))
+                .child("分组"),
+        );
 
         // Hierarchical groups tree with inline connections.
         let mut flat_groups = Vec::new();
@@ -560,34 +688,28 @@ impl LiteConnectGpuiApp {
             let is_renaming = self.group_rename_id.as_deref() == Some(g.id.as_str());
             let indent_px = px(f32::from(u16::try_from(depth).unwrap_or(8)) * 12.0 + 4.0);
             let gid_toggle = g.id.clone();
-            let gid_sub = g.id.clone();
-            let g_ctx_more = g.clone();
             let g_ctx_right = g.clone();
 
             let row = div()
                 .id(("grp-tree-row", idx))
-                .relative()
                 .flex()
                 .items_center()
                 .justify_between()
-                .h(px(28.0))
+                .flex_shrink_0()
+                .h(px(35.0))
                 .pl(indent_px)
-                .pr(px(4.0))
-                .rounded(px(6.0))
+                .pr(px(10.0))
+                .rounded(px(5.0))
+                .border_1()
                 .cursor_pointer()
                 .when(active, |d| {
-                    d.bg(bg_active_pill()).child(
-                        div()
-                            .absolute()
-                            .left_0()
-                            .top(px(5.0))
-                            .bottom(px(5.0))
-                            .w(px(3.0))
-                            .rounded(px(2.0))
-                            .bg(accent()),
-                    )
+                    d.bg(bg_active_pill()).border_color(gpui::transparent_black())
                 })
-                .hover(|s| s.bg(bg_hover()))
+                .when(!active, |d| {
+                    d.border_color(gpui::transparent_black())
+                        .hover(|s| s.bg(Hsla::from(bg_hover()).alpha(0.55)))
+                })
+                .tooltip(make_tooltip("右键可重命名/新建子分组/设为默认/删除"))
                 .on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
@@ -607,7 +729,7 @@ impl LiteConnectGpuiApp {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(4.0))
+                        .gap(px(5.0))
                         .flex_1()
                         .overflow_hidden()
                         .child(
@@ -616,14 +738,9 @@ impl LiteConnectGpuiApp {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .size(px(16.0))
+                                .size(px(18.0))
                                 .rounded(px(4.0))
                                 .hover(|s| s.bg(bg_tertiary()))
-                                .tooltip(make_tooltip(if collapsed {
-                                    "展开分组"
-                                } else {
-                                    "折叠分组"
-                                }))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     if !this.collapsed_group_ids.remove(&gid_toggle) {
@@ -638,7 +755,7 @@ impl LiteConnectGpuiApp {
                                         } else {
                                             "icons/chevron-down.svg"
                                         })
-                                        .size(px(10.5))
+                                        .size(px(11.5))
                                         .text_color(text_secondary()),
                                 ),
                         )
@@ -646,7 +763,7 @@ impl LiteConnectGpuiApp {
                             d.child(
                                 svg()
                                     .path("icons/star-fill.svg")
-                                    .size(px(10.0))
+                                    .size(px(11.0))
                                     .text_color(warning()),
                             )
                         })
@@ -658,7 +775,12 @@ impl LiteConnectGpuiApp {
                         } else {
                             div()
                                 .flex_1()
-                                .text_size(px(12.0))
+                                .text_size(px(13.0))
+                                .font_weight(if active {
+                                    FontWeight::MEDIUM
+                                } else {
+                                    FontWeight::NORMAL
+                                })
                                 .text_color(if active {
                                     text_primary()
                                 } else {
@@ -670,103 +792,37 @@ impl LiteConnectGpuiApp {
                                 .into_any_element()
                         }),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(2.0))
-                        .child(
-                            div()
-                                .font_family("Cascadia Mono")
-                                .text_size(px(10.5))
-                                .text_color(text_secondary())
-                                .mr(px(2.0))
-                                .child(group_conns.len().to_string()),
-                        )
-                        .child(
-                            div()
-                                .id(("grp-sub-add", idx))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .size(px(16.0))
-                                .rounded(px(4.0))
-                                .hover(|s| s.bg(bg_active_pill()))
-                                .tooltip(make_tooltip("新建子分组"))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    cx.stop_propagation();
-                                    this.new_group_parent_id = Some(gid_sub.clone());
-                                    this.new_group_open = true;
-                                    this.new_group_name.clear();
-                                    this.set_input_value(InputId::GroupNew, "", cx);
-                                    this.set_input_placeholder(
-                                        InputId::GroupNew,
-                                        "子分组名称，回车确认…",
-                                        cx,
-                                    );
-                                    this.focus_input(InputId::GroupNew, window, cx);
-                                    cx.notify();
-                                }))
-                                .child(
-                                    svg()
-                                        .path("icons/plus.svg")
-                                        .size(px(10.0))
-                                        .text_color(text_secondary()),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .id(("grp-more", idx))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .size(px(16.0))
-                                .rounded(px(4.0))
-                                .hover(|s| s.bg(bg_active_pill()))
-                                .tooltip(make_tooltip("分组操作"))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                                        cx.stop_propagation();
-                                        this.group_context_menu = Some(GroupContextMenu {
-                                            group: g_ctx_more.clone(),
-                                            pos: ev.position,
-                                        });
-                                        cx.notify();
-                                    }),
-                                )
-                                .child(
-                                    svg()
-                                        .path("icons/more.svg")
-                                        .size(px(10.5))
-                                        .text_color(text_secondary()),
-                                ),
-                        ),
-                );
+                .child(render_count_pill(group_conns.len(), active));
             scroll_col = scroll_col.child(row);
 
-            // Inline connections preview under expanded group.
+            // Inline connections under expanded group (all items; aligned dot gutter).
             if !collapsed {
                 let conn_list = if gq.is_empty() {
                     group_conns
                 } else {
                     matching_conns
                 };
-                for (ci, c) in conn_list.into_iter().take(12).enumerate() {
+                for (ci, c) in conn_list.into_iter().enumerate() {
                     let cid_open = c.profile.id.clone();
-                    let dot_col = rgb(conn_tag_rgb(c.color_tag.as_deref()));
+                    let has_tag = c.color_tag.as_deref().is_some_and(|t| !t.is_empty());
+                    let dot_hex = conn_tag_rgb(c.color_tag.as_deref());
                     scroll_col = scroll_col.child(
                         div()
                             .id(SharedString::from(format!("grp-{idx}-c-{ci}")))
                             .flex()
                             .items_center()
-                            .gap(px(6.0))
-                            .pl(indent_px + px(18.0))
-                            .pr(px(6.0))
-                            .h(px(23.0))
-                            .rounded(px(5.0))
+                            .gap(px(4.0))
+                            .pl(indent_px + px(14.0))
+                            .pr(px(10.0))
+                            .flex_shrink_0()
+                            .h(px(31.0))
+                            .rounded(px(metrics::RADIUS))
                             .cursor_pointer()
-                            .hover(|s| s.bg(bg_hover()))
+                            .text_color(text_secondary())
+                            .hover(|s| {
+                                s.bg(Hsla::from(bg_hover()).alpha(0.55))
+                                    .text_color(text_primary())
+                            })
                             .tooltip(make_tooltip(format!(
                                 "双击连接 {}@{}:{}",
                                 c.profile.username, c.profile.host, c.profile.port
@@ -781,12 +837,21 @@ impl LiteConnectGpuiApp {
                                     }
                                 }),
                             )
-                            .child(div().size(px(6.0)).rounded_full().bg(dot_col))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .w(px(12.0))
+                                    .flex_shrink_0()
+                                    .when(has_tag, |d| {
+                                        d.child(div().size(px(7.0)).rounded_full().bg(rgb(dot_hex)))
+                                    }),
+                            )
                             .child(
                                 div()
                                     .flex_1()
-                                    .text_size(px(11.5))
-                                    .text_color(text_secondary())
+                                    .text_size(px(metrics::BODY))
                                     .overflow_hidden()
                                     .whitespace_nowrap()
                                     .child(c.profile.name.clone()),
@@ -796,18 +861,77 @@ impl LiteConnectGpuiApp {
             }
         }
 
+        // Bottom pinned "+ 新建分组" footer matching main branch.
+        let new_group_footer = div()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .pt(px(10.0))
+            .mt(px(6.0))
+            .border_t_1()
+            .border_color(border_subtle())
+            .when(self.new_group_open, |d| {
+                d.child(self.input_view(InputId::GroupNew))
+            })
+            .child(
+                div()
+                    .id("new-group-toggle")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(6.0))
+                    .h(px(34.0))
+                    .rounded(px(5.0))
+                    .bg(bg_primary())
+                    .border_1()
+                    .border_color(border_subtle())
+                    .cursor_pointer()
+                    .hover(|s| {
+                        s.bg(Hsla::from(bg_hover()).alpha(0.55))
+                            .border_color(border_color())
+                    })
+                    .text_size(px(metrics::BODY))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(text_primary())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.new_group_parent_id = None;
+                        this.new_group_open = !this.new_group_open;
+                        if this.new_group_open {
+                            this.set_input_placeholder(
+                                InputId::GroupNew,
+                                "分组名称，回车确认…",
+                                cx,
+                            );
+                            this.focus_input(InputId::GroupNew, window, cx);
+                        } else {
+                            this.blur_inputs(window, cx);
+                        }
+                        cx.notify();
+                    }))
+                    .child(
+                        svg()
+                            .path("icons/plus.svg")
+                            .size(px(13.0))
+                            .text_color(icon_muted()),
+                    )
+                    .child("新建分组"),
+            );
+
         div()
             .flex()
             .flex_col()
-            .w(px(225.0))
+            .w(px(metrics::SIDEBAR)).flex_shrink_0()
             .h_full()
-            .p(px(10.0))
+            .p(px(metrics::INSET))
             .bg(bg_panel())
             .border_r_1()
             .border_color(border_subtle())
             .child(ai_entry)
+            .child(ai_divider)
+            .child(nav_label)
             .child(group_search_box)
             .child(scroll_col)
+            .child(new_group_footer)
     }
 
     #[allow(clippy::too_many_lines)]
@@ -845,12 +969,12 @@ impl LiteConnectGpuiApp {
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(12.0))
+            .gap(px(metrics::INSET))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(px(metrics::GAP))
                     .overflow_hidden()
                     .child(
                         svg()
@@ -860,7 +984,8 @@ impl LiteConnectGpuiApp {
                     )
                     .child(
                         div()
-                            .text_size(px(16.0))
+                            .text_size(px(metrics::TITLE))
+                            .font_weight(FontWeight::SEMIBOLD)
                             .text_color(text_primary())
                             .overflow_hidden()
                             .whitespace_nowrap()
@@ -872,6 +997,9 @@ impl LiteConnectGpuiApp {
                             .text_color(text_secondary())
                             .whitespace_nowrap()
                             .child(summary_txt),
+                    )
+                    .child(
+                        div().text_size(px(metrics::CAPTION)).text_color(text_secondary()).truncate().child("/ 搜索    ↑ ↓ 选择    Enter 连接"),
                     )
                     .when(filters_active, |d| {
                         d.child(
@@ -904,379 +1032,355 @@ impl LiteConnectGpuiApp {
                     .gap(px(7.0))
                     .child(
                         div()
-                            .id("conn-tools-more-btn")
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(30.0))
-                            .rounded(px(6.0))
-                            .bg(if self.conn_tools_menu_open {
-                                bg_active_pill()
-                            } else {
-                                bg_tertiary()
-                            })
-                            .border_1()
-                            .border_color(border_subtle())
-                            .cursor_pointer()
-                            .hover(|s| s.bg(bg_active_pill()))
-                            .tooltip(make_tooltip("工具菜单"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.conn_tools_menu_open = !this.conn_tools_menu_open;
-                                cx.notify();
-                            }))
+                            .relative()
                             .child(
-                                svg()
-                                    .path("icons/more.svg")
-                                    .size(px(14.0))
-                                    .text_color(icon_muted()),
-                            ),
-                    )
-                    .when(self.conn_tools_menu_open, |d| {
-                        let ids_batch = filtered_ids_for_batch.clone();
-                        d.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(4.0))
-                                .child(
+                                div()
+                                    .id("conn-tools-more-btn")
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .size(px(28.0))
+                                    .rounded(px(metrics::RADIUS))
+                                    .when(self.conn_tools_menu_open, |d| d.bg(bg_active_pill()))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(bg_active_pill()))
+                                    .tooltip(make_tooltip("工具菜单"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.conn_tools_menu_open = !this.conn_tools_menu_open;
+                                        this.conn_tag_dropdown_open = false;
+                                        this.conn_sort_dropdown_open = false;
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        svg()
+                                            .path("icons/more.svg")
+                                            .size(px(15.0))
+                                            .text_color(icon_muted()),
+                                    ),
+                            )
+                            .when(self.conn_tools_menu_open, |d| {
+                                let ids_batch = filtered_ids_for_batch.clone();
+                                d.child(
                                     div()
-                                        .id("batch-test-conns-btn")
+                                        .id("conn-tools-popover")
+                                        .absolute()
+                                        .right_0()
+                                        .top(px(34.0))
                                         .flex()
-                                        .items_center()
-                                        .gap(px(4.0))
-                                        .h(px(30.0))
-                                        .px(px(8.0))
-                                        .rounded(px(6.0))
-                                        .bg(bg_secondary())
+                                        .flex_col()
+                                        .w(px(156.0))
+                                        .p(px(4.0))
+                                        .gap(px(2.0))
+                                        .rounded(px(8.0))
+                                        .bg(bg_primary())
                                         .border_1()
-                                        .border_color(border_subtle())
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(bg_active_pill()))
-                                        .tooltip(make_tooltip("批量测试当前列表"))
-                                        .text_size(px(11.5))
-                                        .text_color(text_primary())
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.conn_tools_menu_open = false;
-                                            if ids_batch.is_empty() {
-                                                "当前列表没有可测试的连接"
-                                                    .clone_into(&mut this.status_line);
-                                            } else {
-                                                for cid in &ids_batch {
-                                                    this.conn_test_badges
-                                                        .insert(cid.clone(), ConnTestBadge::Testing);
-                                                    this.backend.test_saved_connection(cid.clone());
+                                        .border_color(border_color())
+                                        .shadow_lg()
+                                        .child(crate::ui::menu_item(
+                                            "batch-test-conns-btn",
+                                            "icons/connection-test.svg",
+                                            "批量测试",
+                                            false,
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.conn_tools_menu_open = false;
+                                                if ids_batch.is_empty() {
+                                                    "当前列表没有可测试的连接"
+                                                        .clone_into(&mut this.status_line);
+                                                } else {
+                                                    for cid in &ids_batch {
+                                                        this.conn_test_badges.insert(
+                                                            cid.clone(),
+                                                            ConnTestBadge::Testing,
+                                                        );
+                                                        this.backend
+                                                            .test_saved_connection(cid.clone());
+                                                    }
+                                                    this.status_line = format!(
+                                                        "正在批量测试 {} 台主机的连通性…",
+                                                        ids_batch.len()
+                                                    );
                                                 }
-                                                this.status_line = format!(
-                                                    "正在批量测试 {} 台主机的连通性…",
-                                                    ids_batch.len()
-                                                );
-                                            }
-                                            cx.notify();
-                                        }))
-                                        .child(
-                                            svg()
-                                                .path("icons/connection-test.svg")
-                                                .size(px(12.5))
-                                                .text_color(icon_muted()),
-                                        )
-                                        .child("测试"),
+                                                cx.notify();
+                                            }),
+                                        ))
+                                        .child(crate::ui::menu_item(
+                                            "import-conns-btn",
+                                            "icons/download.svg",
+                                            "导入配置 (JSON)",
+                                            false,
+                                            cx.listener(|this, _, _, cx| {
+                                                this.conn_tools_menu_open = false;
+                                                this.import_connections_json(cx);
+                                                cx.notify();
+                                            }),
+                                        ))
+                                        .child(crate::ui::menu_item(
+                                            "export-conns-btn",
+                                            "icons/upload.svg",
+                                            "导出配置 (JSON)",
+                                            false,
+                                            cx.listener(|this, _, _, cx| {
+                                                this.conn_tools_menu_open = false;
+                                                this.export_connections_json(cx);
+                                                cx.notify();
+                                            }),
+                                        ))
+                                        .child(crate::ui::menu_item(
+                                            "refresh-conns-btn",
+                                            "icons/refresh.svg",
+                                            "刷新列表",
+                                            false,
+                                            cx.listener(|this, _, _, cx| {
+                                                this.conn_tools_menu_open = false;
+                                                this.connections = this.backend.list_connections();
+                                                this.groups = this.backend.list_groups();
+                                                "连接列表已刷新".clone_into(&mut this.status_line);
+                                                cx.notify();
+                                            }),
+                                        )),
                                 )
-                                .child(
-                                    div()
-                                        .id("import-conns-btn")
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(4.0))
-                                        .h(px(30.0))
-                                        .px(px(8.0))
-                                        .rounded(px(6.0))
-                                        .bg(bg_secondary())
-                                        .border_1()
-                                        .border_color(border_subtle())
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(bg_active_pill()))
-                                        .tooltip(make_tooltip("从 JSON 导入连接与分组"))
-                                        .text_size(px(11.5))
-                                        .text_color(text_primary())
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.conn_tools_menu_open = false;
-                                            this.import_connections_json(cx);
-                                            cx.notify();
-                                        }))
-                                        .child(
-                                            svg()
-                                                .path("icons/download.svg")
-                                                .size(px(12.5))
-                                                .text_color(icon_muted()),
-                                        )
-                                        .child("导入"),
-                                )
-                                .child(
-                                    div()
-                                        .id("export-conns-btn")
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(4.0))
-                                        .h(px(30.0))
-                                        .px(px(8.0))
-                                        .rounded(px(6.0))
-                                        .bg(bg_secondary())
-                                        .border_1()
-                                        .border_color(border_subtle())
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(bg_active_pill()))
-                                        .tooltip(make_tooltip("导出连接与分组为 JSON"))
-                                        .text_size(px(11.5))
-                                        .text_color(text_primary())
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.conn_tools_menu_open = false;
-                                            this.export_connections_json(cx);
-                                            cx.notify();
-                                        }))
-                                        .child(
-                                            svg()
-                                                .path("icons/upload.svg")
-                                                .size(px(12.5))
-                                                .text_color(icon_muted()),
-                                        )
-                                        .child("导出"),
-                                )
-                                .child(
-                                    div()
-                                        .id("refresh-conns-btn")
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .size(px(30.0))
-                                        .rounded(px(6.0))
-                                        .bg(bg_secondary())
-                                        .border_1()
-                                        .border_color(border_subtle())
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(bg_active_pill()))
-                                        .tooltip(make_tooltip("刷新连接列表"))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.conn_tools_menu_open = false;
-                                            this.connections = this.backend.list_connections();
-                                            this.groups = this.backend.list_groups();
-                                            "连接列表已刷新".clone_into(&mut this.status_line);
-                                            cx.notify();
-                                        }))
-                                        .child(
-                                            svg()
-                                                .path("icons/refresh.svg")
-                                                .size(px(13.0))
-                                                .text_color(icon_muted()),
-                                        ),
-                                ),
-                        )
-                    })
+                            }),
+                    )
                     .child(
-                        div()
-                            .id("add-conn-primary-btn")
-                            .flex()
-                            .items_center()
-                            .gap(px(5.0))
-                            .h(px(30.0))
-                            .px(px(12.0))
-                            .rounded(px(7.0))
-                            .bg(accent())
-                            .hover(|s| s.bg(accent_hover()))
-                            .cursor_pointer()
-                            .text_size(px(12.5))
-                            .text_color(accent_text())
+                        crate::ui::Button::new("add-conn-primary-btn", "新建连接").variant(crate::ui::ButtonVariant::Primary).icon("icons/plus.svg")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_new_conn_modal();
                                 this.sync_conn_modal_inputs(cx);
                                 this.focus_input(InputId::ModalName, window, cx);
                                 cx.notify();
-                            }))
-                            .child(
-                                svg()
-                                    .path("icons/plus.svg")
-                                    .size(px(13.0))
-                                    .text_color(accent_text()),
-                            )
-                            .child("新建连接"),
+                            })),
                     ),
             );
 
-        // Row 2: Native IME Search box (`ui::TextInput`) + Sort pills + Color tag dots + Density toggle.
+        // Row 2: Full-width expanding search box + compact dropdowns + density toggle.
         let search_box = div()
             .flex_1()
-            .min_w(px(190.0))
-            .max_w(px(340.0))
+            .min_w(px(200.0))
             .child(self.input_view(InputId::ConnSearch));
 
-        let mut sort_pills = div()
-            .flex()
-            .items_center()
-            .h(px(30.0))
-            .p(px(2.0))
-            .gap(px(2.0))
-            .rounded(px(7.0))
-            .bg(bg_secondary())
-            .border_1()
-            .border_color(border_subtle());
-
-        for (idx, (mode, label)) in SORT_OPTIONS.iter().enumerate() {
-            let mode_val = *mode;
-            let active = self.conn_sort_mode == mode_val;
-            sort_pills = sort_pills.child(
-                div()
-                    .id(("conn-sort-pill", idx))
-                    .flex()
-                    .items_center()
-                    .h_full()
-                    .px(px(8.0))
-                    .rounded(px(5.0))
-                    .cursor_pointer()
-                    .text_size(px(11.5))
-                    .text_color(if active {
-                        text_primary()
-                    } else {
-                        text_secondary()
-                    })
-                    .when(active, |d| d.bg(bg_active_pill()))
-                    .when(!active, |d| d.hover(|s| s.bg(bg_hover())))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.conn_sort_mode = mode_val;
-                        cx.notify();
-                    }))
-                    .child(*label),
-            );
-        }
-
-        let all_colors_active = self.conn_color_filter.is_none();
-        let mut color_dots = div()
-            .flex()
-            .items_center()
-            .h(px(30.0))
-            .px(px(4.0))
-            .gap(px(3.0))
-            .rounded(px(7.0))
-            .bg(bg_secondary())
-            .border_1()
-            .border_color(border_subtle())
+        let active_tag_info = self.conn_color_filter.as_deref().and_then(|tag| {
+            COLOR_TAG_FILTERS
+                .iter()
+                .find(|(id, _, _)| *id == tag)
+                .copied()
+        });
+        let tag_dropdown = div()
+            .relative()
             .child(
                 div()
-                    .id("conn-color-all")
+                    .id("conn-tag-dropdown-btn")
                     .flex()
                     .items_center()
-                    .h(px(24.0))
-                    .px(px(7.0))
-                    .rounded(px(5.0))
-                    .cursor_pointer()
-                    .text_size(px(11.5))
-                    .text_color(if all_colors_active {
-                        text_primary()
+                    .gap(px(5.0))
+                    .h(px(metrics::CONTROL))
+                    .px(px(10.0))
+                    .rounded(px(7.0))
+                    .bg(bg_primary())
+                    .border_1()
+                    .border_color(if self.conn_tag_dropdown_open {
+                        accent()
                     } else {
-                        text_secondary()
+                        border_subtle()
                     })
-                    .when(all_colors_active, |d| d.bg(bg_active_pill()))
-                    .when(!all_colors_active, |d| d.hover(|s| s.bg(bg_hover())))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.conn_color_filter = None;
-                        cx.notify();
-                    }))
-                    .child("全部"),
-            );
-
-        for (idx, (tag_id, _tag_label, tag_hex)) in COLOR_TAG_FILTERS.iter().enumerate() {
-            let active = self.conn_color_filter.as_deref() == Some(*tag_id);
-            let tag_str = (*tag_id).to_owned();
-            color_dots = color_dots.child(
-                div()
-                    .id(("conn-color-dot", idx))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(22.0))
-                    .rounded(px(5.0))
                     .cursor_pointer()
-                    .when(active, |d| {
-                        d.bg(bg_active_pill())
-                            .border_1()
+                    .hover(|s| {
+                        s.bg(Hsla::from(bg_hover()).alpha(0.45))
                             .border_color(border_color())
                     })
-                    .when(!active, |d| d.hover(|s| s.bg(bg_hover())))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if this.conn_color_filter.as_deref() == Some(tag_str.as_str()) {
-                            this.conn_color_filter = None;
-                        } else {
-                            this.conn_color_filter = Some(tag_str.clone());
-                        }
-                        cx.notify();
-                    }))
-                    .child(div().size(px(9.5)).rounded_full().bg(rgb(*tag_hex))),
-            );
-        }
-
-        let density_toggle = div()
-            .flex()
-            .items_center()
-            .h(px(30.0))
-            .p(px(2.0))
-            .gap(px(2.0))
-            .rounded(px(7.0))
-            .bg(bg_secondary())
-            .border_1()
-            .border_color(border_subtle())
-            .child(
-                div()
-                    .id("conn-density-standard")
-                    .flex()
-                    .items_center()
-                    .h_full()
-                    .px(px(8.0))
-                    .rounded(px(5.0))
-                    .cursor_pointer()
-                    .text_size(px(11.5))
-                    .text_color(if self.conn_compact {
-                        text_secondary()
-                    } else {
-                        text_primary()
-                    })
-                    .when(!self.conn_compact, |d| d.bg(bg_active_pill()))
-                    .when(self.conn_compact, |d| d.hover(|s| s.bg(bg_hover())))
+                    .text_size(px(12.0))
+                    .text_color(text_primary())
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.conn_compact = false;
+                        this.conn_tag_dropdown_open = !this.conn_tag_dropdown_open;
+                        this.conn_sort_dropdown_open = false;
+                        this.conn_tools_menu_open = false;
                         cx.notify();
                     }))
-                    .child("标准"),
+                    .when_some(active_tag_info, |d, (_, _, hex)| {
+                        d.child(div().size(px(7.5)).rounded_full().bg(rgb(hex)))
+                    })
+                    .child(active_tag_info.map_or("标签筛选", |(_, label, _)| label))
+                    .child(
+                        svg()
+                            .path("icons/chevron-down.svg")
+                            .size(px(11.0))
+                            .text_color(text_secondary()),
+                    ),
             )
+            .when(self.conn_tag_dropdown_open, |d| {
+                let mut menu = div()
+                    .id("conn-tag-dropdown-menu")
+                    .absolute()
+                    .right_0()
+                    .top(px(34.0))
+                    .flex()
+                    .flex_col()
+                    .w(px(130.0))
+                    .p(px(4.0))
+                    .gap(px(2.0))
+                    .rounded(px(8.0))
+                    .bg(bg_primary())
+                    .border_1()
+                    .border_color(border_color())
+                    .shadow_lg()
+                    .child(
+                        div()
+                            .id("conn-tag-opt-all")
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .px(px(8.0))
+                            .py(px(5.0))
+                            .rounded(px(5.0))
+                            .cursor_pointer()
+                            .when(self.conn_color_filter.is_none(), |x| x.bg(bg_active_pill()))
+                            .hover(|s| s.bg(bg_hover()))
+                            .text_size(px(12.0))
+                            .text_color(text_primary())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.conn_color_filter = None;
+                                this.conn_tag_dropdown_open = false;
+                                cx.notify();
+                            }))
+                            .child("全部标签"),
+                    );
+                for (ti, &(tag_id, tag_label, tag_hex)) in COLOR_TAG_FILTERS.iter().enumerate() {
+                    let is_sel = self.conn_color_filter.as_deref() == Some(tag_id);
+                    let tag_owned = tag_id.to_owned();
+                    menu = menu.child(
+                        div()
+                            .id(("conn-tag-opt", ti))
+                            .flex()
+                            .items_center()
+                            .gap(px(7.0))
+                            .px(px(8.0))
+                            .py(px(5.0))
+                            .rounded(px(5.0))
+                            .cursor_pointer()
+                            .when(is_sel, |x| x.bg(bg_active_pill()))
+                            .hover(|s| s.bg(bg_hover()))
+                            .text_size(px(12.0))
+                            .text_color(text_primary())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.conn_color_filter = Some(tag_owned.clone());
+                                this.conn_tag_dropdown_open = false;
+                                cx.notify();
+                            }))
+                            .child(div().size(px(8.0)).rounded_full().bg(rgb(tag_hex)))
+                            .child(tag_label),
+                    );
+                }
+                d.child(menu)
+            });
+
+        let cur_sort_label = SORT_OPTIONS
+            .iter()
+            .find(|(m, _)| *m == self.conn_sort_mode)
+            .map_or("手动排序", |(_, l)| *l);
+        let sort_dropdown = div()
+            .relative()
             .child(
                 div()
-                    .id("conn-density-compact")
+                    .id("conn-sort-dropdown-btn")
                     .flex()
                     .items_center()
-                    .h_full()
-                    .px(px(8.0))
-                    .rounded(px(5.0))
-                    .cursor_pointer()
-                    .text_size(px(11.5))
-                    .text_color(if self.conn_compact {
-                        text_primary()
+                    .gap(px(5.0))
+                    .h(px(metrics::CONTROL))
+                    .px(px(10.0))
+                    .rounded(px(7.0))
+                    .bg(bg_primary())
+                    .border_1()
+                    .border_color(if self.conn_sort_dropdown_open {
+                        accent()
                     } else {
-                        text_secondary()
+                        border_subtle()
                     })
-                    .when(self.conn_compact, |d| d.bg(bg_active_pill()))
-                    .when(!self.conn_compact, |d| d.hover(|s| s.bg(bg_hover())))
+                    .cursor_pointer()
+                    .hover(|s| {
+                        s.bg(Hsla::from(bg_hover()).alpha(0.45))
+                            .border_color(border_color())
+                    })
+                    .text_size(px(12.0))
+                    .text_color(text_primary())
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.conn_compact = true;
+                        this.conn_sort_dropdown_open = !this.conn_sort_dropdown_open;
+                        this.conn_tag_dropdown_open = false;
+                        this.conn_tools_menu_open = false;
                         cx.notify();
                     }))
-                    .child("紧凑"),
-            );
+                    .child(cur_sort_label)
+                    .child(
+                        svg()
+                            .path("icons/chevron-down.svg")
+                            .size(px(11.0))
+                            .text_color(text_secondary()),
+                    ),
+            )
+            .when(self.conn_sort_dropdown_open, |d| {
+                let mut menu = div()
+                    .id("conn-sort-dropdown-menu")
+                    .absolute()
+                    .right_0()
+                    .top(px(34.0))
+                    .flex()
+                    .flex_col()
+                    .w(px(120.0))
+                    .p(px(4.0))
+                    .gap(px(2.0))
+                    .rounded(px(8.0))
+                    .bg(bg_primary())
+                    .border_1()
+                    .border_color(border_color())
+                    .shadow_lg();
+                for (si, &(mode, label)) in SORT_OPTIONS.iter().enumerate() {
+                    let is_sel = self.conn_sort_mode == mode;
+                    menu = menu.child(
+                        div()
+                            .id(("conn-sort-opt", si))
+                            .px(px(8.0))
+                            .py(px(5.0))
+                            .rounded(px(5.0))
+                            .cursor_pointer()
+                            .when(is_sel, |x| x.bg(bg_active_pill()))
+                            .hover(|s| s.bg(bg_hover()))
+                            .text_size(px(12.0))
+                            .text_color(text_primary())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.conn_sort_mode = mode;
+                                this.conn_sort_dropdown_open = false;
+                                cx.notify();
+                            }))
+                            .child(label),
+                    );
+                }
+                d.child(menu)
+            });
+
+        let app = cx.entity().downgrade();
+        let density_toggle = crate::ui::segmented_control(
+            [("conn-density-standard", "标准", false), ("conn-density-compact", "紧凑", true)]
+                .into_iter()
+                .map(|(id, label, value)| crate::ui::SegmentedOption {
+                    id: id.into(), label: label.into(), value,
+                })
+                .collect(),
+            &self.conn_compact,
+            move |compact, _, cx| {
+                let _ = app.update(cx, |this, cx| {
+                    this.conn_compact = compact;
+                    this.prefs.compact_connections = compact;
+                    this.backend.save_preferences(&this.prefs);
+                    cx.notify();
+                });
+            },
+        );
 
         let filter_row = div()
             .flex()
-            .flex_wrap()
             .items_center()
-            .gap(px(8.0))
+            .gap(px(metrics::GAP))
             .child(search_box)
-            .child(sort_pills)
-            .child(color_dots)
+            .child(tag_dropdown)
+            .child(sort_dropdown)
             .child(density_toggle);
 
         div()
@@ -1284,7 +1388,6 @@ impl LiteConnectGpuiApp {
             .flex_col()
             .gap(px(10.0))
             .pb(px(12.0))
-            .mb(px(10.0))
             .border_b_1()
             .border_color(border_subtle())
             .child(header_row)
@@ -1298,6 +1401,7 @@ impl LiteConnectGpuiApp {
         for (ci, cid) in self.conn_selected_ids.iter().enumerate() {
             if let Some(c) = self.connections.iter().find(|c| &c.profile.id == cid) {
                 let cid_rm = cid.clone();
+                let has_tag = c.color_tag.as_deref().is_some_and(|t| !t.is_empty());
                 let dot_hex = conn_tag_rgb(c.color_tag.as_deref());
                 chips = chips.child(
                     div()
@@ -1318,7 +1422,9 @@ impl LiteConnectGpuiApp {
                             this.conn_selected_ids.retain(|id| id != &cid_rm);
                             cx.notify();
                         }))
-                        .child(div().size(px(6.5)).rounded_full().bg(rgb(dot_hex)))
+                        .when(has_tag, |d| {
+                            d.child(div().size(px(6.5)).rounded_full().bg(rgb(dot_hex)))
+                        })
                         .child(
                             div()
                                 .text_size(px(11.0))
@@ -1335,43 +1441,38 @@ impl LiteConnectGpuiApp {
             }
         }
 
+        let multi_cta = if selected_count > 1 {
+            format!("与 {selected_count} 台协同对话")
+        } else {
+            "AI 会话".to_owned()
+        };
+
         div()
             .flex()
             .items_center()
             .justify_between()
             .gap(px(10.0))
+            .mt(px(8.0))
             .px(px(12.0))
             .py(px(7.0))
-            .mb(px(8.0))
             .rounded(px(8.0))
-            .bg(Hsla::from(accent()).alpha(0.12))
+            .bg(bg_secondary())
             .border_1()
-            .border_color(Hsla::from(accent()).alpha(0.35))
+            .border_color(border_color())
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(px(metrics::GAP))
                     .flex_1()
                     .overflow_hidden()
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap(px(5.0))
                             .flex_shrink_0()
-                            .child(
-                                svg()
-                                    .path("icons/check.svg")
-                                    .size(px(13.0))
-                                    .text_color(accent()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .text_color(text_primary())
-                                    .child(format!("已选 {selected_count} 台主机")),
-                            ),
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(text_primary())
+                            .child(format!("已选 {selected_count} 台服务器")),
                     )
                     .child(chips),
             )
@@ -1379,97 +1480,14 @@ impl LiteConnectGpuiApp {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(6.0))
+                    .gap(px(metrics::GAP))
                     .flex_shrink_0()
-                    .child(
-                        div()
-                            .id("conn-multi-ai-btn")
-                            .flex()
-                            .items_center()
-                            .gap(px(4.0))
-                            .px(px(10.0))
-                            .py(px(4.0))
-                            .rounded(px(6.0))
-                            .bg(accent())
-                            .hover(|s| s.bg(accent_hover()))
-                            .cursor_pointer()
-                            .tooltip(make_tooltip("使用 AI 会话管理选中主机"))
-                            .text_size(px(12.0))
-                            .text_color(accent_text())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.open_ai_workspace_from_connections();
-                                cx.notify();
-                            }))
-                            .child(
-                                svg()
-                                    .path("icons/ai-chat.svg")
-                                    .size(px(12.0))
-                                    .text_color(accent_text()),
-                            )
-                            .child("AI 会话"),
-                    )
-                    .child(
-                        div()
-                            .id("conn-multi-connect-btn")
-                            .flex()
-                            .items_center()
-                            .gap(px(4.0))
-                            .px(px(10.0))
-                            .py(px(4.0))
-                            .rounded(px(6.0))
-                            .bg(bg_tertiary())
-                            .border_1()
-                            .border_color(border_subtle())
-                            .hover(|s| s.bg(bg_active_pill()))
-                            .cursor_pointer()
-                            .text_size(px(12.0))
-                            .text_color(text_primary())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.connect_selected_connections();
-                                cx.notify();
-                            }))
-                            .child(
-                                svg()
-                                    .path("icons/plug.svg")
-                                    .size(px(12.0))
-                                    .text_color(icon_muted()),
-                            )
-                            .child("批量连接"),
-                    )
-                    .child(
-                        div()
-                            .id("conn-multi-test-btn")
-                            .flex()
-                            .items_center()
-                            .gap(px(4.0))
-                            .px(px(10.0))
-                            .py(px(4.0))
-                            .rounded(px(6.0))
-                            .bg(bg_tertiary())
-                            .border_1()
-                            .border_color(border_subtle())
-                            .hover(|s| s.bg(bg_active_pill()))
-                            .cursor_pointer()
-                            .text_size(px(12.0))
-                            .text_color(text_primary())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.test_selected_connections();
-                                cx.notify();
-                            }))
-                            .child(
-                                svg()
-                                    .path("icons/connection-test.svg")
-                                    .size(px(12.0))
-                                    .text_color(icon_muted()),
-                            )
-                            .child("批量测试"),
-                    )
                     .child(
                         div()
                             .id("conn-multi-clear-btn")
                             .px(px(8.0))
                             .py(px(4.0))
-                            .rounded(px(6.0))
+                            .rounded(px(metrics::RADIUS))
                             .cursor_pointer()
                             .hover(|s| s.bg(bg_hover()))
                             .text_size(px(12.0))
@@ -1479,7 +1497,35 @@ impl LiteConnectGpuiApp {
                                 this.conn_last_selected_id = None;
                                 cx.notify();
                             }))
-                            .child("取消选择"),
+                            .child("清空选择"),
+                    )
+                    .child(
+                        div()
+                            .id("conn-multi-ai-btn")
+                            .flex()
+                            .items_center()
+                            .gap(px(5.0))
+                            .px(px(12.0))
+                            .py(px(5.0))
+                            .rounded(px(metrics::RADIUS))
+                            .bg(accent())
+                            .hover(|s| s.bg(accent_hover()))
+                            .cursor_pointer()
+                            .tooltip(make_tooltip("使用 AI 协同管理选中服务器"))
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(accent_text())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_ai_workspace_from_connections();
+                                cx.notify();
+                            }))
+                            .child(
+                                svg()
+                                    .path("icons/ai-chat.svg")
+                                    .size(px(12.5))
+                                    .text_color(accent_text()),
+                            )
+                            .child(multi_cta),
                     ),
             )
     }
@@ -1499,77 +1545,28 @@ impl LiteConnectGpuiApp {
             "点击右上角「新建连接」添加服务器配置，密码与私钥将在本地加密保存。"
         };
 
-        div()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .pt(px(84.0))
-            .gap(px(8.0))
-            .child(
-                div()
-                    .text_size(px(16.5))
-                    .text_color(text_primary())
-                    .child(title),
-            )
-            .child(
-                div()
-                    .text_size(px(12.5))
-                    .text_color(text_secondary())
-                    .child(subtitle),
-            )
+        crate::ui::empty_state(if filters_active { "icons/search.svg" } else { "icons/terminal.svg" }, title, subtitle)
+            .pt(px(68.0))
             .when(filters_active, |d| {
                 d.child(
-                    div()
-                        .id("conn-empty-clear-filters")
-                        .mt(px(6.0))
-                        .px(px(12.0))
-                        .py(px(5.0))
-                        .rounded(px(6.0))
-                        .bg(bg_tertiary())
-                        .border_1()
-                        .border_color(border_subtle())
-                        .cursor_pointer()
-                        .hover(|s| s.bg(bg_active_pill()))
-                        .text_size(px(12.0))
-                        .text_color(text_primary())
+                    crate::ui::Button::new("conn-empty-clear-filters", "清除筛选")
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.search_query.clear();
+                            this.set_input_value(InputId::ConnSearch, "", cx);
                             this.conn_color_filter = None;
                             cx.notify();
-                        }))
-                        .child("清除筛选"),
+                        })),
                 )
             })
             .when(!filters_active, |d| {
                 d.child(
-                    div()
-                        .id("conn-empty-new-btn")
-                        .mt(px(6.0))
-                        .flex()
-                        .items_center()
-                        .gap(px(5.0))
-                        .px(px(12.0))
-                        .py(px(6.0))
-                        .rounded(px(7.0))
-                        .bg(accent())
-                        .hover(|s| s.bg(accent_hover()))
-                        .cursor_pointer()
-                        .text_size(px(12.5))
-                        .text_color(accent_text())
+                    crate::ui::Button::new("conn-empty-new-btn", "新建连接").variant(crate::ui::ButtonVariant::Primary).icon("icons/plus.svg")
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.open_new_conn_modal();
                             this.sync_conn_modal_inputs(cx);
                             this.focus_input(InputId::ModalName, window, cx);
                             cx.notify();
-                        }))
-                        .child(
-                            svg()
-                                .path("icons/plus.svg")
-                                .size(px(13.0))
-                                .text_color(accent_text()),
-                        )
-                        .child("新建连接"),
+                        })),
                 )
             })
     }
@@ -1593,17 +1590,18 @@ impl LiteConnectGpuiApp {
             .any(|id| id == &conn.profile.id);
         let pinned_flag = conn.pinned.unwrap_or(false);
         let use_count = conn.use_count.unwrap_or(0);
-        let tag_dot = if is_live {
-            success()
+        let has_color_tag = conn.color_tag.as_deref().is_some_and(|t| !t.is_empty());
+        let tag_rgb_val = conn_tag_rgb(conn.color_tag.as_deref());
+        let group_badge = if matches!(self.group_filter, GroupFilter::Group(_)) {
+            None
         } else {
-            rgb(conn_tag_rgb(conn.color_tag.as_deref()))
+            conn.group.as_deref().and_then(|gid| {
+                self.groups
+                    .iter()
+                    .find(|g| g.id == gid)
+                    .map(|g| g.name.clone())
+            })
         };
-        let group_badge = conn.group.as_deref().and_then(|gid| {
-            self.groups
-                .iter()
-                .find(|g| g.id == gid)
-                .map(|g| g.name.clone())
-        });
         let note_snippet = conn
             .note
             .as_deref()
@@ -1615,11 +1613,8 @@ impl LiteConnectGpuiApp {
         let conn_id_row = conn.profile.id.clone();
         let conn_id_check = conn.profile.id.clone();
         let conn_id_connect = conn.profile.id.clone();
-        let conn_id_test = conn.profile.id.clone();
         let conn_for_ctx_right = conn.clone();
         let conn_for_ctx_more = conn.clone();
-        let conn_for_edit = conn.clone();
-        let conn_for_pin = conn.clone();
         let last_rel = conn
             .last_connected_at
             .map(format_relative_ts)
@@ -1632,7 +1627,8 @@ impl LiteConnectGpuiApp {
             .flex()
             .items_center()
             .justify_center()
-            .size(px(15.0))
+            .size(px(14.0))
+            .flex_shrink_0()
             .rounded(px(4.0))
             .border_1()
             .border_color(if is_selected {
@@ -1643,7 +1639,7 @@ impl LiteConnectGpuiApp {
             .bg(if is_selected {
                 accent()
             } else {
-                bg_secondary()
+                gpui::transparent_black().into()
             })
             .cursor_pointer()
             .on_mouse_down(
@@ -1664,183 +1660,217 @@ impl LiteConnectGpuiApp {
                 d.child(
                     svg()
                         .path("icons/check.svg")
-                        .size(px(10.0))
+                        .size(px(9.5))
                         .text_color(accent_text()),
                 )
             });
 
-        let heading_line = div()
+        let name_and_badges = div()
             .flex()
             .items_center()
-            .gap(px(6.0))
+            .gap(px(6.5))
             .overflow_hidden()
+            .when(pinned_flag, |d| {
+                d.child(
+                    svg()
+                        .path("icons/pin-fill.svg")
+                        .size(px(11.0))
+                        .text_color(accent()),
+                )
+            })
             .child(
                 div()
-                    .text_size(px(if compact { 12.5 } else { 13.5 }))
+                    .text_size(px(if compact { 12.0 } else { 13.0 }))
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(text_primary())
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .child(conn.profile.name.clone()),
             )
-            .when_some(group_badge, |d, gname| {
+            .when(has_color_tag, |d| {
                 d.child(
                     div()
-                        .px(px(5.0))
-                        .py(px(1.0))
-                        .rounded(px(4.0))
-                        .bg(bg_tertiary())
-                        .text_size(px(10.0))
-                        .text_color(text_secondary())
-                        .whitespace_nowrap()
-                        .child(gname),
-                )
-            })
-            .when(pinned_flag, |d| {
-                d.child(
-                    div()
-                        .px(px(5.0))
-                        .py(px(1.0))
-                        .rounded(px(4.0))
-                        .bg(bg_tertiary())
-                        .text_size(px(10.0))
-                        .text_color(accent())
-                        .whitespace_nowrap()
-                        .child("置顶"),
+                        .size(px(7.0))
+                        .flex_shrink_0()
+                        .rounded_full()
+                        .bg(rgb(tag_rgb_val)),
                 )
             })
             .when(is_live, |d| {
                 d.child(
                     div()
-                        .text_size(px(10.5))
-                        .text_color(success())
-                        .whitespace_nowrap()
-                        .child("已连接"),
+                        .size(px(6.0))
+                        .flex_shrink_0()
+                        .rounded_full()
+                        .bg(success()),
                 )
             })
             .when_some(test_badge, |d, badge| match badge {
                 ConnTestBadge::Testing => d.child(
                     div()
-                        .text_size(px(10.5))
+                        .text_size(px(10.0))
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(warning())
                         .whitespace_nowrap()
-                        .child("测试中…"),
+                        .child("测试中"),
                 ),
                 ConnTestBadge::Ok(ms) => d.child(
                     div()
-                        .font_family("Cascadia Mono")
-                        .text_size(px(10.5))
+                        .text_size(px(10.0))
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(success())
                         .whitespace_nowrap()
-                        .child(format!("{ms} ms")),
+                        .child(format!("{ms}ms")),
                 ),
                 ConnTestBadge::Fail => d.child(
                     div()
-                        .text_size(px(10.5))
+                        .text_size(px(10.0))
+                        .font_weight(FontWeight::MEDIUM)
                         .text_color(danger())
                         .whitespace_nowrap()
-                        .child("连接失败"),
+                        .child("失败"),
                 ),
             });
 
-        let meta_line = div()
-            .flex()
-            .items_center()
-            .gap(px(if compact { 6.0 } else { 8.0 }))
-            .overflow_hidden()
-            .child(
-                div()
-                    .font_family("Cascadia Mono")
-                    .text_size(px(if compact { 11.0 } else { 11.5 }))
-                    .text_color(text_secondary())
-                    .whitespace_nowrap()
-                    .child(format!(
-                        "{}@{}:{}",
-                        conn.profile.username, conn.profile.host, conn.profile.port
-                    )),
-            )
-            .when_some(note_snippet.filter(|_| !compact), |d, note| {
-                d.child(
+        let addr_str = format!(
+            "{}@{}:{}",
+            conn.profile.username, conn.profile.host, conn.profile.port
+        );
+
+        let main_content = if compact {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(metrics::INSET))
+                .flex_1()
+                .overflow_hidden()
+                .child(
                     div()
-                        .text_size(px(11.0))
-                        .text_color(text_secondary())
+                        .flex()
+                        .items_center()
+                        .gap(px(7.0))
+                        .w(px(220.0))
+                        .flex_shrink_0()
                         .overflow_hidden()
-                        .whitespace_nowrap()
-                        .child(format!("· {note}")),
+                        .child(checkbox)
+                        .child(name_and_badges),
                 )
-            })
-            .when(use_count > 0, |d| {
-                d.child(
+                .child(
                     div()
-                        .text_size(px(10.5))
-                        .text_color(text_secondary())
-                        .whitespace_nowrap()
-                        .child(format!("· 使用 {use_count} 次")),
+                        .flex()
+                        .items_center()
+                        .gap(px(metrics::GAP))
+                        .flex_1()
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(text_secondary())
+                                .whitespace_nowrap()
+                                .child(addr_str),
+                        )
+                        .when_some(group_badge, |d, gname| {
+                            d.child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(Hsla::from(text_secondary()).alpha(0.75))
+                                    .whitespace_nowrap()
+                                    .child(format!("· 分组: {gname}")),
+                            )
+                        }),
                 )
-            })
-            .when_some(last_rel, |d, rel| {
-                d.child(
+        } else {
+            let mut meta_parts: Vec<String> = Vec::new();
+            if let Some(gname) = group_badge {
+                meta_parts.push(format!("分组: {gname}"));
+            }
+            if let Some(note) = note_snippet {
+                meta_parts.push(note);
+            }
+            if use_count > 0 {
+                meta_parts.push(format!("使用 {use_count} 次"));
+            }
+            if let Some(rel) = last_rel {
+                meta_parts.push(rel);
+            }
+            let meta_tail = if meta_parts.is_empty() {
+                None
+            } else {
+                Some(format!("· {}", meta_parts.join(" · ")))
+            };
+
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .flex_1()
+                .overflow_hidden()
+                .child(checkbox)
+                .child(
                     div()
-                        .text_size(px(10.5))
-                        .text_color(text_secondary())
-                        .whitespace_nowrap()
-                        .child(format!("· {rel}")),
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .gap(px(4.0))
+                        .overflow_hidden()
+                        .child(name_and_badges)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .child(
+                                    div()
+                                        .text_size(px(11.2))
+                                        .text_color(text_secondary())
+                                        .child(addr_str),
+                                )
+                                .when_some(meta_tail, |d, tail| {
+                                    d.child(
+                                        div()
+                                            .text_size(px(11.2))
+                                            .text_color(Hsla::from(text_secondary()).alpha(0.80))
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .child(tail),
+                                    )
+                                }),
+                        ),
                 )
-            });
+        };
 
-        let icon_btn_size = if compact { px(24.0) } else { px(26.0) };
-        let pill_py = if compact { px(3.0) } else { px(5.0) };
-
+        // Right column: strictly 3 minimal ghost icon buttons (link, ai-chat, more).
         let actions = div()
             .flex()
             .items_center()
-            .gap(px(5.0))
+            .gap(px(4.0))
+            .flex_shrink_0()
             .child(
                 div()
                     .id(("btn-connect", idx))
-                    .px(px(10.0))
-                    .py(pill_py)
-                    .rounded(px(6.0))
-                    .bg(accent())
-                    .hover(|s| s.bg(accent_hover()))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(26.0))
+                    .rounded(px(5.0))
                     .cursor_pointer()
-                    .text_size(px(12.0))
-                    .text_color(accent_text())
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
-                    })
+                    .hover(|s| s.bg(Hsla::from(bg_active_pill()).alpha(0.75)))
+                    .tooltip(make_tooltip("连接"))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.conn_context_menu = None;
                         "正在建立 SSH 连接…".clone_into(&mut this.status_line);
                         this.backend.connect_saved(conn_id_connect.clone(), 120, 36);
                         cx.notify();
                     }))
-                    .child("连接"),
-            )
-            .child(
-                div()
-                    .id(("btn-test", idx))
-                    .px(px(9.0))
-                    .py(pill_py)
-                    .rounded(px(6.0))
-                    .bg(bg_tertiary())
-                    .border_1()
-                    .border_color(border_subtle())
-                    .hover(|s| s.bg(bg_active_pill()))
-                    .cursor_pointer()
-                    .text_size(px(12.0))
-                    .text_color(text_primary())
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.conn_context_menu = None;
-                        this.conn_test_badges
-                            .insert(conn_id_test.clone(), ConnTestBadge::Testing);
-                        "正在测试 SSH 连通性…".clone_into(&mut this.status_line);
-                        this.backend.test_saved_connection(conn_id_test.clone());
-                        cx.notify();
-                    }))
-                    .child("测试"),
+                    .child(
+                        svg()
+                            .path("icons/link.svg")
+                            .size(px(13.5))
+                            .text_color(icon_muted()),
+                    ),
             )
             .child(
                 div()
@@ -1848,15 +1878,12 @@ impl LiteConnectGpuiApp {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .size(icon_btn_size)
-                    .rounded(px(6.0))
-                    .bg(bg_tertiary())
-                    .hover(|s| s.bg(bg_active_pill()))
+                    .size(px(26.0))
+                    .rounded(px(5.0))
                     .cursor_pointer()
+                    .hover(|s| s.bg(Hsla::from(bg_active_pill()).alpha(0.75)))
                     .tooltip(make_tooltip("AI 会话"))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
-                    })
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.open_ai_workspace_from_connections();
                         cx.notify();
@@ -1864,78 +1891,8 @@ impl LiteConnectGpuiApp {
                     .child(
                         svg()
                             .path("icons/ai-chat.svg")
-                            .size(px(13.0))
+                            .size(px(13.5))
                             .text_color(icon_muted()),
-                    ),
-            )
-            .child(
-                div()
-                    .id(("btn-edit", idx))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(icon_btn_size)
-                    .rounded(px(6.0))
-                    .bg(bg_tertiary())
-                    .hover(|s| s.bg(bg_active_pill()))
-                    .cursor_pointer()
-                    .tooltip(make_tooltip("编辑连接"))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
-                    })
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.conn_context_menu = None;
-                        this.open_edit_conn_modal(&conn_for_edit);
-                        this.sync_conn_modal_inputs(cx);
-                        this.focus_input(InputId::ModalName, window, cx);
-                        cx.notify();
-                    }))
-                    .child(
-                        svg()
-                            .path("icons/edit.svg")
-                            .size(px(12.5))
-                            .text_color(icon_muted()),
-                    ),
-            )
-            .child(
-                div()
-                    .id(("btn-pin", idx))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(icon_btn_size)
-                    .rounded(px(6.0))
-                    .bg(if pinned_flag {
-                        bg_active_pill()
-                    } else {
-                        bg_tertiary()
-                    })
-                    .hover(|s| s.bg(bg_active_pill()))
-                    .cursor_pointer()
-                    .tooltip(make_tooltip(if pinned_flag {
-                        "取消置顶"
-                    } else {
-                        "置顶连接"
-                    }))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.conn_context_menu = None;
-                        if this.backend.toggle_pin(&conn_for_pin).is_ok() {
-                            this.connections = this.backend.list_connections();
-                        }
-                        cx.notify();
-                    }))
-                    .child(
-                        svg()
-                            .path(if pinned_flag {
-                                "icons/pin-fill.svg"
-                            } else {
-                                "icons/pin.svg"
-                            })
-                            .size(px(13.0))
-                            .text_color(if pinned_flag { accent() } else { icon_muted() }),
                     ),
             )
             .child(
@@ -1944,13 +1901,11 @@ impl LiteConnectGpuiApp {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .size(icon_btn_size)
-                    .rounded(px(6.0))
-                    .bg(bg_tertiary())
-                    .hover(|s| s.bg(bg_active_pill()))
+                    .size(px(26.0))
+                    .rounded(px(5.0))
                     .cursor_pointer()
-                    .text_size(px(13.0))
-                    .text_color(icon_muted())
+                    .hover(|s| s.bg(Hsla::from(bg_active_pill()).alpha(0.75)))
+                    .tooltip(make_tooltip("更多操作"))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
@@ -1962,42 +1917,61 @@ impl LiteConnectGpuiApp {
                             cx.notify();
                         }),
                     )
-                    .child("⋯"),
+                    .child(
+                        svg()
+                            .path("icons/more.svg")
+                            .size(px(14.0))
+                            .text_color(icon_muted()),
+                    ),
             );
 
         div()
             .id(("conn-card", idx))
+            .when(self.conn_cursor.as_ref() == Some(&conn.profile.id), |d| d.border_1().border_color(accent()))
+            .relative()
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(10.0))
-            .px(px(if compact { 10.0 } else { 14.0 }))
-            .py(px(if compact { 5.0 } else { 9.0 }))
-            .rounded(px(8.0))
+            .gap(px(metrics::INSET))
+            .flex_shrink_0()
+            .h(px(metrics::Density::from(compact).row()))
+            .px(px(10.0))
+            .rounded(px(metrics::RADIUS))
+            .border_b_1()
+            .border_color(if self.conn_cursor.as_ref() == Some(&conn.profile.id) { Hsla::from(accent()) } else { Hsla::from(border_subtle()).alpha(0.65) })
             .bg(if is_selected {
-                Hsla::from(accent()).alpha(0.11)
+                Hsla::from(accent()).alpha(0.10)
             } else {
-                Hsla::from(bg_panel())
-            })
-            .border_1()
-            .border_color(if is_selected {
-                accent()
-            } else {
-                border_subtle()
+                gpui::transparent_black()
             })
             .cursor_pointer()
             .hover(move |s| {
                 if is_selected {
-                    s.bg(Hsla::from(accent()).alpha(0.16))
-                        .border_color(accent())
+                    s.bg(Hsla::from(accent()).alpha(0.14))
                 } else {
-                    s.bg(bg_hover()).border_color(border_color())
+                    s.bg(Hsla::from(bg_hover()).alpha(0.50))
                 }
+            })
+            .when(is_selected, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top(px(5.0))
+                        .bottom(px(5.0))
+                        .w(px(3.0))
+                        .rounded(px(2.0))
+                        .bg(accent()),
+                )
             })
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                     this.conn_context_menu = None;
+                    this.conn_tools_menu_open = false;
+                    this.conn_tag_dropdown_open = false;
+                    this.conn_sort_dropdown_open = false;
+                    this.conn_cursor = Some(conn_id_row.clone());
                     if ev.click_count >= 2 {
                         "正在建立 SSH 连接…".clone_into(&mut this.status_line);
                         this.backend.connect_saved(conn_id_row.clone(), 120, 36);
@@ -2026,26 +2000,7 @@ impl LiteConnectGpuiApp {
                     cx.notify();
                 }),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .flex_1()
-                    .overflow_hidden()
-                    .gap(px(9.0))
-                    .child(checkbox)
-                    .child(div().size(px(8.0)).rounded_full().bg(tag_dot))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .overflow_hidden()
-                            .gap(px(if compact { 1.0 } else { 2.0 }))
-                            .child(heading_line)
-                            .child(meta_line),
-                    ),
-            )
+            .child(main_content)
             .child(actions)
     }
 
@@ -2053,6 +2008,7 @@ impl LiteConnectGpuiApp {
     pub(crate) fn render_conn_context_menu(
         &self,
         menu: &ConnContextMenu,
+        viewport: gpui::Size<gpui::Pixels>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let conn = &menu.conn;
@@ -2068,8 +2024,6 @@ impl LiteConnectGpuiApp {
         let conn_for_dup = conn.clone();
         let conn_for_pin = conn.clone();
 
-        let menu_left = f32::from(menu.pos.x).max(8.0);
-        let menu_top = f32::from(menu.pos.y).max(40.0);
 
         let mut move_list = div()
             .id("conn-ctx-move-groups-scroll")
@@ -2105,27 +2059,7 @@ impl LiteConnectGpuiApp {
             ));
         }
 
-        let card = div()
-            .id("conn-ctx-menu-card")
-            .absolute()
-            .left(px(menu_left))
-            .top(px(menu_top))
-            .flex()
-            .flex_col()
-            .w(px(216.0))
-            .p(px(5.0))
-            .gap(px(2.0))
-            .rounded(px(9.0))
-            .bg(bg_primary())
-            .border_1()
-            .border_color(border_color())
-            .shadow_lg()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
-            })
-            .on_mouse_down(MouseButton::Right, |_, _, cx| {
-                cx.stop_propagation();
-            })
+        let card = crate::ui::menu_container("conn-ctx-menu-card", 224.0, viewport)
             .child(
                 div()
                     .flex()
@@ -2138,7 +2072,7 @@ impl LiteConnectGpuiApp {
                     .border_color(border_subtle())
                     .child(
                         div()
-                            .text_size(px(11.5))
+                            .text_size(px(metrics::CAPTION))
                             .text_color(text_secondary())
                             .overflow_hidden()
                             .whitespace_nowrap()
@@ -2259,25 +2193,10 @@ impl LiteConnectGpuiApp {
                 }),
             ));
 
-        div()
-            .id("conn-ctx-backdrop")
-            .absolute()
-            .inset_0()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.conn_context_menu = None;
-                    cx.notify();
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(|this, _, _, cx| {
-                    this.conn_context_menu = None;
-                    cx.notify();
-                }),
-            )
-            .child(card)
+        crate::ui::context_menu("conn-ctx-backdrop", menu.pos, card, cx.listener(|this, _, _, cx| {
+            this.conn_context_menu = None;
+            cx.notify();
+        }))
     }
 
     fn conn_ctx_menu_btn(
@@ -2323,7 +2242,7 @@ impl LiteConnectGpuiApp {
                     )
                     .child(
                         div()
-                            .text_size(px(11.5))
+                            .text_size(px(metrics::CAPTION))
                             .text_color(if is_current {
                                 text_primary()
                             } else {
@@ -2347,6 +2266,7 @@ impl LiteConnectGpuiApp {
     #[allow(clippy::too_many_lines)]
     pub(crate) fn render_group_context_menu(
         menu: &GroupContextMenu,
+        viewport: gpui::Size<gpui::Pixels>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let g = &menu.group;
@@ -2356,26 +2276,8 @@ impl LiteConnectGpuiApp {
         let gid_def = g.id.clone();
         let gid_remove = g.id.clone();
         let is_default = g.is_default;
-        let left = f32::from(menu.pos.x).max(8.0);
-        let top = f32::from(menu.pos.y).max(40.0);
 
-        let card = div()
-            .id("grp-ctx-menu-card")
-            .absolute()
-            .left(px(left))
-            .top(px(top))
-            .flex()
-            .flex_col()
-            .w(px(180.0))
-            .p(px(5.0))
-            .gap(px(2.0))
-            .rounded(px(9.0))
-            .bg(bg_primary())
-            .border_1()
-            .border_color(border_color())
-            .shadow_lg()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        let card = crate::ui::menu_container("grp-ctx-menu-card", 188.0, viewport)
             .child(
                 div()
                     .px(px(8.0))
@@ -2449,25 +2351,10 @@ impl LiteConnectGpuiApp {
                     ))
             });
 
-        div()
-            .id("grp-ctx-backdrop")
-            .absolute()
-            .inset_0()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.group_context_menu = None;
-                    cx.notify();
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(|this, _, _, cx| {
-                    this.group_context_menu = None;
-                    cx.notify();
-                }),
-            )
-            .child(card)
+        crate::ui::context_menu("grp-ctx-backdrop", menu.pos, card, cx.listener(|this, _, _, cx| {
+            this.group_context_menu = None;
+            cx.notify();
+        }))
     }
 
     pub(crate) fn export_connections_json(&mut self, cx: &mut Context<Self>) {

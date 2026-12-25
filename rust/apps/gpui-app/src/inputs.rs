@@ -9,6 +9,8 @@ pub(crate) enum InputId {
     GroupSearch,
     GroupNew,
     GroupRename,
+    QuickConnect,
+    SnippetSearch,
     JumpSearch,
     TermSearch,
     ModalName,
@@ -60,15 +62,14 @@ pub(crate) fn init_inputs(
     // Connections & Groups
     reg(
         InputId::ConnSearch,
-        cx.new(|cx| TextInput::new(cx, "搜索名称、主机、用户名、备注…").with_icon("icons/search.svg")),
+        cx.new(|cx| {
+            TextInput::new(cx, "搜索全部连接：名称、主机、备注、标签…")
+                .with_icon("icons/search.svg")
+        }),
     );
     reg(
         InputId::GroupSearch,
-        cx.new(|cx| {
-            TextInput::new(cx, "搜索分组或连接…")
-                .with_icon("icons/search.svg")
-                .with_compact(true)
-        }),
+        cx.new(|cx| TextInput::new(cx, "定位分组或连接…")),
     );
     reg(
         InputId::GroupNew,
@@ -76,10 +77,24 @@ pub(crate) fn init_inputs(
     );
     reg(
         InputId::GroupRename,
-        cx.new(|cx| TextInput::new(cx, "新分组名称…").with_compact(true).with_clearable(false)),
+        cx.new(|cx| {
+            TextInput::new(cx, "新分组名称…")
+                .with_compact(true)
+                .with_clearable(false)
+        }),
     );
 
     // Global & Terminal
+    reg(
+        InputId::SnippetSearch,
+        cx.new(|cx| TextInput::new(cx, "搜索命令片段名称或内容").with_icon("icons/search.svg")),
+    );
+    reg(
+        InputId::QuickConnect,
+        cx.new(|cx| {
+            TextInput::new(cx, "搜索名称、主机、用户、备注或标签").with_icon("icons/search.svg")
+        }),
+    );
     reg(
         InputId::JumpSearch,
         cx.new(|cx| TextInput::new(cx, "搜索连接、设置或操作…").with_icon("icons/search.svg")),
@@ -94,8 +109,14 @@ pub(crate) fn init_inputs(
     );
 
     // Connection Modal
-    reg(InputId::ModalName, cx.new(|cx| TextInput::new(cx, "如 生产 Web 节点")));
-    reg(InputId::ModalHost, cx.new(|cx| TextInput::new(cx, "IP 或域名").with_monospace(true)));
+    reg(
+        InputId::ModalName,
+        cx.new(|cx| TextInput::new(cx, "如 生产 Web 节点")),
+    );
+    reg(
+        InputId::ModalHost,
+        cx.new(|cx| TextInput::new(cx, "IP 或域名").with_monospace(true)),
+    );
     reg(
         InputId::ModalPort,
         cx.new(|cx| {
@@ -125,7 +146,10 @@ pub(crate) fn init_inputs(
                 .with_height(56.0)
         }),
     );
-    reg(InputId::ModalNote, cx.new(|cx| TextInput::new(cx, "可选备注说明")));
+    reg(
+        InputId::ModalNote,
+        cx.new(|cx| TextInput::new(cx, "可选备注说明")),
+    );
 
     // SFTP
     reg(
@@ -151,7 +175,11 @@ pub(crate) fn init_inputs(
     );
     reg(
         InputId::SftpRename,
-        cx.new(|cx| TextInput::new(cx, "新名称…").with_compact(true).with_monospace(true)),
+        cx.new(|cx| {
+            TextInput::new(cx, "新名称…")
+                .with_compact(true)
+                .with_monospace(true)
+        }),
     );
     reg(
         InputId::SftpEditor,
@@ -179,8 +207,7 @@ pub(crate) fn init_inputs(
     reg(
         InputId::BatchCommand,
         cx.new(|cx| {
-            TextInput::new(cx, "输入要批量执行的 Shell 命令，回车发送…")
-                .with_monospace(true)
+            TextInput::new(cx, "输入要批量执行的 Shell 命令，回车发送…").with_monospace(true)
         }),
     );
     let mcp_port = app.mcp_port_draft.clone();
@@ -277,7 +304,10 @@ pub(crate) fn init_inputs(
                 .with_compact(true)
         }),
     );
-    reg(InputId::DbModalName, cx.new(|cx| TextInput::new(cx, "如 业务主库")));
+    reg(
+        InputId::DbModalName,
+        cx.new(|cx| TextInput::new(cx, "如 业务主库")),
+    );
     reg(
         InputId::DbModalHost,
         cx.new(|cx| TextInput::new(cx, "127.0.0.1").with_monospace(true)),
@@ -300,9 +330,13 @@ pub(crate) fn init_inputs(
     );
 
     for (id, entity) in items {
-        let sub = cx.subscribe_in(&entity, window, move |this, _, ev: &TextInputEvent, w, cx| {
-            on_input_event(this, id, ev, w, cx);
-        });
+        let sub = cx.subscribe_in(
+            &entity,
+            window,
+            move |this, _, ev: &TextInputEvent, w, cx| {
+                on_input_event(this, id, ev, w, cx);
+            },
+        );
         subs.push(sub);
         map.insert(id, entity);
     }
@@ -321,12 +355,24 @@ fn on_input_event(
     match ev {
         TextInputEvent::Change(val) => {
             match id {
-                InputId::ConnSearch => app.search_query.clone_from(val),
+                InputId::ConnSearch => {
+                    app.search_query.clone_from(val);
+                    app.conn_cursor = None;
+                    app.conn_scroll.scroll_to_top_of_item(0);
+                }
                 InputId::GroupSearch => app.group_search_query.clone_from(val),
                 InputId::GroupNew => app.new_group_name.clone_from(val),
                 InputId::GroupRename => app.group_rename_draft.clone_from(val),
+                InputId::QuickConnect | InputId::SnippetSearch => {
+                    if let Some(picker) = &mut app.quick_connect {
+                        picker.search(val);
+                    }
+                }
                 InputId::JumpSearch => app.jump_query.clone_from(val),
-                InputId::TermSearch => app.term_search_query.clone_from(val),
+                InputId::TermSearch => {
+                    app.term_search_query.clone_from(val);
+                    app.clear_term_matches();
+                }
                 InputId::ModalName => app.conn_modal.name.clone_from(val),
                 InputId::ModalHost => app.conn_modal.host.clone_from(val),
                 InputId::ModalPort => app.conn_modal.port.clone_from(val),
@@ -368,8 +414,9 @@ fn on_input_event(
             }
             cx.notify();
         }
-        TextInputEvent::Submit(_) => {
+        TextInputEvent::Submit { shift } => {
             match id {
+                InputId::ConnSearch => app.navigate_connections("enter", window, cx),
                 InputId::GroupNew => {
                     app.submit_new_group();
                     app.set_input_value(InputId::GroupNew, "", cx);
@@ -379,7 +426,10 @@ fn on_input_event(
                     app.submit_group_rename();
                     app.blur_inputs(window, cx);
                 }
-                InputId::TermSearch => app.run_term_search(),
+                InputId::QuickConnect | InputId::SnippetSearch => {
+                    app.quick_connect_key("enter", window, cx)
+                }
+                InputId::TermSearch => app.step_term_search(!*shift),
                 InputId::ModalName
                 | InputId::ModalHost
                 | InputId::ModalPort
@@ -459,6 +509,10 @@ fn on_input_event(
             }
         }
         TextInputEvent::Escape => {
+            if app.conn_modal.open || app.db_ui.modal.open {
+                app.dismiss_connection_form(window, cx);
+                return;
+            }
             match id {
                 InputId::SftpPath => app.sftp_path_editing = false,
                 InputId::SftpMkdir => app.sftp_mkdir_open = false,
@@ -468,12 +522,16 @@ fn on_input_event(
                     app.group_rename_id = None;
                     app.group_rename_draft.clear();
                 }
+                InputId::QuickConnect | InputId::SnippetSearch => app.quick_connect = None,
                 InputId::JumpSearch => {
                     app.jump_open = false;
                     app.jump_query.clear();
                     app.set_input_value(InputId::JumpSearch, "", cx);
                 }
-                InputId::TermSearch => app.term_search_open = false,
+                InputId::TermSearch => {
+                    app.term_search_open = false;
+                    app.clear_term_matches();
+                }
                 _ => {}
             }
             app.blur_inputs(window, cx);
@@ -491,12 +549,7 @@ impl LiteConnectGpuiApp {
         }
     }
 
-    pub(crate) fn focus_input(
-        &self,
-        id: InputId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn focus_input(&self, id: InputId, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(entity) = self.inputs.get(&id) {
             entity.update(cx, |input, cx| input.focus(window, cx));
         }
@@ -526,12 +579,7 @@ impl LiteConnectGpuiApp {
         }
     }
 
-    pub(crate) fn set_input_masked(
-        &self,
-        id: InputId,
-        masked: bool,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn set_input_masked(&self, id: InputId, masked: bool, cx: &mut Context<Self>) {
         if let Some(entity) = self.inputs.get(&id) {
             entity.update(cx, |input, cx| input.set_masked(masked, cx));
         }
@@ -550,16 +598,8 @@ impl LiteConnectGpuiApp {
         self.set_input_value(InputId::ModalName, self.conn_modal.name.clone(), cx);
         self.set_input_value(InputId::ModalHost, self.conn_modal.host.clone(), cx);
         self.set_input_value(InputId::ModalPort, self.conn_modal.port.clone(), cx);
-        self.set_input_value(
-            InputId::ModalUsername,
-            self.conn_modal.username.clone(),
-            cx,
-        );
-        self.set_input_value(
-            InputId::ModalPassword,
-            self.conn_modal.password.clone(),
-            cx,
-        );
+        self.set_input_value(InputId::ModalUsername, self.conn_modal.username.clone(), cx);
+        self.set_input_value(InputId::ModalPassword, self.conn_modal.password.clone(), cx);
         self.set_input_placeholder(
             InputId::ModalPassword,
             if is_edit {
@@ -581,11 +621,7 @@ impl LiteConnectGpuiApp {
         self.set_input_value(InputId::DbModalName, self.db_ui.modal.name.clone(), cx);
         self.set_input_value(InputId::DbModalHost, self.db_ui.modal.host.clone(), cx);
         self.set_input_value(InputId::DbModalPort, self.db_ui.modal.port.clone(), cx);
-        self.set_input_value(
-            InputId::DbModalUser,
-            self.db_ui.modal.username.clone(),
-            cx,
-        );
+        self.set_input_value(InputId::DbModalUser, self.db_ui.modal.username.clone(), cx);
         self.set_input_value(
             InputId::DbModalPassword,
             self.db_ui.modal.password.clone(),

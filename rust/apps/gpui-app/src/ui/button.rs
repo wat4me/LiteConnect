@@ -1,7 +1,8 @@
 use crate::theme::{
-    accent, accent_hover, accent_text, bg_active_pill, bg_hover, bg_secondary, bg_tertiary,
+    accent, accent_hover, accent_text, bg_active_pill, bg_hover, bg_primary, bg_secondary,
     border_subtle, danger, icon_muted, text_primary, text_secondary,
 };
+use crate::ui::metrics;
 use crate::ui::tooltip::make_tooltip;
 use gpui::{
     App, ClickEvent, Div, ElementId, Hsla, Rgba, SharedString, Stateful, Window, div, prelude::*,
@@ -50,6 +51,13 @@ pub struct IconButton {
 }
 
 impl IconButton {
+    pub fn rail(id: &'static str, icon: &'static str, label: &'static str, active: bool) -> Self {
+        Self::new(id, icon)
+            .dims(metrics::TOOL, 17.0)
+            .tooltip(label)
+            .active(active)
+    }
+
     pub fn new(id: impl Into<ElementId>, icon_path: &'static str) -> Self {
         let (btn_size, icon_size) = IconSize::Sm.dims();
         Self {
@@ -126,6 +134,7 @@ impl IntoElement for IconButton {
             .flex()
             .items_center()
             .justify_center()
+            .flex_shrink_0()
             .size(px(self.btn_size))
             .rounded(px(5.0))
             .cursor_pointer()
@@ -212,7 +221,7 @@ impl IntoElement for Button {
         let (bg, hover_bg, fg, border): (Hsla, Hsla, Rgba, Option<Rgba>) = match self.variant {
             ButtonVariant::Primary => (accent().into(), accent_hover().into(), accent_text(), None),
             ButtonVariant::Secondary => (
-                bg_tertiary().into(),
+                bg_primary().into(),
                 bg_active_pill().into(),
                 text_primary(),
                 Some(border_subtle()),
@@ -230,10 +239,10 @@ impl IntoElement for Button {
                 None,
             ),
         };
-        let (pad_x, pad_y, fs) = if self.compact {
-            (8.0, 4.0, 11.0)
+        let (pad_x, height, fs) = if self.compact {
+            (metrics::GAP, metrics::COMPACT, metrics::CAPTION)
         } else {
-            (11.0, 5.5, 12.0)
+            (metrics::INSET, metrics::CONTROL, metrics::BODY)
         };
         let mut el = div()
             .id(self.id)
@@ -242,16 +251,24 @@ impl IntoElement for Button {
             .justify_center()
             .gap(px(5.0))
             .px(px(pad_x))
-            .py(px(pad_y))
-            .rounded(px(6.0))
+            .h(px(height))
+            .flex_shrink_0()
+            .whitespace_nowrap()
+            .rounded(px(metrics::RADIUS))
             .bg(bg)
             .when_some(border, |d, bc| d.border_1().border_color(bc))
             .hover(move |s| s.bg(hover_bg))
             .cursor_pointer()
             .text_size(px(fs))
+            .font_weight(gpui::FontWeight::MEDIUM)
             .text_color(fg)
             .when_some(self.icon_path, |d, icon| {
-                d.child(svg().path(icon).size(px(if self.compact { 11.5 } else { 13.0 })).text_color(fg))
+                d.child(
+                    svg()
+                        .path(icon)
+                        .size(px(if self.compact { 11.5 } else { 13.0 }))
+                        .text_color(fg),
+                )
             })
             .child(self.label);
         if let Some(tip) = self.tooltip {
@@ -279,7 +296,8 @@ pub fn segmented_control<T: Clone + PartialEq + 'static>(
     let mut row = div()
         .flex()
         .items_center()
-        .h(px(28.0))
+        .h(px(metrics::CONTROL))
+        .flex_shrink_0()
         .p(px(2.0))
         .gap(px(2.0))
         .rounded(px(7.0))
@@ -299,13 +317,17 @@ pub fn segmented_control<T: Clone + PartialEq + 'static>(
                 .px(px(8.0))
                 .rounded(px(5.0))
                 .cursor_pointer()
-                .text_size(px(11.5))
+                .text_size(px(metrics::CAPTION))
                 .text_color(if active {
                     text_primary()
                 } else {
                     text_secondary()
                 })
-                .when(active, |d| d.bg(bg_active_pill()))
+                .when(active, |d| {
+                    d.bg(bg_primary())
+                        .text_color(accent())
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                })
                 .when(!active, |d| d.hover(|s| s.bg(bg_hover())))
                 .on_click(move |_, window, cx| cb_c(val.clone(), window, cx))
                 .child(opt.label),

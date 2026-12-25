@@ -3,8 +3,10 @@
 mod app;
 mod assets;
 mod backend;
+mod host_tabs;
 mod inputs;
 mod pwd_tracker;
+mod quick_connect;
 mod terminal;
 mod theme;
 mod ui;

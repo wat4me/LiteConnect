@@ -4,6 +4,7 @@ mod badge;
 mod button;
 mod input;
 mod menu;
+pub(crate) mod metrics;
 mod modal;
 mod tooltip;
 
@@ -13,6 +14,6 @@ pub use button::{
     segmented_control,
 };
 pub use input::{TextInput, TextInputEvent};
-pub use menu::{menu_backdrop, menu_container, menu_divider, menu_header, menu_item};
-pub use modal::{modal_backdrop, modal_card};
+pub use menu::{context_menu, menu_backdrop, menu_container, menu_divider, menu_header, menu_item};
+pub use modal::{modal_backdrop, modal_card, modal_footer, modal_surface};
 pub use tooltip::make_tooltip;

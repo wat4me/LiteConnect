@@ -1,3 +1,4 @@
+use crate::ui::metrics;
 use crate::app::LiteConnectGpuiApp;
 use crate::inputs::InputId;
 use crate::theme::{
@@ -8,7 +9,7 @@ use crate::theme::{
 use crate::ui::{badge_pill, icon_btn, pill_btn};
 use bytes::Bytes;
 use gpui::{
-    ClipboardItem, Context, Div, ElementId, SharedString, Stateful, div, prelude::*, px, rgb, svg,
+    ClipboardItem, Context, Div, ElementId, SharedString, Stateful, div, prelude::*, px, svg,
 };
 use lc_ai::{AiProtocol, AiRole, AiUsage};
 
@@ -34,11 +35,27 @@ pub enum MdBlock {
     Code { lang: String, code: String },
 }
 
-const QUICK_PROMPTS: &[&str] = &[
-    "排查当前服务器磁盘占用和大文件",
-    "查看 CPU、内存负载和 Top 进程",
-    "检查最近的系统错误日志",
-    "查看当前监听端口与网络连接",
+const QUICK_PROMPTS: &[(&str, &str, &str)] = &[
+    (
+        "icons/folder.svg",
+        "排查磁盘占用",
+        "排查当前服务器磁盘占用和大文件",
+    ),
+    (
+        "icons/activity.svg",
+        "查看负载与进程",
+        "查看 CPU、内存负载和 Top 进程",
+    ),
+    (
+        "icons/file-text.svg",
+        "检查系统错误日志",
+        "检查最近的系统错误日志",
+    ),
+    (
+        "icons/plug.svg",
+        "查看端口与网络连接",
+        "查看当前监听端口与网络连接",
+    ),
 ];
 
 fn parse_fence_open(line: &str) -> Option<(usize, String)> {
@@ -201,7 +218,7 @@ impl LiteConnectGpuiApp {
             .flex_col()
             .flex_1()
             .py(px(8.0))
-            .gap(px(8.0))
+            .gap(px(metrics::GAP))
             .overflow_y_scroll();
 
         if self.ai_messages.is_empty() {
@@ -309,9 +326,10 @@ impl LiteConnectGpuiApp {
                     )
                     .child(
                         div()
-                            .text_size(px(12.5))
+                            .text_size(px(metrics::BODY))
                             .text_color(text_primary())
                             .whitespace_nowrap()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child("AI 助手"),
                     )
                     .child(self.render_ai_model_badge(cx)),
@@ -329,15 +347,12 @@ impl LiteConnectGpuiApp {
                     .id("ai-new-thread")
                     .flex()
                     .items_center()
-                    .gap(px(2.0))
-                    .px(px(5.0))
-                    .py(px(2.0))
+                    .justify_center()
+                    .size(px(24.0))
                     .rounded(px(5.0))
                     .cursor_pointer()
                     .hover(|s| s.bg(bg_hover()))
-                    .text_size(px(10.5))
-                    .text_color(text_secondary())
-                    .whitespace_nowrap()
+                    .tooltip(crate::ui::make_tooltip("新对话"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.new_ai_thread();
                         this.ai_show_threads = false;
@@ -347,27 +362,22 @@ impl LiteConnectGpuiApp {
                     .child(
                         svg()
                             .path("icons/plus.svg")
-                            .size(px(11.0))
+                            .size(px(15.0))
                             .text_color(icon_muted()),
-                    )
-                    .child("新对话"),
+                    ),
             )
             .child(
                 div()
                     .id("ai-toggle-threads")
-                    .px(px(5.0))
-                    .py(px(2.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(24.0))
                     .rounded(px(5.0))
                     .cursor_pointer()
-                    .when(self.ai_show_threads, |d| d.bg(bg_active_pill()))
                     .hover(|s| s.bg(bg_hover()))
-                    .text_size(px(10.5))
-                    .text_color(if self.ai_show_threads {
-                        accent()
-                    } else {
-                        text_secondary()
-                    })
-                    .whitespace_nowrap()
+                    .tooltip(crate::ui::make_tooltip("历史对话"))
+                    .when(self.ai_show_threads, |d| d.bg(bg_active_pill()))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.ai_show_threads = !this.ai_show_threads;
                         if this.ai_show_threads {
@@ -376,7 +386,13 @@ impl LiteConnectGpuiApp {
                         }
                         cx.notify();
                     }))
-                    .child("历史"),
+                    .child(svg().path("icons/history.svg").size(px(14.0)).text_color(
+                        if self.ai_show_threads {
+                            accent()
+                        } else {
+                            icon_muted()
+                        },
+                    )),
             )
             .child(
                 icon_btn(
@@ -647,32 +663,31 @@ impl LiteConnectGpuiApp {
     }
 
     fn render_ai_empty_state(cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let mut chips = div().flex().flex_col().gap(px(6.0)).pt(px(6.0));
-        for (idx, &prompt) in QUICK_PROMPTS.iter().enumerate() {
-            chips = chips.child(
+        let mut actions = div().flex().flex_col().gap(px(2.0)).pt(px(10.0));
+        for (idx, &(icon, label, prompt)) in QUICK_PROMPTS.iter().enumerate() {
+            actions = actions.child(
                 div()
                     .id(("ai-quick-prompt", idx))
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .gap(px(6.0))
+                    .gap(px(10.0))
                     .px(px(9.0))
-                    .py(px(7.0))
-                    .rounded(px(7.0))
-                    .bg(bg_primary())
-                    .border_1()
-                    .border_color(border_subtle())
+                    .h(px(36.0))
+                    .rounded(px(metrics::RADIUS))
                     .cursor_pointer()
-                    .hover(|s| s.bg(bg_hover()).border_color(accent()))
+                    .hover(|s| s.bg(bg_hover()))
+                    .tooltip(crate::ui::make_tooltip(prompt))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.send_quick_ai_prompt(prompt);
                         cx.notify();
                     }))
+                    .child(svg().path(icon).size(px(15.0)).text_color(accent()))
                     .child(
                         div()
-                            .text_size(px(11.5))
+                            .flex_1()
+                            .text_size(px(metrics::BODY))
                             .text_color(text_primary())
-                            .child(prompt),
+                            .child(label),
                     )
                     .child(
                         svg()
@@ -682,26 +697,28 @@ impl LiteConnectGpuiApp {
                     ),
             );
         }
-
         div()
             .flex()
             .flex_col()
             .gap(px(6.0))
-            .pt(px(18.0))
-            .px(px(4.0))
+            .pt(px(32.0))
+            .px(px(6.0))
             .child(
                 div()
-                    .text_size(px(13.0))
+                    .px(px(9.0))
+                    .text_size(px(17.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(text_primary())
-                    .child("开始 AI 对话"),
+                    .child("需要排查什么？"),
             )
             .child(
                 div()
-                    .text_size(px(11.5))
+                    .px(px(9.0))
+                    .text_size(px(12.0))
                     .text_color(text_secondary())
-                    .child("可在当前终端旁实时提问、排查故障或生成运维命令，点击下方示例即可快速开始。"),
+                    .child("选择一项开始，或在下方输入问题。"),
             )
-            .child(chips)
+            .child(actions)
     }
 
     fn render_ai_message(
@@ -999,7 +1016,7 @@ impl LiteConnectGpuiApp {
         div()
             .flex()
             .flex_col()
-            .rounded(px(6.0))
+            .rounded(px(metrics::RADIUS))
             .bg(bg_secondary())
             .border_1()
             .border_color(border_color())
@@ -1017,7 +1034,7 @@ impl LiteConnectGpuiApp {
                     .border_color(border_subtle())
                     .child(
                         div()
-                            .font_family("Cascadia Mono")
+                            .font_family(metrics::MONO_FONT)
                             .text_size(px(10.0))
                             .text_color(text_secondary())
                             .child(lang_label),
@@ -1028,7 +1045,7 @@ impl LiteConnectGpuiApp {
                 div()
                     .px(px(8.0))
                     .py(px(6.0))
-                    .font_family("Cascadia Mono")
+                    .font_family(metrics::MONO_FONT)
                     .text_size(px(11.0))
                     .text_color(text_primary())
                     .child(code_display),
@@ -1100,7 +1117,7 @@ impl LiteConnectGpuiApp {
                     ),
             )
             .when_some(usage_label, |d, label| {
-                d.child(badge_pill(label, text_secondary()).font_family("Cascadia Mono"))
+                d.child(badge_pill(label, text_secondary()).font_family(metrics::MONO_FONT))
             })
     }
 
@@ -1109,12 +1126,15 @@ impl LiteConnectGpuiApp {
 
         div()
             .flex()
-            .items_center()
-            .gap(px(6.0))
+            .items_end()
+            .gap(px(metrics::GAP))
             .pt(px(8.0))
-            .border_t_1()
-            .border_color(border_subtle())
-            .child(div().flex_1().child(self.input_view(InputId::AiPrompt)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(self.input_view(InputId::AiPrompt)),
+            )
             .child(
                 div()
                     .id("ai-send-or-stop")
@@ -1122,15 +1142,15 @@ impl LiteConnectGpuiApp {
                     .items_center()
                     .justify_center()
                     .size(px(32.0))
-                    .rounded(px(7.0))
+                    .rounded(px(metrics::RADIUS))
                     .bg(if is_streaming {
-                        rgb(0x0046_2929)
+                        bg_active_pill()
                     } else {
                         accent()
                     })
                     .hover(|s| {
                         s.bg(if is_streaming {
-                            rgb(0x005c_3232)
+                            bg_hover()
                         } else {
                             accent_hover()
                         })
@@ -1218,8 +1238,14 @@ impl LiteConnectGpuiApp {
             .border_1()
             .border_color(border_color())
             .child(proto_row)
-            .child(crate::ui::form_field("地址", self.input_view(InputId::AiBaseUrl)))
-            .child(crate::ui::form_field("模型", self.input_view(InputId::AiModel)))
+            .child(crate::ui::form_field(
+                "地址",
+                self.input_view(InputId::AiBaseUrl),
+            ))
+            .child(crate::ui::form_field(
+                "模型",
+                self.input_view(InputId::AiModel),
+            ))
             .child(self.render_ai_api_key_field(cx))
             .when(!self.ai_discovered_models.is_empty(), |d| {
                 d.child(model_chips)
@@ -1256,8 +1282,8 @@ impl LiteConnectGpuiApp {
                         )),
                     ),
             )
-            .child(
-                pill_btn("ai-save-cfg", "保存", true).on_click(cx.listener(|this, _, window, cx| {
+            .child(pill_btn("ai-save-cfg", "保存", true).on_click(cx.listener(
+                |this, _, window, cx| {
                     match this.backend.save_ai_profile(&this.ai_profile) {
                         Ok(()) => {
                             this.ai_show_config = false;
@@ -1269,8 +1295,8 @@ impl LiteConnectGpuiApp {
                         }
                     }
                     cx.notify();
-                })),
-            )
+                },
+            )))
     }
 
     fn render_ai_api_key_field(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {

@@ -126,6 +126,10 @@ impl GpuiBackend {
             let clamped = (fs as f32).clamp(10.0, 24.0);
             prefs.terminal_font_size = clamped;
         }
+        if let Some(spacing @ (140 | 160 | 180)) = v.get("gpuiLineSpacing").and_then(Value::as_u64) {
+            prefs.line_spacing = u16::try_from(spacing).unwrap_or(160);
+        }
+        prefs.compact_connections = v.get("gpuiCompactConnections").and_then(Value::as_bool).unwrap_or(false);
         if let Some(ka) = v.get("keepaliveInterval").and_then(Value::as_u64) {
             prefs.keepalive_secs = u32::try_from(ka).unwrap_or(30);
         }
@@ -148,6 +152,8 @@ impl GpuiBackend {
                     "terminalFontSize".to_owned(),
                     json!(f64::from(prefs.terminal_font_size)),
                 );
+                obj.insert("gpuiLineSpacing".to_owned(), json!(prefs.line_spacing));
+                obj.insert("gpuiCompactConnections".to_owned(), json!(prefs.compact_connections));
                 obj.insert("keepaliveInterval".to_owned(), json!(prefs.keepalive_secs));
                 obj.insert(
                     "downloadPath".to_owned(),

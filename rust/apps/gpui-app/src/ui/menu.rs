@@ -2,6 +2,7 @@ use crate::theme::{
     bg_hover, bg_primary, border_color, border_subtle, danger, icon_muted, text_primary,
     text_secondary,
 };
+use crate::ui::metrics;
 use gpui::{
     App, ClickEvent, Div, ElementId, Hsla, MouseButton, Pixels, Point, SharedString, Stateful,
     Window, div, prelude::*, px, svg,
@@ -18,10 +19,11 @@ pub fn menu_item(
         .id(id)
         .flex()
         .items_center()
-        .gap(px(8.0))
+        .gap(px(metrics::GAP))
         .px(px(8.0))
-        .py(px(6.0))
-        .rounded(px(5.0))
+        .h(px(metrics::CONTROL))
+        .flex_shrink_0()
+        .rounded(px(metrics::RADIUS))
         .cursor_pointer()
         .hover(move |s| {
             if is_danger {
@@ -61,26 +63,42 @@ pub fn menu_divider() -> Div {
     div().my(px(2.0)).h(px(1.0)).w_full().bg(border_subtle())
 }
 
-pub fn menu_container(id: impl Into<ElementId>, width: f32, pos: Point<Pixels>) -> Stateful<Div> {
-    let left = f32::from(pos.x).max(8.0);
-    let top = f32::from(pos.y).max(40.0);
+pub fn menu_container(
+    id: impl Into<ElementId>,
+    width: f32,
+    viewport: gpui::Size<Pixels>,
+) -> Stateful<Div> {
     div()
         .id(id)
-        .absolute()
-        .left(px(left))
-        .top(px(top))
+        .max_h((viewport.height - px(16.0)).max(px(1.0)))
+        .max_w((viewport.width - px(16.0)).max(px(1.0)))
+        .overflow_y_scroll()
         .flex()
         .flex_col()
         .w(px(width))
         .p(px(5.0))
         .gap(px(2.0))
-        .rounded(px(9.0))
+        .rounded(px(metrics::PANEL_RADIUS))
         .bg(bg_primary())
         .border_1()
         .border_color(border_color())
         .shadow_lg()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+}
+
+pub fn context_menu(
+    id: impl Into<ElementId>,
+    pos: Point<Pixels>,
+    card: Stateful<Div>,
+    on_dismiss: impl Fn(&gpui::MouseDownEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    menu_backdrop(id, on_dismiss).child(
+        gpui::anchored()
+            .position(pos)
+            .snap_to_window_with_margin(px(8.0))
+            .child(card),
+    )
 }
 
 pub fn menu_backdrop(
@@ -93,6 +111,7 @@ pub fn menu_backdrop(
         .id(id)
         .absolute()
         .inset_0()
+        .occlude()
         .on_mouse_down(MouseButton::Left, move |ev, w, cx| cb(ev, w, cx))
         .on_mouse_down(MouseButton::Right, move |ev, w, cx| cb2(ev, w, cx))
 }

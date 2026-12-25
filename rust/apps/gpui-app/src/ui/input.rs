@@ -1,6 +1,7 @@
 use crate::theme::{
-    accent, bg_active_pill, bg_secondary, border_subtle, text_primary, text_secondary,
+    accent, bg_active_pill, bg_primary, border_color, border_subtle, text_primary, text_secondary,
 };
+use crate::ui::metrics;
 use crate::ui::tooltip::make_tooltip;
 use gpui::{
     Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, EventEmitter,
@@ -12,7 +13,7 @@ use std::ops::Range;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TextInputEvent {
     Change(String),
-    Submit(String),
+    Submit { shift: bool },
     Tab,
     Escape,
 }
@@ -171,7 +172,9 @@ impl TextInput {
                 cx.notify();
                 return;
             }
-            cx.emit(TextInputEvent::Submit(self.value.clone()));
+            cx.emit(TextInputEvent::Submit {
+                shift: ks.modifiers.shift,
+            });
             cx.stop_propagation();
             return;
         }
@@ -446,8 +449,12 @@ impl EntityInputHandler for TextInput {
     ) -> Option<Bounds<Pixels>> {
         let approx_x = element_bounds.left()
             + px(f32::from(
-                u16::try_from(self.value[..self.selected_range.start.min(self.value.len())].chars().count())
-                    .unwrap_or(40),
+                u16::try_from(
+                    self.value[..self.selected_range.start.min(self.value.len())]
+                        .chars()
+                        .count(),
+                )
+                .unwrap_or(40),
             ) * 7.5);
         Some(Bounds::new(
             Point::new(
@@ -483,10 +490,16 @@ impl Render for TextInput {
         let has_value = !self.value.is_empty();
         let display = self.display_text();
         let show_placeholder = display.is_empty();
-        let height = self
-            .custom_height
-            .unwrap_or(if self.compact { 26.0 } else { 30.0 });
-        let font_sz = if self.compact { 11.5 } else { 12.0 };
+        let height = self.custom_height.unwrap_or(if self.compact {
+            metrics::COMPACT
+        } else {
+            metrics::CONTROL
+        });
+        let font_sz = if self.compact {
+            metrics::CAPTION
+        } else {
+            metrics::BODY
+        };
         let view_entity = cx.entity();
         let focus_handle = self.focus_handle.clone();
 
@@ -571,10 +584,11 @@ impl Render for TextInput {
             .when(!self.fill_height, |d| d.h(px(height)))
             .px(px(if self.compact { 7.0 } else { 9.0 }))
             .when(self.multiline, |d| d.py(px(6.0)))
-            .rounded(px(if self.compact { 6.0 } else { 7.0 }))
-            .bg(bg_secondary())
+            .rounded(px(if self.compact { 5.0 } else { metrics::RADIUS }))
+            .bg(bg_primary())
             .border_1()
             .border_color(if focused { accent() } else { border_subtle() })
+            .when(!focused, |d| d.hover(|s| s.border_color(border_color())))
             .cursor_text()
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::handle_key_down))
@@ -606,7 +620,7 @@ impl Render for TextInput {
                             .overflow_hidden()
                             .whitespace_nowrap()
                     })
-                    .when(self.monospace, |d| d.font_family("Cascadia Mono"))
+                    .when(self.monospace, |d| d.font_family(metrics::MONO_FONT))
                     .text_size(px(font_sz))
                     .child(text_content),
             )
@@ -674,16 +688,13 @@ impl TextInput {
                         .when(!after.is_empty(), |d| d.child(after)),
                 );
             } else {
-                col = col.child(
-                    div()
-                        .min_h(px(16.0))
-                        .text_color(text_primary())
-                        .child(if line.is_empty() {
-                            " ".to_owned()
-                        } else {
-                            line.to_owned()
-                        }),
-                );
+                col = col.child(div().min_h(px(16.0)).text_color(text_primary()).child(
+                    if line.is_empty() {
+                        " ".to_owned()
+                    } else {
+                        line.to_owned()
+                    },
+                ));
             }
             byte_pos = line_end + 1;
         }

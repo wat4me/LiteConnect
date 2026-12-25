@@ -1,3 +1,4 @@
+use crate::ui::metrics;
 use crate::app::LiteConnectGpuiApp;
 use crate::inputs::InputId;
 use crate::theme::{
@@ -298,8 +299,8 @@ impl LiteConnectGpuiApp {
                     .flex_1()
                     .p(px(14.0))
                     .overflow_y_scroll()
-                    .font_family("Cascadia Mono")
-                    .text_size(px(12.5))
+                    .font_family(metrics::MONO_FONT)
+                    .text_size(px(metrics::BODY))
                     .text_color(text_primary())
                     .child(if db_state.table_ddl.is_empty() {
                         "暂无建表语句".to_owned()
@@ -362,12 +363,7 @@ impl LiteConnectGpuiApp {
 
         if db_state.connections.is_empty() {
             tree = tree.child(
-                div()
-                    .px(px(6.0))
-                    .py(px(10.0))
-                    .text_size(px(11.0))
-                    .text_color(text_secondary())
-                    .child("暂无保存的数据库连接"),
+                crate::ui::empty_state("icons/database.svg", "暂无数据库连接", "添加连接后，可在这里浏览数据库和表。"),
             );
         } else if visible_conn_count == 0 && db_state.active_session.is_none() {
             tree = tree.child(
@@ -393,7 +389,7 @@ impl LiteConnectGpuiApp {
             .border_r_1()
             .border_color(border_subtle())
             .p(px(10.0))
-            .gap(px(8.0))
+            .gap(px(metrics::GAP))
             .child(
                 div()
                     .flex()
@@ -401,7 +397,7 @@ impl LiteConnectGpuiApp {
                     .justify_between()
                     .child(
                         div()
-                            .text_size(px(12.5))
+                            .text_size(px(metrics::BODY))
                             .text_color(text_primary())
                             .child("数据库导航"),
                     )
@@ -447,7 +443,7 @@ impl LiteConnectGpuiApp {
             .gap(px(4.0))
             .px(px(8.0))
             .py(px(6.0))
-            .rounded(px(6.0))
+            .rounded(px(metrics::RADIUS))
             .bg(if is_connected {
                 bg_active_pill()
             } else {
@@ -492,7 +488,7 @@ impl LiteConnectGpuiApp {
                         div()
                             .overflow_hidden()
                             .whitespace_nowrap()
-                            .font_family("Cascadia Mono")
+                            .font_family(metrics::MONO_FONT)
                             .text_size(px(10.5))
                             .text_color(text_secondary())
                             .child(format!("{}:{}", conn.host, conn.resolved_port())),
@@ -685,7 +681,7 @@ impl LiteConnectGpuiApp {
                                     .flex_1()
                                     .overflow_hidden()
                                     .whitespace_nowrap()
-                                    .text_size(px(11.5))
+                                    .text_size(px(metrics::CAPTION))
                                     .text_color(if is_sel {
                                         text_primary()
                                     } else {
@@ -777,7 +773,7 @@ impl LiteConnectGpuiApp {
                                             .flex_1()
                                             .overflow_hidden()
                                             .whitespace_nowrap()
-                                            .text_size(px(11.5))
+                                            .text_size(px(metrics::CAPTION))
                                             .text_color(text_primary())
                                             .child(tbl.name.clone()),
                                     ),
@@ -786,7 +782,7 @@ impl LiteConnectGpuiApp {
                                 d.child(
                                     div()
                                         .flex_shrink_0()
-                                        .font_family("Cascadia Mono")
+                                        .font_family(metrics::MONO_FONT)
                                         .text_size(px(10.0))
                                         .text_color(text_secondary())
                                         .child(count_str),
@@ -816,7 +812,7 @@ impl LiteConnectGpuiApp {
         div()
             .flex()
             .items_center()
-            .gap(px(8.0))
+            .gap(px(metrics::GAP))
             .p(px(10.0))
             .bg(bg_secondary())
             .border_b_1()
@@ -891,7 +887,7 @@ impl LiteConnectGpuiApp {
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(8.0))
+            .gap(px(metrics::GAP))
             .px(px(12.0))
             .py(px(6.0))
             .border_b_1()
@@ -900,7 +896,7 @@ impl LiteConnectGpuiApp {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(px(metrics::GAP))
                     .flex_1()
                     .overflow_hidden()
                     .child(
@@ -949,7 +945,7 @@ impl LiteConnectGpuiApp {
                             .flex_1()
                             .overflow_hidden()
                             .whitespace_nowrap()
-                            .text_size(px(11.5))
+                            .text_size(px(metrics::CAPTION))
                             .text_color(
                                 if out_tab == DbOutputTab::Result && db_state.grid_error.is_some() {
                                     danger()
@@ -1059,7 +1055,7 @@ impl LiteConnectGpuiApp {
                     .py(px(2.0))
                     .rounded(px(4.0))
                     .bg(bg_tertiary())
-                    .font_family("Cascadia Mono")
+                    .font_family(metrics::MONO_FONT)
                     .text_size(px(10.5))
                     .text_color(accent())
                     .child("WHERE"),
@@ -1102,7 +1098,7 @@ impl LiteConnectGpuiApp {
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(8.0))
+            .gap(px(metrics::GAP))
             .px(px(12.0))
             .py(px(5.0))
             .bg(bg_secondary())
@@ -1278,8 +1274,8 @@ impl LiteConnectGpuiApp {
             .flex_col()
             .flex_1()
             .overflow_scroll()
-            .font_family("Cascadia Mono")
-            .text_size(px(11.5))
+            .font_family(metrics::MONO_FONT)
+            .text_size(px(metrics::CAPTION))
             .child(hdr);
 
         if visible_indices.is_empty() {
@@ -1292,7 +1288,7 @@ impl LiteConnectGpuiApp {
                 div()
                     .px(px(14.0))
                     .py(px(16.0))
-                    .text_size(px(11.5))
+                    .text_size(px(metrics::CAPTION))
                     .text_color(text_secondary())
                     .child(msg),
             );
@@ -1393,17 +1389,13 @@ impl LiteConnectGpuiApp {
             .flex()
             .flex_col()
             .flex_1()
-            .p(px(12.0))
-            .gap(px(8.0))
+            .p(px(metrics::INSET))
+            .gap(px(metrics::GAP))
             .overflow_y_scroll();
 
         if self.db_ui.query_history.is_empty() {
             return list.child(
-                div()
-                    .py(px(24.0))
-                    .text_size(px(12.0))
-                    .text_color(text_secondary())
-                    .child("暂无查询历史，执行 SQL 后将自动记录"),
+                crate::ui::empty_state("icons/history.svg", "暂无查询历史", "执行 SQL 后，查询记录会显示在这里。"),
             );
         }
 
@@ -1428,12 +1420,12 @@ impl LiteConnectGpuiApp {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .gap(px(8.0))
+                            .gap(px(metrics::GAP))
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(px(8.0))
+                                    .gap(px(metrics::GAP))
                                     .child(div().size(px(8.0)).rounded(px(99.0)).bg(if entry.ok {
                                         success()
                                     } else {
@@ -1444,7 +1436,7 @@ impl LiteConnectGpuiApp {
                                     })
                                     .child(
                                         div()
-                                            .font_family("Cascadia Mono")
+                                            .font_family(metrics::MONO_FONT)
                                             .text_size(px(11.0))
                                             .text_color(text_secondary())
                                             .child(format!(
@@ -1484,7 +1476,7 @@ impl LiteConnectGpuiApp {
                     )
                     .child(
                         div()
-                            .font_family("Cascadia Mono")
+                            .font_family(metrics::MONO_FONT)
                             .text_size(px(12.0))
                             .text_color(text_primary())
                             .overflow_hidden()
@@ -1570,8 +1562,8 @@ impl LiteConnectGpuiApp {
             .flex_col()
             .flex_1()
             .overflow_scroll()
-            .font_family("Cascadia Mono")
-            .text_size(px(11.5));
+            .font_family(metrics::MONO_FONT)
+            .text_size(px(metrics::CAPTION));
 
         let hdr = div()
             .flex()
@@ -1674,7 +1666,7 @@ impl LiteConnectGpuiApp {
                     .id(SharedString::from(format!("db-eng-{label}")))
                     .px(px(10.0))
                     .py(px(4.0))
-                    .rounded(px(6.0))
+                    .rounded(px(metrics::RADIUS))
                     .cursor_pointer()
                     .bg(if active { accent() } else { bg_tertiary() })
                     .text_size(px(12.0))
@@ -1712,23 +1704,8 @@ impl LiteConnectGpuiApp {
         };
 
         modal_backdrop("db-conn-modal-backdrop").child(
-            div()
-                .flex()
-                .flex_col()
-                .w(px(440.0))
-                .p(px(20.0))
-                .gap(px(9.0))
-                .rounded(px(12.0))
-                .bg(bg_primary())
-                .border_1()
-                .border_color(border_color())
-                .shadow_lg()
-                .child(
-                    div()
-                        .text_size(px(15.0))
-                        .text_color(text_primary())
-                        .child(modal_title),
-                )
+            crate::ui::modal_card("db-connection-card", "db-connection-close", 464.0, modal_title,
+                cx.listener(|this, _, window, cx| this.dismiss_connection_form(window, cx)))
                 .child(eng_row)
                 .child(crate::ui::form_field("名称", self.input_view(InputId::DbModalName)))
                 .child(crate::ui::form_field("主机", self.input_view(InputId::DbModalHost)))
@@ -1741,12 +1718,12 @@ impl LiteConnectGpuiApp {
                         .id("db-tunnel-cycle")
                         .px(px(10.0))
                         .py(px(5.0))
-                        .rounded(px(6.0))
+                        .rounded(px(metrics::RADIUS))
                         .bg(bg_secondary())
                         .border_1()
                         .border_color(border_subtle())
                         .cursor_pointer()
-                        .text_size(px(11.5))
+                        .text_size(px(metrics::CAPTION))
                         .text_color(text_secondary())
                         .on_click(cx.listener(|this, _, _, cx| {
                             let ids: Vec<String> = this
@@ -1775,22 +1752,9 @@ impl LiteConnectGpuiApp {
     }
 
     fn render_db_modal_footer(cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .pt(px(6.0))
+        crate::ui::modal_footer()
             .child(
-                div()
-                    .id("db-modal-test")
-                    .px(px(10.0))
-                    .py(px(6.0))
-                    .rounded(px(6.0))
-                    .bg(bg_tertiary())
-                    .hover(|s| s.bg(bg_active_pill()))
-                    .cursor_pointer()
-                    .text_size(px(12.0))
-                    .text_color(text_primary())
+                crate::ui::Button::new("db-modal-test", "测试连接").icon("icons/connection-test.svg")
                     .on_click(cx.listener(|this, _, _, cx| {
                         let m = &this.db_ui.modal;
                         let cfg = DbConnectionConfig {
@@ -1811,48 +1775,24 @@ impl LiteConnectGpuiApp {
                         "正在测试数据库连接…".clone_into(&mut this.status_line);
                         this.backend.test_db_connection(cfg);
                         cx.notify();
-                    }))
-                    .child("测试连接"),
+                    })),
             )
             .child(
                 div()
                     .flex()
-                    .gap(px(8.0))
+                    .gap(px(metrics::GAP))
                     .child(
-                        div()
-                            .id("db-modal-cancel")
-                            .px(px(12.0))
-                            .py(px(6.0))
-                            .rounded(px(6.0))
-                            .bg(bg_tertiary())
-                            .hover(|s| s.bg(bg_active_pill()))
-                            .cursor_pointer()
-                            .text_size(px(12.0))
-                            .text_color(text_primary())
+                        crate::ui::Button::new("db-modal-cancel", "取消").variant(crate::ui::ButtonVariant::Ghost)
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.db_ui.modal.open = false;
-                                this.db_ui.modal.editing_id = None;
-                                this.blur_inputs(window, cx);
-                                cx.notify();
-                            }))
-                            .child("取消"),
+                                this.dismiss_connection_form(window,cx);
+                            })),
                     )
                     .child(
-                        div()
-                            .id("db-modal-save")
-                            .px(px(14.0))
-                            .py(px(6.0))
-                            .rounded(px(6.0))
-                            .bg(accent())
-                            .hover(|s| s.bg(accent_hover()))
-                            .cursor_pointer()
-                            .text_size(px(12.0))
-                            .text_color(accent_text())
+                        crate::ui::Button::new("db-modal-save", "保存").variant(crate::ui::ButtonVariant::Primary)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.commit_db_connection_modal();
                                 cx.notify();
-                            }))
-                            .child("保存"),
+                            })),
                     ),
             )
     }
