@@ -1,6 +1,7 @@
 use crate::backend::{
     AiProviderProfile, AppPreferences, GpuiBackend, PendingHostKey, SftpLoadSource, UiEvent,
 };
+use crate::inputs::InputId;
 use crate::pwd_tracker::TerminalPwdTracker;
 use crate::terminal::{GpuiTerminal, translate_gpui_key};
 use crate::theme::{
@@ -8,7 +9,7 @@ use crate::theme::{
     border_color, border_subtle, danger, icon_muted, set_theme_by_id, success, text_primary,
     text_secondary,
 };
-use crate::ui::{TextInput, TextInputEvent, make_tooltip};
+use crate::ui::{TextInput, make_tooltip};
 use crate::views_ai::{AiChatBubble, AiThreadSummary};
 use crate::views_batch_mcp::{BatchExecOutput, McpClientTab};
 use crate::views_connections::{ConnContextMenu, ConnSortMode, GroupContextMenu};
@@ -65,45 +66,6 @@ enum DockPanel {
     Snippets,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ActiveInputField {
-    None,
-    GroupRename,
-    JumpSearch,
-    NewGroup,
-    ModalName,
-    ModalHost,
-    ModalPort,
-    ModalUsername,
-    ModalPassword,
-    ModalPrivateKey,
-    ModalNote,
-    SftpMkdir,
-    SftpInlineAction,
-    SftpPathInput,
-    SftpFilter,
-    SftpEditor,
-    SnippetName,
-    SnippetCmd,
-    BatchCommand,
-    TermSearch,
-    McpPort,
-    AiPrompt,
-    AiBaseUrl,
-    AiModel,
-    AiApiKey,
-    DbSql,
-    DbNavSearch,
-    DbTableFilter,
-    DbResultFilter,
-    DbModalName,
-    DbModalHost,
-    DbModalPort,
-    DbModalUser,
-    DbModalPassword,
-    DbModalDatabase,
-}
-
 #[derive(Debug, Clone)]
 pub(crate) enum ConnTestBadge {
     Testing,
@@ -122,7 +84,7 @@ pub(crate) const COLOR_TAG_SWATCHES: &[(&str, &str, u32)] = &[
 ];
 
 #[derive(Debug, Clone)]
-enum SftpInlineOp {
+pub(crate) enum SftpInlineOp {
     Rename { path: String, value: String },
 }
 
@@ -204,10 +166,8 @@ pub struct LiteConnectGpuiApp {
     pub(crate) group_filter: GroupFilter,
     pub(crate) search_query: String,
     pub(crate) group_search_query: String,
-    pub(crate) conn_search_input: Entity<TextInput>,
-    pub(crate) group_search_input: Entity<TextInput>,
-    pub(crate) sftp_filter_input: Entity<TextInput>,
-    _input_subs: Vec<Subscription>,
+    pub(crate) inputs: HashMap<InputId, Entity<TextInput>>,
+    input_subs: Vec<Subscription>,
     pub(crate) collapsed_group_ids: HashSet<String>,
     pub(crate) group_rename_id: Option<String>,
     pub(crate) group_rename_draft: String,
@@ -216,7 +176,6 @@ pub struct LiteConnectGpuiApp {
     pub(crate) new_group_parent_id: Option<String>,
     pub(crate) group_context_menu: Option<GroupContextMenu>,
     pub(crate) conn_tools_menu_open: bool,
-    pub(crate) active_field: ActiveInputField,
     pub(crate) connections: Vec<Connection>,
     pub(crate) groups: Vec<Group>,
     pub(crate) conn_sort_mode: ConnSortMode,
@@ -244,8 +203,8 @@ pub struct LiteConnectGpuiApp {
     pub(crate) sync_input_enabled: bool,
     pub(crate) sync_target_ids: Vec<SessionId>,
     // Terminal search bar state
-    term_search_open: bool,
-    term_search_query: String,
+    pub(crate) term_search_open: bool,
+    pub(crate) term_search_query: String,
     term_search_hits: Vec<usize>,
     term_search_idx: usize,
     // Per-connection test results
@@ -281,8 +240,8 @@ pub struct LiteConnectGpuiApp {
     pub(crate) sftp_context_menu: Option<SftpContextTarget>,
     pub(crate) sftp_props_modal: Option<SftpPropertiesModal>,
     pub(crate) sftp_mkdir_open: bool,
-    sftp_mkdir_name: String,
-    sftp_inline_op: Option<SftpInlineOp>,
+    pub(crate) sftp_mkdir_name: String,
+    pub(crate) sftp_inline_op: Option<SftpInlineOp>,
     pub(crate) sftp_editor: Option<SftpEditorModal>,
     pub(crate) mcp_status: McpServerStatus,
     pub(crate) mcp_port_draft: String,
@@ -347,64 +306,6 @@ impl LiteConnectGpuiApp {
         let db_connections = backend.list_db_connections();
         let self_mem_bytes = backend.sample_self_memory_bytes();
 
-        let conn_search_input = cx.new(|cx| {
-            TextInput::new(cx, "搜索名称、主机、用户名、备注…")
-                .with_icon("icons/search.svg")
-        });
-        let group_search_input = cx.new(|cx| {
-            TextInput::new(cx, "搜索分组或连接…")
-                .with_icon("icons/search.svg")
-                .with_compact(true)
-        });
-        let sftp_filter_input = cx.new(|cx| {
-            TextInput::new(cx, "筛选当前目录树文件…")
-                .with_icon("icons/search.svg")
-                .with_compact(true)
-        });
-        let sub_conn = cx.subscribe_in(
-            &conn_search_input,
-            window,
-            |this, _, ev: &TextInputEvent, window, cx| match ev {
-                TextInputEvent::Change(val) => {
-                    this.search_query.clone_from(val);
-                    cx.notify();
-                }
-                TextInputEvent::Submit(_) | TextInputEvent::Escape => {
-                    this.focus_handle.focus(window, cx);
-                    cx.notify();
-                }
-            },
-        );
-        let sub_group = cx.subscribe_in(
-            &group_search_input,
-            window,
-            |this, _, ev: &TextInputEvent, window, cx| match ev {
-                TextInputEvent::Change(val) => {
-                    this.group_search_query.clone_from(val);
-                    cx.notify();
-                }
-                TextInputEvent::Submit(_) | TextInputEvent::Escape => {
-                    this.focus_handle.focus(window, cx);
-                    cx.notify();
-                }
-            },
-        );
-        let sub_sftp = cx.subscribe_in(
-            &sftp_filter_input,
-            window,
-            |this, _, ev: &TextInputEvent, window, cx| match ev {
-                TextInputEvent::Change(val) => {
-                    this.sftp_filter_query.clone_from(val);
-                    cx.notify();
-                }
-                TextInputEvent::Submit(_) | TextInputEvent::Escape => {
-                    this.focus_handle.focus(window, cx);
-                    cx.notify();
-                }
-            },
-        );
-        let input_subs = vec![sub_conn, sub_group, sub_sftp];
-
         // Event-driven background receiver: zero polling, wakes GPUI immediately on every SSH/SFTP/Docker event.
         cx.spawn(async move |this, cx| {
             while let Ok(first) = ui_rx.recv().await {
@@ -417,7 +318,14 @@ impl LiteConnectGpuiApp {
                 }
                 let ok = this.update(cx, |app, cx| {
                     for ev in batch {
+                        let sync_editor = matches!(&ev, UiEvent::SftpFileLoaded { .. });
                         app.handle_ui_event(ev);
+                        if sync_editor
+                            && let Some(ed) = &app.sftp_editor
+                        {
+                            let content = ed.content.clone();
+                            app.set_input_value(InputId::SftpEditor, content, cx);
+                        }
                     }
                     cx.notify();
                 });
@@ -447,7 +355,7 @@ impl LiteConnectGpuiApp {
         })
         .detach();
 
-        Self {
+        let mut app = Self {
             backend,
             focus_handle,
             app_mode: AppMode::Ssh,
@@ -463,10 +371,8 @@ impl LiteConnectGpuiApp {
             group_filter: GroupFilter::All,
             search_query: String::new(),
             group_search_query: String::new(),
-            conn_search_input,
-            group_search_input,
-            sftp_filter_input,
-            _input_subs: input_subs,
+            inputs: HashMap::new(),
+            input_subs: Vec::new(),
             collapsed_group_ids: HashSet::new(),
             group_rename_id: None,
             group_rename_draft: String::new(),
@@ -475,7 +381,6 @@ impl LiteConnectGpuiApp {
             new_group_parent_id: None,
             group_context_menu: None,
             conn_tools_menu_open: false,
-            active_field: ActiveInputField::None,
             connections,
             groups,
             conn_sort_mode: ConnSortMode::Default,
@@ -554,7 +459,11 @@ impl LiteConnectGpuiApp {
             transfer_line: None,
             self_mem_bytes,
             last_term_px: (0.0, 0.0),
-        }
+        };
+        let (inputs, subs) = crate::inputs::init_inputs(&app, window, cx);
+        app.inputs = inputs;
+        app.input_subs = subs;
+        app
     }
 
     #[allow(clippy::too_many_lines)]
@@ -604,7 +513,6 @@ impl LiteConnectGpuiApp {
                 self.active_session_idx = Some(self.sessions.len() - 1);
                 self.app_mode = AppMode::Ssh;
                 self.home_active = false;
-                self.active_field = ActiveInputField::None;
                 self.status_line = format!("已连接 {title}");
                 if self.dock_panel == DockPanel::Sftp {
                     self.backend.load_sftp_path_chain(sid, String::new());
@@ -768,7 +676,6 @@ impl LiteConnectGpuiApp {
                     content: snapshot.content,
                     revision: snapshot.revision,
                 });
-                self.active_field = ActiveInputField::SftpEditor;
             }
             UiEvent::SftpFileSaved { path, result } => match result {
                 SftpEditorSaveResult::Saved { revision, .. } => {
@@ -1102,20 +1009,21 @@ impl LiteConnectGpuiApp {
     }
 
     #[allow(clippy::too_many_lines)]
-    fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let ks = &event.keystroke;
         // Global shortcuts matching LiteConnect (`Ctrl+K`, `Ctrl+,`, `Ctrl+/`, `Esc`).
         if ks.modifiers.control && !ks.modifiers.shift && !ks.modifiers.alt {
             if ks.key.eq_ignore_ascii_case("k") {
                 self.jump_open = !self.jump_open;
                 self.jump_query.clear();
+                self.set_input_value(InputId::JumpSearch, "", cx);
                 self.show_shortcuts = false;
                 self.show_resources_popup = false;
-                self.active_field = if self.jump_open {
-                    ActiveInputField::JumpSearch
+                if self.jump_open {
+                    self.focus_input(InputId::JumpSearch, window, cx);
                 } else {
-                    ActiveInputField::None
-                };
+                    self.blur_inputs(window, cx);
+                }
                 cx.notify();
                 return;
             }
@@ -1141,11 +1049,11 @@ impl LiteConnectGpuiApp {
                 && self.active_session_idx.is_some()
             {
                 self.term_search_open = !self.term_search_open;
-                self.active_field = if self.term_search_open {
-                    ActiveInputField::TermSearch
+                if self.term_search_open {
+                    self.focus_input(InputId::TermSearch, window, cx);
                 } else {
-                    ActiveInputField::None
-                };
+                    self.blur_inputs(window, cx);
+                }
                 cx.notify();
                 return;
             }
@@ -1164,7 +1072,7 @@ impl LiteConnectGpuiApp {
             if self.group_rename_id.is_some() {
                 self.group_rename_id = None;
                 self.group_rename_draft.clear();
-                self.active_field = ActiveInputField::None;
+                self.blur_inputs(window, cx);
                 cx.notify();
                 return;
             }
@@ -1195,20 +1103,21 @@ impl LiteConnectGpuiApp {
             }
             if self.sftp_path_editing {
                 self.sftp_path_editing = false;
-                self.active_field = ActiveInputField::None;
+                self.blur_inputs(window, cx);
                 cx.notify();
                 return;
             }
             if self.term_search_open {
                 self.term_search_open = false;
-                self.active_field = ActiveInputField::None;
+                self.blur_inputs(window, cx);
                 cx.notify();
                 return;
             }
             if self.jump_open {
                 self.jump_open = false;
                 self.jump_query.clear();
-                self.active_field = ActiveInputField::None;
+                self.set_input_value(InputId::JumpSearch, "", cx);
+                self.blur_inputs(window, cx);
                 cx.notify();
                 return;
             }
@@ -1222,16 +1131,15 @@ impl LiteConnectGpuiApp {
                 cx.notify();
                 return;
             }
-            if self.show_settings && self.active_field == ActiveInputField::None {
+            if self.show_settings && !self.any_input_focused(window, cx) {
                 self.show_settings = false;
                 cx.notify();
                 return;
             }
         }
 
-        // 1. If a text field (search or new-connection modal) is active, edit its text.
-        if self.active_field != ActiveInputField::None && self.handle_field_key(event, cx) {
-            cx.notify();
+        // Native TextInput handles its own keys via GPUI focus dispatch; skip terminal routing when focused.
+        if self.any_input_focused(window, cx) {
             return;
         }
 
@@ -1321,191 +1229,6 @@ impl LiteConnectGpuiApp {
         }
     }
 
-    #[allow(clippy::too_many_lines)]
-    fn handle_field_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
-        let ks = &event.keystroke;
-        if ks.key == "escape" {
-            self.active_field = ActiveInputField::None;
-            return true;
-        }
-        if ks.key == "tab" && self.conn_modal.open {
-            self.active_field = match self.active_field {
-                ActiveInputField::ModalName => ActiveInputField::ModalHost,
-                ActiveInputField::ModalHost => ActiveInputField::ModalPort,
-                ActiveInputField::ModalPort => ActiveInputField::ModalUsername,
-                ActiveInputField::ModalUsername => ActiveInputField::ModalPassword,
-                ActiveInputField::ModalPassword => ActiveInputField::ModalPrivateKey,
-                _ => ActiveInputField::ModalName,
-            };
-            return true;
-        }
-        if ks.key == "tab" && self.db_ui.modal.open {
-            self.active_field = match self.active_field {
-                ActiveInputField::DbModalName => ActiveInputField::DbModalHost,
-                ActiveInputField::DbModalHost => ActiveInputField::DbModalPort,
-                ActiveInputField::DbModalPort => ActiveInputField::DbModalUser,
-                ActiveInputField::DbModalUser => ActiveInputField::DbModalPassword,
-                ActiveInputField::DbModalPassword => ActiveInputField::DbModalDatabase,
-                _ => ActiveInputField::DbModalName,
-            };
-            return true;
-        }
-        if ks.key == "enter" {
-            if self.conn_modal.open {
-                self.commit_new_connection();
-                return true;
-            }
-            if self.db_ui.modal.open {
-                self.commit_db_connection_modal();
-                return true;
-            }
-            if self.active_field == ActiveInputField::AiPrompt {
-                self.submit_ai_prompt();
-                return true;
-            }
-            if self.active_field == ActiveInputField::DbSql && ks.modifiers.control {
-                self.execute_current_sql();
-                return true;
-            }
-            if self.active_field == ActiveInputField::DbTableFilter {
-                self.apply_db_table_filter();
-                return true;
-            }
-            if self.active_field == ActiveInputField::SftpMkdir {
-                self.submit_sftp_mkdir();
-                return true;
-            }
-            if self.active_field == ActiveInputField::SftpInlineAction {
-                self.submit_sftp_inline_op();
-                return true;
-            }
-            if self.active_field == ActiveInputField::SftpPathInput {
-                let target = self.sftp_path_draft.trim().to_owned();
-                self.sftp_path_editing = false;
-                self.active_field = ActiveInputField::None;
-                if !target.is_empty()
-                    && let Some(idx) = self.active_session_idx
-                {
-                    let sid = self.sessions[idx].session_id.clone();
-                    self.backend.load_sftp_path_chain(sid, target);
-                }
-                return true;
-            }
-            if matches!(
-                self.active_field,
-                ActiveInputField::SnippetName | ActiveInputField::SnippetCmd
-            ) {
-                self.submit_new_snippet();
-                return true;
-            }
-            if self.active_field == ActiveInputField::NewGroup {
-                self.submit_new_group();
-                return true;
-            }
-            if self.active_field == ActiveInputField::GroupRename {
-                self.submit_group_rename();
-                return true;
-            }
-            if self.active_field == ActiveInputField::BatchCommand {
-                self.run_batch_command();
-                return true;
-            }
-            if self.active_field == ActiveInputField::TermSearch {
-                self.run_term_search();
-                return true;
-            }
-            if self.active_field == ActiveInputField::SftpEditor
-                && let Some(ed) = &mut self.sftp_editor
-            {
-                ed.content.push('\n');
-                return true;
-            }
-        }
-
-        // Ctrl+V paste into active input field.
-        if ks.modifiers.control && ks.key.eq_ignore_ascii_case("v") {
-            let keep_newlines = matches!(
-                self.active_field,
-                ActiveInputField::SftpEditor | ActiveInputField::ModalPrivateKey
-            );
-            if let Some(item) = cx.read_from_clipboard()
-                && let Some(text) = item.text()
-                && let Some(buf) = self.active_field_buf_mut()
-            {
-                if keep_newlines {
-                    buf.push_str(&text);
-                } else {
-                    buf.push_str(text.trim_end_matches(['\r', '\n']));
-                }
-            }
-            return true;
-        }
-
-        let Some(buf) = self.active_field_buf_mut() else {
-            return false;
-        };
-
-        if ks.key == "backspace" {
-            buf.pop();
-            return true;
-        }
-        if ks.key == "space" {
-            buf.push(' ');
-            return true;
-        }
-        if !ks.modifiers.control
-            && !ks.modifiers.platform
-            && let Some(ch) = ks.key_char.as_deref()
-            && !ch.is_empty()
-        {
-            buf.push_str(ch);
-            return true;
-        }
-        false
-    }
-
-    fn active_field_buf_mut(&mut self) -> Option<&mut String> {
-        match self.active_field {
-            ActiveInputField::GroupRename => Some(&mut self.group_rename_draft),
-            ActiveInputField::JumpSearch => Some(&mut self.jump_query),
-            ActiveInputField::NewGroup => Some(&mut self.new_group_name),
-            ActiveInputField::ModalName => Some(&mut self.conn_modal.name),
-            ActiveInputField::ModalHost => Some(&mut self.conn_modal.host),
-            ActiveInputField::ModalPort => Some(&mut self.conn_modal.port),
-            ActiveInputField::ModalUsername => Some(&mut self.conn_modal.username),
-            ActiveInputField::ModalPassword => Some(&mut self.conn_modal.password),
-            ActiveInputField::ModalPrivateKey => Some(&mut self.conn_modal.private_key),
-            ActiveInputField::ModalNote => Some(&mut self.conn_modal.note),
-            ActiveInputField::SftpMkdir => Some(&mut self.sftp_mkdir_name),
-            ActiveInputField::SftpInlineAction => self.sftp_inline_op.as_mut().map(|op| match op {
-                SftpInlineOp::Rename { value, .. } => value,
-            }),
-            ActiveInputField::SftpPathInput => Some(&mut self.sftp_path_draft),
-            ActiveInputField::SftpFilter => Some(&mut self.sftp_filter_query),
-            ActiveInputField::SftpEditor => self.sftp_editor.as_mut().map(|e| &mut e.content),
-            ActiveInputField::SnippetName => Some(&mut self.snippet_name_draft),
-            ActiveInputField::SnippetCmd => Some(&mut self.snippet_cmd_draft),
-            ActiveInputField::BatchCommand => Some(&mut self.batch_command),
-            ActiveInputField::TermSearch => Some(&mut self.term_search_query),
-            ActiveInputField::McpPort => Some(&mut self.mcp_port_draft),
-            ActiveInputField::AiPrompt => Some(&mut self.ai_prompt),
-            ActiveInputField::AiBaseUrl => Some(&mut self.ai_profile.base_url),
-            ActiveInputField::AiModel => Some(&mut self.ai_profile.model),
-            ActiveInputField::AiApiKey => Some(&mut self.ai_profile.api_key),
-            ActiveInputField::DbSql => Some(&mut self.db_ui.sql_input),
-            ActiveInputField::DbNavSearch => Some(&mut self.db_ui.nav_search),
-            ActiveInputField::DbTableFilter => Some(&mut self.db_ui.table_filter),
-            ActiveInputField::DbResultFilter => Some(&mut self.db_ui.result_filter),
-            ActiveInputField::DbModalName => Some(&mut self.db_ui.modal.name),
-            ActiveInputField::DbModalHost => Some(&mut self.db_ui.modal.host),
-            ActiveInputField::DbModalPort => Some(&mut self.db_ui.modal.port),
-            ActiveInputField::DbModalUser => Some(&mut self.db_ui.modal.username),
-            ActiveInputField::DbModalPassword => Some(&mut self.db_ui.modal.password),
-            ActiveInputField::DbModalDatabase => Some(&mut self.db_ui.modal.database),
-            ActiveInputField::None => None,
-        }
-    }
-
     pub(crate) fn run_batch_command(&mut self) {
         let cmd = self.batch_command.trim().to_owned();
         if cmd.is_empty() {
@@ -1533,7 +1256,7 @@ impl LiteConnectGpuiApp {
         self.status_line = format!("正在向 {count} 个会话并发执行命令…");
     }
 
-    fn run_term_search(&mut self) {
+    pub(crate) fn run_term_search(&mut self) {
         let Some(idx) = self.active_session_idx else {
             return;
         };
@@ -1624,7 +1347,6 @@ impl LiteConnectGpuiApp {
             group_id: default_group,
             ..ConnectionModal::default()
         };
-        self.active_field = ActiveInputField::ModalName;
     }
 
     pub(crate) fn open_edit_conn_modal(&mut self, conn: &Connection) {
@@ -1641,7 +1363,6 @@ impl LiteConnectGpuiApp {
             color_tag: conn.color_tag.clone().unwrap_or_default(),
             note: conn.note.clone().unwrap_or_default(),
         };
-        self.active_field = ActiveInputField::ModalName;
     }
 
     pub(crate) fn move_connection_to_group(&mut self, conn_id: &str, group_id: Option<String>) {
@@ -1911,7 +1632,6 @@ impl LiteConnectGpuiApp {
         }
         self.new_group_name.clear();
         self.new_group_open = false;
-        self.active_field = ActiveInputField::None;
     }
 
     pub(crate) fn submit_group_rename(&mut self) {
@@ -1920,7 +1640,6 @@ impl LiteConnectGpuiApp {
         };
         let new_name = self.group_rename_draft.trim().to_owned();
         self.group_rename_draft.clear();
-        self.active_field = ActiveInputField::None;
         if new_name.is_empty() {
             return;
         }
@@ -2079,7 +1798,6 @@ impl LiteConnectGpuiApp {
                 self.db_ui.connections = self.backend.list_db_connections();
                 self.db_ui.modal.open = false;
                 self.db_ui.modal.editing_id = None;
-                self.active_field = ActiveInputField::None;
                 self.status_line = format!("已保存数据库连接 {name}");
             }
             Err(err) => {
@@ -2117,7 +1835,6 @@ impl LiteConnectGpuiApp {
         self.snippet_name_draft.clear();
         self.snippet_cmd_draft.clear();
         self.snippet_add_open = false;
-        self.active_field = ActiveInputField::None;
         "已保存命令片段".clone_into(&mut self.status_line);
     }
 
@@ -2285,10 +2002,9 @@ impl LiteConnectGpuiApp {
             path,
             value: current_name,
         });
-        self.active_field = ActiveInputField::SftpInlineAction;
     }
 
-    fn submit_sftp_inline_op(&mut self) {
+    pub(crate) fn submit_sftp_inline_op(&mut self) {
         let Some(op) = self.sftp_inline_op.take() else {
             return;
         };
@@ -2301,10 +2017,9 @@ impl LiteConnectGpuiApp {
                 }
             }
         }
-        self.active_field = ActiveInputField::None;
     }
 
-    fn submit_sftp_mkdir(&mut self) {
+    pub(crate) fn submit_sftp_mkdir(&mut self) {
         let name = self.sftp_mkdir_name.trim().to_owned();
         if name.is_empty() {
             return;
@@ -2316,7 +2031,6 @@ impl LiteConnectGpuiApp {
         }
         self.sftp_mkdir_name.clear();
         self.sftp_mkdir_open = false;
-        self.active_field = ActiveInputField::None;
     }
 
     fn close_session(&mut self, idx: usize) {
@@ -2433,7 +2147,6 @@ impl LiteConnectGpuiApp {
             Ok(()) => {
                 self.connections = self.backend.list_connections();
                 self.conn_modal.open = false;
-                self.active_field = ActiveInputField::None;
                 self.status_line = format!("已保存连接 {name}");
             }
             Err(err) => {
@@ -2481,7 +2194,6 @@ impl LiteConnectGpuiApp {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.active_session_idx = Some(idx);
                         this.home_active = false;
-                        this.active_field = ActiveInputField::None;
                         if this.dock_panel == DockPanel::Sftp
                             && let Some(sess) = this.sessions.get(idx)
                             && sess.sftp_follow_cwd
@@ -2555,7 +2267,7 @@ impl LiteConnectGpuiApp {
                             username: "root".to_owned(),
                             ..ConnectionModal::default()
                         };
-                        this.active_field = ActiveInputField::ModalName;
+                        this.sync_conn_modal_inputs(cx);
                         cx.notify();
                     }))
                     .child(
@@ -2837,7 +2549,6 @@ impl LiteConnectGpuiApp {
                         this.home_active = true;
                     }
                     this.app_mode = mode;
-                    this.active_field = ActiveInputField::None;
                     cx.notify();
                 }));
 
@@ -3500,13 +3211,13 @@ impl LiteConnectGpuiApp {
                             .when(self.term_search_open, |d| d.bg(bg_active_pill()))
                             .hover(|s| s.bg(bg_active_pill()))
                             .tooltip(make_tooltip("终端搜索 (Ctrl+F)"))
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_click(cx.listener(|this, _, window, cx| {
                                 this.term_search_open = !this.term_search_open;
-                                this.active_field = if this.term_search_open {
-                                    ActiveInputField::TermSearch
+                                if this.term_search_open {
+                                    this.focus_input(InputId::TermSearch, window, cx);
                                 } else {
-                                    ActiveInputField::None
-                                };
+                                    this.blur_inputs(window, cx);
+                                }
                                 cx.notify();
                             }))
                             .child(svg().path("icons/search.svg").size(px(12.0)).text_color(
@@ -3616,18 +3327,6 @@ impl LiteConnectGpuiApp {
 
     #[allow(clippy::too_many_lines)]
     fn render_term_search_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let focused = self.active_field == ActiveInputField::TermSearch;
-        let query_txt = if self.term_search_query.is_empty() {
-            if focused {
-                "|".to_owned()
-            } else {
-                "搜索终端输出，回车查找…".to_owned()
-            }
-        } else if focused {
-            format!("{}|", self.term_search_query)
-        } else {
-            self.term_search_query.clone()
-        };
         let match_label = if self.term_search_hits.is_empty() {
             String::new()
         } else {
@@ -3647,32 +3346,7 @@ impl LiteConnectGpuiApp {
             .bg(bg_panel())
             .border_b_1()
             .border_color(border_subtle())
-            .child(
-                div()
-                    .id("term-search-input")
-                    .w(px(230.0))
-                    .h(px(24.0))
-                    .px(px(8.0))
-                    .flex()
-                    .items_center()
-                    .rounded(px(5.0))
-                    .bg(bg_secondary())
-                    .border_1()
-                    .border_color(if focused { accent() } else { border_subtle() })
-                    .cursor_text()
-                    .font_family("Cascadia Mono")
-                    .text_size(px(11.5))
-                    .text_color(if self.term_search_query.is_empty() && !focused {
-                        text_secondary()
-                    } else {
-                        text_primary()
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.active_field = ActiveInputField::TermSearch;
-                        cx.notify();
-                    }))
-                    .child(query_txt),
-            )
+            .child(div().w(px(230.0)).child(self.input_view(InputId::TermSearch)))
             .when(!match_label.is_empty(), |d| {
                 d.child(
                     div()
@@ -3741,9 +3415,9 @@ impl LiteConnectGpuiApp {
                     .cursor_pointer()
                     .hover(|s| s.bg(bg_active_pill()))
                     .tooltip(make_tooltip("关闭搜索 (Esc)"))
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_click(cx.listener(|this, _, window, cx| {
                         this.term_search_open = false;
-                        this.active_field = ActiveInputField::None;
+                        this.blur_inputs(window, cx);
                         cx.notify();
                     }))
                     .child(
@@ -3778,9 +3452,8 @@ impl LiteConnectGpuiApp {
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(move |this, _, window, cx| {
-                    this.active_field = ActiveInputField::None;
                     this.split_focus_secondary = is_secondary;
-                    this.focus_handle.focus(window, cx);
+                    this.blur_inputs(window, cx);
                     cx.notify();
                 }),
             )
@@ -3829,14 +3502,8 @@ impl LiteConnectGpuiApp {
     pub(crate) fn render_sftp_inline_bars(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let mut out = Vec::new();
         let inline_op_bar = if let Some(op) = &self.sftp_inline_op {
-            let (tag, value) = match op {
-                SftpInlineOp::Rename { value, .. } => ("重命名", value.as_str()),
-            };
-            let focused = self.active_field == ActiveInputField::SftpInlineAction;
-            let txt = if focused {
-                format!("{value}|")
-            } else {
-                value.to_owned()
+            let tag = match op {
+                SftpInlineOp::Rename { .. } => "重命名",
             };
             Some(
                 div()
@@ -3845,28 +3512,7 @@ impl LiteConnectGpuiApp {
                     .gap(px(5.0))
                     .mb(px(6.0))
                     .child(div().text_size(px(10.5)).text_color(accent()).child(tag))
-                    .child(
-                        div()
-                            .id("sftp-inline-op-input")
-                            .flex_1()
-                            .h(px(26.0))
-                            .px(px(7.0))
-                            .flex()
-                            .items_center()
-                            .rounded(px(5.0))
-                            .bg(bg_secondary())
-                            .border_1()
-                            .border_color(if focused { accent() } else { border_subtle() })
-                            .cursor_text()
-                            .font_family("Cascadia Mono")
-                            .text_size(px(11.0))
-                            .text_color(text_primary())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.active_field = ActiveInputField::SftpInlineAction;
-                                cx.notify();
-                            }))
-                            .child(txt),
-                    )
+                    .child(div().flex_1().child(self.input_view(InputId::SftpRename)))
                     .child(
                         div()
                             .id("sftp-inline-op-ok")
@@ -3893,9 +3539,9 @@ impl LiteConnectGpuiApp {
                             .cursor_pointer()
                             .text_size(px(11.0))
                             .text_color(text_secondary())
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_click(cx.listener(|this, _, window, cx| {
                                 this.sftp_inline_op = None;
-                                this.active_field = ActiveInputField::None;
+                                this.blur_inputs(window, cx);
                                 cx.notify();
                             }))
                             .child("×"),
@@ -3907,49 +3553,13 @@ impl LiteConnectGpuiApp {
         };
 
         let mkdir_bar = if self.sftp_mkdir_open {
-            let focused = self.active_field == ActiveInputField::SftpMkdir;
-            let txt = if self.sftp_mkdir_name.is_empty() {
-                if focused {
-                    "|".to_owned()
-                } else {
-                    "新目录名，回车创建…".to_owned()
-                }
-            } else if focused {
-                format!("{}|", self.sftp_mkdir_name)
-            } else {
-                self.sftp_mkdir_name.clone()
-            };
             Some(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(5.0))
                     .mb(px(6.0))
-                    .child(
-                        div()
-                            .id("sftp-mkdir-input")
-                            .flex_1()
-                            .h(px(26.0))
-                            .px(px(7.0))
-                            .flex()
-                            .items_center()
-                            .rounded(px(5.0))
-                            .bg(bg_secondary())
-                            .border_1()
-                            .border_color(if focused { accent() } else { border_subtle() })
-                            .cursor_text()
-                            .text_size(px(11.0))
-                            .text_color(if self.sftp_mkdir_name.is_empty() && !focused {
-                                text_secondary()
-                            } else {
-                                text_primary()
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.active_field = ActiveInputField::SftpMkdir;
-                                cx.notify();
-                            }))
-                            .child(txt),
-                    )
+                    .child(div().flex_1().child(self.input_view(InputId::SftpMkdir)))
                     .child(
                         div()
                             .id("sftp-mkdir-ok")
@@ -3962,6 +3572,7 @@ impl LiteConnectGpuiApp {
                             .text_color(accent_text())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.submit_sftp_mkdir();
+                                this.set_input_value(InputId::SftpMkdir, "", cx);
                                 cx.notify();
                             }))
                             .child("创建"),

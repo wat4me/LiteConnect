@@ -7,7 +7,7 @@ mod menu;
 mod modal;
 mod tooltip;
 
-pub use badge::{badge_pill, divider_h, empty_state, section_card, text_input_display};
+pub use badge::{badge_pill, divider_h, empty_state, form_field, section_card, text_input_display};
 pub use button::{
     Button, ButtonVariant, IconButton, IconSize, SegmentedOption, icon_btn, icon_btn_tip, pill_btn,
     segmented_control,

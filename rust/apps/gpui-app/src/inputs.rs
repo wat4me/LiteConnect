@@ -1,0 +1,600 @@
+use crate::app::{LiteConnectGpuiApp, SftpInlineOp};
+use crate::ui::{TextInput, TextInputEvent};
+use gpui::{App, Context, Entity, Focusable, SharedString, Subscription, Window, div, prelude::*};
+use std::collections::HashMap;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum InputId {
+    ConnSearch,
+    GroupSearch,
+    GroupNew,
+    GroupRename,
+    JumpSearch,
+    TermSearch,
+    ModalName,
+    ModalHost,
+    ModalPort,
+    ModalUsername,
+    ModalPassword,
+    ModalPrivateKey,
+    ModalNote,
+    SftpFilter,
+    SftpPath,
+    SftpMkdir,
+    SftpRename,
+    SftpEditor,
+    SnippetName,
+    SnippetCmd,
+    BatchCommand,
+    McpPort,
+    AiPrompt,
+    AiBaseUrl,
+    AiModel,
+    AiApiKey,
+    DbSql,
+    DbNavSearch,
+    DbTableFilter,
+    DbResultFilter,
+    DbModalName,
+    DbModalHost,
+    DbModalPort,
+    DbModalUser,
+    DbModalPassword,
+    DbModalDatabase,
+}
+
+#[allow(clippy::too_many_lines)]
+pub(crate) fn init_inputs(
+    app: &LiteConnectGpuiApp,
+    window: &mut Window,
+    cx: &mut Context<LiteConnectGpuiApp>,
+) -> (HashMap<InputId, Entity<TextInput>>, Vec<Subscription>) {
+    let mut map = HashMap::new();
+    let mut subs = Vec::new();
+
+    let mut items: Vec<(InputId, Entity<TextInput>)> = Vec::with_capacity(36);
+    let mut reg = |id: InputId, entity: Entity<TextInput>| {
+        items.push((id, entity));
+    };
+
+    // Connections & Groups
+    reg(
+        InputId::ConnSearch,
+        cx.new(|cx| TextInput::new(cx, "搜索名称、主机、用户名、备注…").with_icon("icons/search.svg")),
+    );
+    reg(
+        InputId::GroupSearch,
+        cx.new(|cx| {
+            TextInput::new(cx, "搜索分组或连接…")
+                .with_icon("icons/search.svg")
+                .with_compact(true)
+        }),
+    );
+    reg(
+        InputId::GroupNew,
+        cx.new(|cx| TextInput::new(cx, "分组名称，回车确认…").with_compact(true)),
+    );
+    reg(
+        InputId::GroupRename,
+        cx.new(|cx| TextInput::new(cx, "新分组名称…").with_compact(true).with_clearable(false)),
+    );
+
+    // Global & Terminal
+    reg(
+        InputId::JumpSearch,
+        cx.new(|cx| TextInput::new(cx, "搜索连接、设置或操作…").with_icon("icons/search.svg")),
+    );
+    reg(
+        InputId::TermSearch,
+        cx.new(|cx| {
+            TextInput::new(cx, "搜索终端输出，回车查找…")
+                .with_compact(true)
+                .with_monospace(true)
+        }),
+    );
+
+    // Connection Modal
+    reg(InputId::ModalName, cx.new(|cx| TextInput::new(cx, "如 生产 Web 节点")));
+    reg(InputId::ModalHost, cx.new(|cx| TextInput::new(cx, "IP 或域名").with_monospace(true)));
+    reg(
+        InputId::ModalPort,
+        cx.new(|cx| {
+            let mut t = TextInput::new(cx, "22").with_monospace(true);
+            t.set_value("22", cx);
+            t
+        }),
+    );
+    reg(
+        InputId::ModalUsername,
+        cx.new(|cx| {
+            let mut t = TextInput::new(cx, "root").with_monospace(true);
+            t.set_value("root", cx);
+            t
+        }),
+    );
+    reg(
+        InputId::ModalPassword,
+        cx.new(|cx| TextInput::new(cx, "本地加密保存 (支持 Ctrl+V)").with_masked(true)),
+    );
+    reg(
+        InputId::ModalPrivateKey,
+        cx.new(|cx| {
+            TextInput::new(cx, "可选，粘贴 OpenSSH / PEM 私钥 (Ctrl+V)")
+                .with_monospace(true)
+                .with_multiline(true)
+                .with_height(56.0)
+        }),
+    );
+    reg(InputId::ModalNote, cx.new(|cx| TextInput::new(cx, "可选备注说明")));
+
+    // SFTP
+    reg(
+        InputId::SftpFilter,
+        cx.new(|cx| {
+            TextInput::new(cx, "筛选当前目录树文件…")
+                .with_icon("icons/search.svg")
+                .with_compact(true)
+        }),
+    );
+    reg(
+        InputId::SftpPath,
+        cx.new(|cx| {
+            TextInput::new(cx, "/path/to/dir")
+                .with_compact(true)
+                .with_monospace(true)
+                .with_clearable(false)
+        }),
+    );
+    reg(
+        InputId::SftpMkdir,
+        cx.new(|cx| TextInput::new(cx, "新目录名，回车创建…").with_compact(true)),
+    );
+    reg(
+        InputId::SftpRename,
+        cx.new(|cx| TextInput::new(cx, "新名称…").with_compact(true).with_monospace(true)),
+    );
+    reg(
+        InputId::SftpEditor,
+        cx.new(|cx| {
+            TextInput::new(cx, "")
+                .with_monospace(true)
+                .with_multiline(true)
+                .with_fill_height(true)
+        }),
+    );
+
+    // Snippets / Batch / MCP
+    reg(
+        InputId::SnippetName,
+        cx.new(|cx| TextInput::new(cx, "片段名称…").with_compact(true)),
+    );
+    reg(
+        InputId::SnippetCmd,
+        cx.new(|cx| {
+            TextInput::new(cx, "命令内容，回车保存…")
+                .with_compact(true)
+                .with_monospace(true)
+        }),
+    );
+    reg(
+        InputId::BatchCommand,
+        cx.new(|cx| {
+            TextInput::new(cx, "输入要批量执行的 Shell 命令，回车发送…")
+                .with_monospace(true)
+        }),
+    );
+    let mcp_port = app.mcp_port_draft.clone();
+    reg(
+        InputId::McpPort,
+        cx.new(|cx| {
+            let mut t = TextInput::new(cx, "18921")
+                .with_compact(true)
+                .with_monospace(true)
+                .with_clearable(false);
+            t.set_value(mcp_port, cx);
+            t
+        }),
+    );
+
+    // AI
+    reg(
+        InputId::AiPrompt,
+        cx.new(|cx| {
+            TextInput::new(cx, "输入指令或问题，Ctrl+Enter 发送…")
+                .with_multiline(true)
+                .with_height(60.0)
+        }),
+    );
+    let ai_url = app.ai_profile.base_url.clone();
+    reg(
+        InputId::AiBaseUrl,
+        cx.new(|cx| {
+            let mut t = TextInput::new(cx, "https://api.openai.com/v1")
+                .with_compact(true)
+                .with_monospace(true);
+            t.set_value(ai_url, cx);
+            t
+        }),
+    );
+    let ai_model = app.ai_profile.model.clone();
+    reg(
+        InputId::AiModel,
+        cx.new(|cx| {
+            let mut t = TextInput::new(cx, "gpt-4o-mini")
+                .with_compact(true)
+                .with_monospace(true);
+            t.set_value(ai_model, cx);
+            t
+        }),
+    );
+    let ai_key = app.ai_profile.api_key.clone();
+    reg(
+        InputId::AiApiKey,
+        cx.new(|cx| {
+            let mut t = TextInput::new(cx, "sk-...")
+                .with_compact(true)
+                .with_monospace(true)
+                .with_masked(true);
+            t.set_value(ai_key, cx);
+            t
+        }),
+    );
+
+    // Database
+    let db_sql = app.db_ui.sql_input.clone();
+    reg(
+        InputId::DbSql,
+        cx.new(|cx| {
+            let mut t = TextInput::new(cx, "输入 SQL 查询，Ctrl+Enter 执行…")
+                .with_monospace(true)
+                .with_multiline(true)
+                .with_height(100.0);
+            t.set_value(db_sql, cx);
+            t
+        }),
+    );
+    reg(
+        InputId::DbNavSearch,
+        cx.new(|cx| {
+            TextInput::new(cx, "搜索库或表名…")
+                .with_icon("icons/search.svg")
+                .with_compact(true)
+        }),
+    );
+    reg(
+        InputId::DbTableFilter,
+        cx.new(|cx| {
+            TextInput::new(cx, "WHERE 条件，回车筛选…")
+                .with_compact(true)
+                .with_monospace(true)
+        }),
+    );
+    reg(
+        InputId::DbResultFilter,
+        cx.new(|cx| {
+            TextInput::new(cx, "筛选当前结果集…")
+                .with_icon("icons/search.svg")
+                .with_compact(true)
+        }),
+    );
+    reg(InputId::DbModalName, cx.new(|cx| TextInput::new(cx, "如 业务主库")));
+    reg(
+        InputId::DbModalHost,
+        cx.new(|cx| TextInput::new(cx, "127.0.0.1").with_monospace(true)),
+    );
+    reg(
+        InputId::DbModalPort,
+        cx.new(|cx| TextInput::new(cx, "3306").with_monospace(true)),
+    );
+    reg(
+        InputId::DbModalUser,
+        cx.new(|cx| TextInput::new(cx, "root").with_monospace(true)),
+    );
+    reg(
+        InputId::DbModalPassword,
+        cx.new(|cx| TextInput::new(cx, "密码").with_masked(true)),
+    );
+    reg(
+        InputId::DbModalDatabase,
+        cx.new(|cx| TextInput::new(cx, "可选默认库名").with_monospace(true)),
+    );
+
+    for (id, entity) in items {
+        let sub = cx.subscribe_in(&entity, window, move |this, _, ev: &TextInputEvent, w, cx| {
+            on_input_event(this, id, ev, w, cx);
+        });
+        subs.push(sub);
+        map.insert(id, entity);
+    }
+
+    (map, subs)
+}
+
+#[allow(clippy::too_many_lines)]
+fn on_input_event(
+    app: &mut LiteConnectGpuiApp,
+    id: InputId,
+    ev: &TextInputEvent,
+    window: &mut Window,
+    cx: &mut Context<LiteConnectGpuiApp>,
+) {
+    match ev {
+        TextInputEvent::Change(val) => {
+            match id {
+                InputId::ConnSearch => app.search_query.clone_from(val),
+                InputId::GroupSearch => app.group_search_query.clone_from(val),
+                InputId::GroupNew => app.new_group_name.clone_from(val),
+                InputId::GroupRename => app.group_rename_draft.clone_from(val),
+                InputId::JumpSearch => app.jump_query.clone_from(val),
+                InputId::TermSearch => app.term_search_query.clone_from(val),
+                InputId::ModalName => app.conn_modal.name.clone_from(val),
+                InputId::ModalHost => app.conn_modal.host.clone_from(val),
+                InputId::ModalPort => app.conn_modal.port.clone_from(val),
+                InputId::ModalUsername => app.conn_modal.username.clone_from(val),
+                InputId::ModalPassword => app.conn_modal.password.clone_from(val),
+                InputId::ModalPrivateKey => app.conn_modal.private_key.clone_from(val),
+                InputId::ModalNote => app.conn_modal.note.clone_from(val),
+                InputId::SftpFilter => app.sftp_filter_query.clone_from(val),
+                InputId::SftpPath => app.sftp_path_draft.clone_from(val),
+                InputId::SftpMkdir => app.sftp_mkdir_name.clone_from(val),
+                InputId::SftpRename => {
+                    if let Some(SftpInlineOp::Rename { value, .. }) = &mut app.sftp_inline_op {
+                        value.clone_from(val);
+                    }
+                }
+                InputId::SftpEditor => {
+                    if let Some(ed) = &mut app.sftp_editor {
+                        ed.content.clone_from(val);
+                    }
+                }
+                InputId::SnippetName => app.snippet_name_draft.clone_from(val),
+                InputId::SnippetCmd => app.snippet_cmd_draft.clone_from(val),
+                InputId::BatchCommand => app.batch_command.clone_from(val),
+                InputId::McpPort => app.mcp_port_draft.clone_from(val),
+                InputId::AiPrompt => app.ai_prompt.clone_from(val),
+                InputId::AiBaseUrl => app.ai_profile.base_url.clone_from(val),
+                InputId::AiModel => app.ai_profile.model.clone_from(val),
+                InputId::AiApiKey => app.ai_profile.api_key.clone_from(val),
+                InputId::DbSql => app.db_ui.sql_input.clone_from(val),
+                InputId::DbNavSearch => app.db_ui.nav_search.clone_from(val),
+                InputId::DbTableFilter => app.db_ui.table_filter.clone_from(val),
+                InputId::DbResultFilter => app.db_ui.result_filter.clone_from(val),
+                InputId::DbModalName => app.db_ui.modal.name.clone_from(val),
+                InputId::DbModalHost => app.db_ui.modal.host.clone_from(val),
+                InputId::DbModalPort => app.db_ui.modal.port.clone_from(val),
+                InputId::DbModalUser => app.db_ui.modal.username.clone_from(val),
+                InputId::DbModalPassword => app.db_ui.modal.password.clone_from(val),
+                InputId::DbModalDatabase => app.db_ui.modal.database.clone_from(val),
+            }
+            cx.notify();
+        }
+        TextInputEvent::Submit(_) => {
+            match id {
+                InputId::GroupNew => {
+                    app.submit_new_group();
+                    app.set_input_value(InputId::GroupNew, "", cx);
+                    app.blur_inputs(window, cx);
+                }
+                InputId::GroupRename => {
+                    app.submit_group_rename();
+                    app.blur_inputs(window, cx);
+                }
+                InputId::TermSearch => app.run_term_search(),
+                InputId::ModalName
+                | InputId::ModalHost
+                | InputId::ModalPort
+                | InputId::ModalUsername
+                | InputId::ModalPassword
+                | InputId::ModalNote => {
+                    app.commit_new_connection();
+                    app.blur_inputs(window, cx);
+                }
+                InputId::DbModalName
+                | InputId::DbModalHost
+                | InputId::DbModalPort
+                | InputId::DbModalUser
+                | InputId::DbModalPassword
+                | InputId::DbModalDatabase => {
+                    app.commit_db_connection_modal();
+                    app.blur_inputs(window, cx);
+                }
+                InputId::SftpPath => {
+                    let target = app.sftp_path_draft.trim().to_owned();
+                    app.sftp_path_editing = false;
+                    if !target.is_empty()
+                        && let Some(idx) = app.active_session_idx
+                    {
+                        let sid = app.sessions[idx].session_id.clone();
+                        app.backend.load_sftp_path_chain(sid, target);
+                    }
+                    app.blur_inputs(window, cx);
+                }
+                InputId::SftpMkdir => {
+                    app.submit_sftp_mkdir();
+                    app.set_input_value(InputId::SftpMkdir, "", cx);
+                    app.blur_inputs(window, cx);
+                }
+                InputId::SftpRename => {
+                    app.submit_sftp_inline_op();
+                    app.blur_inputs(window, cx);
+                }
+                InputId::SnippetName | InputId::SnippetCmd => {
+                    app.submit_new_snippet();
+                    app.set_input_value(InputId::SnippetName, "", cx);
+                    app.set_input_value(InputId::SnippetCmd, "", cx);
+                    app.blur_inputs(window, cx);
+                }
+                InputId::BatchCommand => app.run_batch_command(),
+                InputId::AiPrompt => {
+                    app.submit_ai_prompt();
+                    app.set_input_value(InputId::AiPrompt, "", cx);
+                }
+                InputId::DbSql => app.execute_current_sql(),
+                InputId::DbTableFilter => app.apply_db_table_filter(),
+                _ => app.blur_inputs(window, cx),
+            }
+            cx.notify();
+        }
+        TextInputEvent::Tab => {
+            let next = match id {
+                InputId::ModalName => Some(InputId::ModalHost),
+                InputId::ModalHost => Some(InputId::ModalPort),
+                InputId::ModalPort => Some(InputId::ModalUsername),
+                InputId::ModalUsername => Some(InputId::ModalPassword),
+                InputId::ModalPassword => Some(InputId::ModalPrivateKey),
+                InputId::ModalPrivateKey => Some(InputId::ModalNote),
+                InputId::ModalNote => Some(InputId::ModalName),
+                InputId::DbModalName => Some(InputId::DbModalHost),
+                InputId::DbModalHost => Some(InputId::DbModalPort),
+                InputId::DbModalPort => Some(InputId::DbModalUser),
+                InputId::DbModalUser => Some(InputId::DbModalPassword),
+                InputId::DbModalPassword => Some(InputId::DbModalDatabase),
+                InputId::DbModalDatabase => Some(InputId::DbModalName),
+                InputId::SnippetName => Some(InputId::SnippetCmd),
+                InputId::SnippetCmd => Some(InputId::SnippetName),
+                _ => None,
+            };
+            if let Some(target) = next {
+                app.focus_input(target, window, cx);
+            }
+        }
+        TextInputEvent::Escape => {
+            match id {
+                InputId::SftpPath => app.sftp_path_editing = false,
+                InputId::SftpMkdir => app.sftp_mkdir_open = false,
+                InputId::SftpRename => app.sftp_inline_op = None,
+                InputId::GroupNew => app.new_group_open = false,
+                InputId::GroupRename => {
+                    app.group_rename_id = None;
+                    app.group_rename_draft.clear();
+                }
+                InputId::JumpSearch => {
+                    app.jump_open = false;
+                    app.jump_query.clear();
+                    app.set_input_value(InputId::JumpSearch, "", cx);
+                }
+                InputId::TermSearch => app.term_search_open = false,
+                _ => {}
+            }
+            app.blur_inputs(window, cx);
+            cx.notify();
+        }
+    }
+}
+
+impl LiteConnectGpuiApp {
+    pub(crate) fn input_view(&self, id: InputId) -> gpui::AnyElement {
+        if let Some(entity) = self.inputs.get(&id) {
+            entity.clone().into_any_element()
+        } else {
+            div().into_any_element()
+        }
+    }
+
+    pub(crate) fn focus_input(
+        &self,
+        id: InputId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(entity) = self.inputs.get(&id) {
+            entity.update(cx, |input, cx| input.focus(window, cx));
+        }
+    }
+
+    pub(crate) fn set_input_value(
+        &self,
+        id: InputId,
+        val: impl Into<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(entity) = self.inputs.get(&id) {
+            let v = val.into();
+            entity.update(cx, |input, cx| input.set_value(v, cx));
+        }
+    }
+
+    pub(crate) fn set_input_placeholder(
+        &self,
+        id: InputId,
+        placeholder: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(entity) = self.inputs.get(&id) {
+            let p = placeholder.into();
+            entity.update(cx, |input, cx| input.set_placeholder(p, cx));
+        }
+    }
+
+    pub(crate) fn set_input_masked(
+        &self,
+        id: InputId,
+        masked: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(entity) = self.inputs.get(&id) {
+            entity.update(cx, |input, cx| input.set_masked(masked, cx));
+        }
+    }
+
+    pub(crate) fn blur_inputs(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_handle(cx).focus(window, cx);
+    }
+
+    pub(crate) fn any_input_focused(&self, window: &Window, cx: &App) -> bool {
+        self.inputs.values().any(|e| e.read(cx).is_focused(window))
+    }
+
+    pub(crate) fn sync_conn_modal_inputs(&self, cx: &mut Context<Self>) {
+        let is_edit = self.conn_modal.editing_id.is_some();
+        self.set_input_value(InputId::ModalName, self.conn_modal.name.clone(), cx);
+        self.set_input_value(InputId::ModalHost, self.conn_modal.host.clone(), cx);
+        self.set_input_value(InputId::ModalPort, self.conn_modal.port.clone(), cx);
+        self.set_input_value(
+            InputId::ModalUsername,
+            self.conn_modal.username.clone(),
+            cx,
+        );
+        self.set_input_value(
+            InputId::ModalPassword,
+            self.conn_modal.password.clone(),
+            cx,
+        );
+        self.set_input_placeholder(
+            InputId::ModalPassword,
+            if is_edit {
+                "留空保留已保存密码"
+            } else {
+                "本地加密保存 (支持 Ctrl+V)"
+            },
+            cx,
+        );
+        self.set_input_value(
+            InputId::ModalPrivateKey,
+            self.conn_modal.private_key.clone(),
+            cx,
+        );
+        self.set_input_value(InputId::ModalNote, self.conn_modal.note.clone(), cx);
+    }
+
+    pub(crate) fn sync_db_modal_inputs(&self, cx: &mut Context<Self>) {
+        self.set_input_value(InputId::DbModalName, self.db_ui.modal.name.clone(), cx);
+        self.set_input_value(InputId::DbModalHost, self.db_ui.modal.host.clone(), cx);
+        self.set_input_value(InputId::DbModalPort, self.db_ui.modal.port.clone(), cx);
+        self.set_input_value(
+            InputId::DbModalUser,
+            self.db_ui.modal.username.clone(),
+            cx,
+        );
+        self.set_input_value(
+            InputId::DbModalPassword,
+            self.db_ui.modal.password.clone(),
+            cx,
+        );
+        self.set_input_value(
+            InputId::DbModalDatabase,
+            self.db_ui.modal.database.clone(),
+            cx,
+        );
+    }
+}

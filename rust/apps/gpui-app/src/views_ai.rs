@@ -1,10 +1,11 @@
-use crate::app::{ActiveInputField, LiteConnectGpuiApp};
+use crate::app::LiteConnectGpuiApp;
+use crate::inputs::InputId;
 use crate::theme::{
     accent, accent_hover, accent_text, bg_active_pill, bg_hover, bg_primary, bg_secondary,
     bg_tertiary, border_color, border_subtle, danger, icon_muted, success, text_primary,
     text_secondary,
 };
-use crate::ui::{badge_pill, icon_btn, pill_btn, text_input_display};
+use crate::ui::{badge_pill, icon_btn, pill_btn};
 use bytes::Bytes;
 use gpui::{
     ClipboardItem, Context, Div, ElementId, SharedString, Stateful, div, prelude::*, px, rgb, svg,
@@ -1104,9 +1105,6 @@ impl LiteConnectGpuiApp {
     }
 
     fn render_ai_composer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let focused = self.active_field == ActiveInputField::AiPrompt;
-        let (prompt_display, prompt_color) =
-            text_input_display(&self.ai_prompt, "输入问题，回车发送…", focused, false);
         let is_streaming = self.ai_active_request_id.is_some();
 
         div()
@@ -1116,26 +1114,7 @@ impl LiteConnectGpuiApp {
             .pt(px(8.0))
             .border_t_1()
             .border_color(border_subtle())
-            .child(
-                div()
-                    .id("ai-prompt-input")
-                    .flex_1()
-                    .min_h(px(34.0))
-                    .px(px(9.0))
-                    .py(px(6.0))
-                    .rounded(px(7.0))
-                    .bg(bg_secondary())
-                    .border_1()
-                    .border_color(if focused { accent() } else { border_subtle() })
-                    .cursor_text()
-                    .text_size(px(12.0))
-                    .text_color(prompt_color)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.active_field = ActiveInputField::AiPrompt;
-                        cx.notify();
-                    }))
-                    .child(prompt_display),
-            )
+            .child(div().flex_1().child(self.input_view(InputId::AiPrompt)))
             .child(
                 div()
                     .id("ai-send-or-stop")
@@ -1239,20 +1218,8 @@ impl LiteConnectGpuiApp {
             .border_1()
             .border_color(border_color())
             .child(proto_row)
-            .child(self.render_inline_field(
-                "地址",
-                &self.ai_profile.base_url,
-                "https://api.openai.com/v1",
-                ActiveInputField::AiBaseUrl,
-                cx,
-            ))
-            .child(self.render_inline_field(
-                "模型",
-                &self.ai_profile.model,
-                "gpt-4o-mini / claude-sonnet-4-6",
-                ActiveInputField::AiModel,
-                cx,
-            ))
+            .child(crate::ui::form_field("地址", self.input_view(InputId::AiBaseUrl)))
+            .child(crate::ui::form_field("模型", self.input_view(InputId::AiModel)))
             .child(self.render_ai_api_key_field(cx))
             .when(!self.ai_discovered_models.is_empty(), |d| {
                 d.child(model_chips)
@@ -1290,11 +1257,11 @@ impl LiteConnectGpuiApp {
                     ),
             )
             .child(
-                pill_btn("ai-save-cfg", "保存", true).on_click(cx.listener(|this, _, _, cx| {
+                pill_btn("ai-save-cfg", "保存", true).on_click(cx.listener(|this, _, window, cx| {
                     match this.backend.save_ai_profile(&this.ai_profile) {
                         Ok(()) => {
                             this.ai_show_config = false;
-                            this.active_field = ActiveInputField::AiPrompt;
+                            this.focus_input(InputId::AiPrompt, window, cx);
                             "AI 配置已保存".clone_into(&mut this.status_line);
                         }
                         Err(err) => {
@@ -1307,13 +1274,6 @@ impl LiteConnectGpuiApp {
     }
 
     fn render_ai_api_key_field(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let focused = self.active_field == ActiveInputField::AiApiKey;
-        let (display, color) = text_input_display(
-            &self.ai_profile.api_key,
-            "本地加密保存 (支持 Ctrl+V)",
-            focused,
-            !self.ai_reveal_key,
-        );
         let toggle_label = if self.ai_reveal_key {
             "隐藏"
         } else {
@@ -1326,34 +1286,13 @@ impl LiteConnectGpuiApp {
             .gap(px(6.0))
             .child(
                 div()
-                    .w(px(36.0))
-                    .text_size(px(11.0))
+                    .w(px(64.0))
+                    .flex_shrink_0()
+                    .text_size(px(12.0))
                     .text_color(text_secondary())
                     .child("密钥"),
             )
-            .child(
-                div()
-                    .id("inline-f-AiApiKey")
-                    .flex_1()
-                    .h(px(26.0))
-                    .px(px(7.0))
-                    .flex()
-                    .items_center()
-                    .rounded(px(5.0))
-                    .bg(bg_secondary())
-                    .border_1()
-                    .border_color(if focused { accent() } else { border_subtle() })
-                    .cursor_text()
-                    .text_size(px(11.0))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_color(color)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.active_field = ActiveInputField::AiApiKey;
-                        cx.notify();
-                    }))
-                    .child(display),
-            )
+            .child(div().flex_1().child(self.input_view(InputId::AiApiKey)))
             .child(
                 div()
                     .id("ai-toggle-key-reveal")
@@ -1367,61 +1306,10 @@ impl LiteConnectGpuiApp {
                     .text_color(text_secondary())
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.ai_reveal_key = !this.ai_reveal_key;
+                        this.set_input_masked(InputId::AiApiKey, !this.ai_reveal_key, cx);
                         cx.notify();
                     }))
                     .child(toggle_label),
-            )
-    }
-
-    pub(crate) fn render_inline_field(
-        &self,
-        label: &str,
-        value: &str,
-        placeholder: &str,
-        field: ActiveInputField,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let focused = self.active_field == field;
-        let masked = match field {
-            ActiveInputField::AiApiKey => !self.ai_reveal_key,
-            ActiveInputField::ModalPassword | ActiveInputField::DbModalPassword => true,
-            _ => false,
-        };
-        let (display, color) = text_input_display(value, placeholder, focused, masked);
-
-        div()
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .child(
-                div()
-                    .w(px(36.0))
-                    .text_size(px(11.0))
-                    .text_color(text_secondary())
-                    .child(label.to_owned()),
-            )
-            .child(
-                div()
-                    .id(SharedString::from(format!("inline-f-{field:?}")))
-                    .flex_1()
-                    .h(px(26.0))
-                    .px(px(7.0))
-                    .flex()
-                    .items_center()
-                    .rounded(px(5.0))
-                    .bg(bg_secondary())
-                    .border_1()
-                    .border_color(if focused { accent() } else { border_subtle() })
-                    .cursor_text()
-                    .text_size(px(11.0))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_color(color)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.active_field = field;
-                        cx.notify();
-                    }))
-                    .child(display),
             )
     }
 }

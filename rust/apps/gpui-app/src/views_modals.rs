@@ -1,10 +1,11 @@
-use crate::app::{ActiveInputField, COLOR_TAG_SWATCHES, LiteConnectGpuiApp, SftpEditorModal};
+use crate::app::{COLOR_TAG_SWATCHES, LiteConnectGpuiApp, SftpEditorModal};
 use crate::backend::PendingHostKey;
+use crate::inputs::InputId;
 use crate::theme::{
     accent, accent_hover, accent_text, bg_active_pill, bg_primary, bg_secondary, bg_tertiary,
     border_color, border_subtle, danger, text_primary, text_secondary, warning,
 };
-use gpui::{Context, SharedString, div, prelude::*, px, rgb, svg};
+use gpui::{Context, div, prelude::*, px, rgb, svg};
 use lc_protocol::SshConnectRequest;
 
 impl LiteConnectGpuiApp {
@@ -14,12 +15,6 @@ impl LiteConnectGpuiApp {
         ed: &SftpEditorModal,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let focused = self.active_field == ActiveInputField::SftpEditor;
-        let display = if focused {
-            format!("{}|", ed.content)
-        } else {
-            ed.content.clone()
-        };
         let sid = ed.session_id.clone();
         let path = ed.path.clone();
         let rev = ed.revision.clone();
@@ -69,24 +64,11 @@ impl LiteConnectGpuiApp {
                     )
                     .child(
                         div()
-                            .id("sftp-editor-body")
+                            .flex()
+                            .flex_col()
                             .flex_1()
-                            .p(px(10.0))
-                            .rounded(px(8.0))
-                            .bg(bg_secondary())
-                            .border_1()
-                            .border_color(if focused { accent() } else { border_subtle() })
-                            .font_family("Cascadia Mono")
-                            .text_size(px(12.5))
-                            .line_height(px(18.0))
-                            .text_color(text_primary())
-                            .overflow_y_scroll()
-                            .cursor_text()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.active_field = ActiveInputField::SftpEditor;
-                                cx.notify();
-                            }))
-                            .child(display),
+                            .overflow_hidden()
+                            .child(self.input_view(InputId::SftpEditor)),
                     )
                     .child(
                         div()
@@ -103,9 +85,9 @@ impl LiteConnectGpuiApp {
                                     .cursor_pointer()
                                     .text_size(px(12.0))
                                     .text_color(text_primary())
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                    .on_click(cx.listener(|this, _, window, cx| {
                                         this.sftp_editor = None;
-                                        this.active_field = ActiveInputField::None;
+                                        this.blur_inputs(window, cx);
                                         cx.notify();
                                     }))
                                     .child("关闭"),
@@ -142,7 +124,6 @@ impl LiteConnectGpuiApp {
 
     #[allow(clippy::too_many_lines)]
     pub(crate) fn render_connection_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let masked_pw = "•".repeat(self.conn_modal.password.chars().count());
         let modal_title = if self.conn_modal.editing_id.is_some() {
             "编辑 SSH 连接"
         } else {
@@ -173,56 +154,12 @@ impl LiteConnectGpuiApp {
                             .text_color(text_primary())
                             .child(modal_title),
                     )
-                    .child(self.render_modal_field(
-                        "名称",
-                        &self.conn_modal.name,
-                        "如 生产 Web 节点",
-                        ActiveInputField::ModalName,
-                        cx,
-                    ))
-                    .child(self.render_modal_field(
-                        "主机",
-                        &self.conn_modal.host,
-                        "IP 或域名",
-                        ActiveInputField::ModalHost,
-                        cx,
-                    ))
-                    .child(self.render_modal_field(
-                        "端口",
-                        &self.conn_modal.port,
-                        "22",
-                        ActiveInputField::ModalPort,
-                        cx,
-                    ))
-                    .child(self.render_modal_field(
-                        "用户名",
-                        &self.conn_modal.username,
-                        "root",
-                        ActiveInputField::ModalUsername,
-                        cx,
-                    ))
-                    .child(self.render_modal_field(
-                        "密码",
-                        &masked_pw,
-                        if self.conn_modal.editing_id.is_some() {
-                            "留空保留已保存密码"
-                        } else {
-                            "本地加密保存 (支持 Ctrl+V)"
-                        },
-                        ActiveInputField::ModalPassword,
-                        cx,
-                    ))
-                    .child(self.render_modal_field(
-                        "私钥",
-                        if self.conn_modal.private_key.is_empty() {
-                            ""
-                        } else {
-                            "已粘贴私钥内容"
-                        },
-                        "可选，粘贴 OpenSSH / PEM 私钥 (Ctrl+V)",
-                        ActiveInputField::ModalPrivateKey,
-                        cx,
-                    ))
+                    .child(crate::ui::form_field("名称", self.input_view(InputId::ModalName)))
+                    .child(crate::ui::form_field("主机", self.input_view(InputId::ModalHost)))
+                    .child(crate::ui::form_field("端口", self.input_view(InputId::ModalPort)))
+                    .child(crate::ui::form_field("用户名", self.input_view(InputId::ModalUsername)))
+                    .child(crate::ui::form_field("密码", self.input_view(InputId::ModalPassword)))
+                    .child(crate::ui::form_field("私钥", self.input_view(InputId::ModalPrivateKey)))
                     .child({
                         let mut grp_row = div().flex().flex_wrap().items_center().gap(px(5.0));
                         let none_sel = self.conn_modal.group_id.is_none();
@@ -320,13 +257,7 @@ impl LiteConnectGpuiApp {
                             )
                             .child(swatch_row)
                     })
-                    .child(self.render_modal_field(
-                        "备注",
-                        &self.conn_modal.note,
-                        "可选备注说明",
-                        ActiveInputField::ModalNote,
-                        cx,
-                    ))
+                    .child(crate::ui::form_field("备注", self.input_view(InputId::ModalNote)))
                     .child(
                         div()
                             .flex()
@@ -399,9 +330,9 @@ impl LiteConnectGpuiApp {
                                             .cursor_pointer()
                                             .text_size(px(12.5))
                                             .text_color(text_primary())
-                                            .on_click(cx.listener(|this, _, _, cx| {
+                                            .on_click(cx.listener(|this, _, window, cx| {
                                                 this.conn_modal.open = false;
-                                                this.active_field = ActiveInputField::None;
+                                                this.blur_inputs(window, cx);
                                                 cx.notify();
                                             }))
                                             .child("取消"),
@@ -425,65 +356,6 @@ impl LiteConnectGpuiApp {
                                     ),
                             ),
                     ),
-            )
-    }
-
-    pub(crate) fn render_modal_field(
-        &self,
-        label: &str,
-        value: &str,
-        placeholder: &str,
-        field: ActiveInputField,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let focused = self.active_field == field;
-        let display = if value.is_empty() {
-            if focused {
-                "|".to_owned()
-            } else {
-                placeholder.to_owned()
-            }
-        } else if focused {
-            format!("{value}|")
-        } else {
-            value.to_owned()
-        };
-
-        div()
-            .flex()
-            .items_center()
-            .gap(px(10.0))
-            .child(
-                div()
-                    .w(px(64.0))
-                    .text_size(px(12.0))
-                    .text_color(text_secondary())
-                    .child(label.to_owned()),
-            )
-            .child(
-                div()
-                    .id(SharedString::from(format!("modal-f-{label}")))
-                    .flex_1()
-                    .h(px(30.0))
-                    .px(px(9.0))
-                    .flex()
-                    .items_center()
-                    .rounded(px(6.0))
-                    .bg(bg_secondary())
-                    .border_1()
-                    .border_color(if focused { accent() } else { border_subtle() })
-                    .cursor_text()
-                    .text_size(px(12.5))
-                    .text_color(if value.is_empty() && !focused {
-                        text_secondary()
-                    } else {
-                        text_primary()
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.active_field = field;
-                        cx.notify();
-                    }))
-                    .child(display),
             )
     }
 

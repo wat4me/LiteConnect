@@ -1,4 +1,5 @@
-use crate::app::{ActiveInputField, AppMode, LiteConnectGpuiApp};
+use crate::app::{AppMode, LiteConnectGpuiApp};
+use crate::inputs::InputId;
 use crate::theme::{
     THEMES, accent, accent_text, bg_active_pill, bg_hover, bg_panel, bg_primary, bg_secondary,
     bg_tertiary, border_color, border_subtle, current_theme, danger, icon_muted, set_theme_by_id,
@@ -1141,18 +1142,6 @@ impl LiteConnectGpuiApp {
     #[allow(clippy::too_many_lines)]
     pub(crate) fn render_jump_palette(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let q = self.jump_query.trim().to_lowercase();
-        let focused = self.active_field == ActiveInputField::JumpSearch;
-        let query_txt = if self.jump_query.is_empty() {
-            if focused {
-                "|".to_owned()
-            } else {
-                "搜索连接、打开的会话或页面… (Esc 关闭)".to_owned()
-            }
-        } else if focused {
-            format!("{}|", self.jump_query)
-        } else {
-            self.jump_query.clone()
-        };
 
         let mut results = div()
             .id("jump-results-scroll")
@@ -1186,10 +1175,11 @@ impl LiteConnectGpuiApp {
                     .rounded(px(6.0))
                     .cursor_pointer()
                     .hover(|s| s.bg(bg_hover()))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         this.jump_open = false;
                         this.jump_query.clear();
-                        this.active_field = ActiveInputField::None;
+                        this.set_input_value(InputId::JumpSearch, "", cx);
+                        this.blur_inputs(window, cx);
                         this.show_settings = false;
                         "正在建立 SSH 连接…".clone_into(&mut this.status_line);
                         this.backend.connect_saved(cid.clone(), 120, 36);
@@ -1258,10 +1248,11 @@ impl LiteConnectGpuiApp {
                     .rounded(px(6.0))
                     .cursor_pointer()
                     .hover(|s| s.bg(bg_hover()))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         this.jump_open = false;
                         this.jump_query.clear();
-                        this.active_field = ActiveInputField::None;
+                        this.set_input_value(InputId::JumpSearch, "", cx);
+                        this.blur_inputs(window, cx);
                         action(this);
                         cx.notify();
                     }))
@@ -1300,40 +1291,7 @@ impl LiteConnectGpuiApp {
                     .border_1()
                     .border_color(border_color())
                     .shadow_lg()
-                    .child(
-                        div()
-                            .id("jump-input")
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .px(px(10.0))
-                            .py(px(8.0))
-                            .rounded(px(8.0))
-                            .bg(bg_secondary())
-                            .border_1()
-                            .border_color(accent())
-                            .cursor_text()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.active_field = ActiveInputField::JumpSearch;
-                                cx.notify();
-                            }))
-                            .child(
-                                svg()
-                                    .path("icons/search.svg")
-                                    .size(px(14.0))
-                                    .text_color(icon_muted()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(13.0))
-                                    .text_color(if self.jump_query.is_empty() && !focused {
-                                        text_secondary()
-                                    } else {
-                                        text_primary()
-                                    })
-                                    .child(query_txt),
-                            ),
-                    )
+                    .child(self.input_view(InputId::JumpSearch))
                     .child(results),
             )
     }

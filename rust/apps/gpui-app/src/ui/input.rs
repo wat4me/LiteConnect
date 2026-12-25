@@ -13,17 +13,21 @@ use std::ops::Range;
 pub enum TextInputEvent {
     Change(String),
     Submit(String),
+    Tab,
     Escape,
 }
 
 /// Reusable GPUI text input with native IME (`EntityInputHandler`), cursor movement,
-/// selection, copy/cut/paste, optional leading icon, and clear button.
+/// selection, copy/cut/paste, optional leading icon, clear button, and multiline mode.
 #[allow(clippy::struct_excessive_bools)]
 pub struct TextInput {
     focus_handle: FocusHandle,
     value: String,
     placeholder: SharedString,
     masked: bool,
+    multiline: bool,
+    fill_height: bool,
+    custom_height: Option<f32>,
     selected_range: Range<usize>,
     marked_range: Option<Range<usize>>,
     leading_icon: Option<&'static str>,
@@ -40,6 +44,9 @@ impl TextInput {
             value: String::new(),
             placeholder: placeholder.into(),
             masked: false,
+            multiline: false,
+            fill_height: false,
+            custom_height: None,
             selected_range: 0..0,
             marked_range: None,
             leading_icon: None,
@@ -57,6 +64,24 @@ impl TextInput {
 
     pub fn with_masked(mut self, masked: bool) -> Self {
         self.masked = masked;
+        self
+    }
+
+    pub fn with_multiline(mut self, multiline: bool) -> Self {
+        self.multiline = multiline;
+        if multiline {
+            self.clearable = false;
+        }
+        self
+    }
+
+    pub fn with_height(mut self, height: f32) -> Self {
+        self.custom_height = Some(height);
+        self
+    }
+
+    pub fn with_fill_height(mut self, fill: bool) -> Self {
+        self.fill_height = fill;
         self
     }
 
@@ -87,6 +112,24 @@ impl TextInput {
         cx.notify();
     }
 
+    pub fn set_masked(&mut self, masked: bool, cx: &mut Context<Self>) {
+        self.masked = masked;
+        cx.notify();
+    }
+
+    pub fn set_placeholder(
+        &mut self,
+        placeholder: impl Into<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        self.placeholder = placeholder.into();
+        cx.notify();
+    }
+
+    pub fn is_focused(&self, window: &Window) -> bool {
+        self.focus_handle.is_focused(window)
+    }
+
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_handle.focus(window, cx);
     }
@@ -115,7 +158,19 @@ impl TextInput {
             cx.stop_propagation();
             return;
         }
+        if ks.key == "tab" {
+            cx.emit(TextInputEvent::Tab);
+            cx.stop_propagation();
+            return;
+        }
         if ks.key == "enter" {
+            if self.multiline && !ks.modifiers.control {
+                self.apply_replace(None, "\n", false);
+                cx.emit(TextInputEvent::Change(self.value.clone()));
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
             cx.emit(TextInputEvent::Submit(self.value.clone()));
             cx.stop_propagation();
             return;
@@ -158,7 +213,11 @@ impl TextInput {
             }
             if ks.key.eq_ignore_ascii_case("v") {
                 if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
-                    let cleaned = text.replace(['\r', '\n'], "");
+                    let cleaned = if self.multiline {
+                        text.replace("\r\n", "\n").replace('\r', "\n")
+                    } else {
+                        text.replace(['\r', '\n'], "")
+                    };
                     self.replace_text_in_range(None, &cleaned, window, cx);
                 }
                 cx.stop_propagation();
@@ -348,7 +407,11 @@ impl EntityInputHandler for TextInput {
         cx: &mut Context<Self>,
     ) {
         let byte_range = range_utf16.map(|r| range_from_utf16(&self.value, &r));
-        let cleaned = new_text.replace(['\r', '\n'], "");
+        let cleaned = if self.multiline {
+            new_text.replace("\r\n", "\n").replace('\r', "\n")
+        } else {
+            new_text.replace(['\r', '\n'], "")
+        };
         self.apply_replace(byte_range, &cleaned, false);
         cx.emit(TextInputEvent::Change(self.value.clone()));
         cx.notify();
@@ -420,12 +483,16 @@ impl Render for TextInput {
         let has_value = !self.value.is_empty();
         let display = self.display_text();
         let show_placeholder = display.is_empty();
-        let height = if self.compact { 26.0 } else { 30.0 };
+        let height = self
+            .custom_height
+            .unwrap_or(if self.compact { 26.0 } else { 30.0 });
         let font_sz = if self.compact { 11.5 } else { 12.0 };
         let view_entity = cx.entity();
         let focus_handle = self.focus_handle.clone();
 
-        let text_content = if show_placeholder {
+        let text_content = if self.multiline {
+            self.render_multiline_content(focused, &display)
+        } else if show_placeholder {
             div()
                 .flex()
                 .items_center()
@@ -496,11 +563,14 @@ impl Render for TextInput {
         div()
             .relative()
             .flex()
-            .items_center()
+            .when(self.multiline, gpui::Styled::items_start)
+            .when(!self.multiline, gpui::Styled::items_center)
             .gap(px(6.0))
             .w_full()
-            .h(px(height))
+            .when(self.fill_height, gpui::Styled::flex_1)
+            .when(!self.fill_height, |d| d.h(px(height)))
             .px(px(if self.compact { 7.0 } else { 9.0 }))
+            .when(self.multiline, |d| d.py(px(6.0)))
             .rounded(px(if self.compact { 6.0 } else { 7.0 }))
             .bg(bg_secondary())
             .border_1()
@@ -527,11 +597,15 @@ impl Render for TextInput {
             })
             .child(
                 div()
+                    .id("ui-input-scroll")
                     .flex_1()
-                    .flex()
-                    .items_center()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
+                    .when(self.multiline, |d| d.h_full().overflow_y_scroll())
+                    .when(!self.multiline, |d| {
+                        d.flex()
+                            .items_center()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                    })
                     .when(self.monospace, |d| d.font_family("Cascadia Mono"))
                     .text_size(px(font_sz))
                     .child(text_content),
@@ -560,6 +634,60 @@ impl Render for TextInput {
                         ),
                 )
             })
+    }
+}
+
+impl TextInput {
+    fn render_multiline_content(&self, focused: bool, display: &str) -> gpui::AnyElement {
+        if display.is_empty() {
+            return div()
+                .flex()
+                .items_center()
+                .when(focused, |d| {
+                    d.child(div().w(px(1.5)).h(px(14.0)).bg(accent()).mr(px(1.0)))
+                })
+                .child(
+                    div()
+                        .text_color(text_secondary())
+                        .child(self.placeholder.clone()),
+                )
+                .into_any_element();
+        }
+        let cursor = clamp_char_boundary(display, self.selected_range.end);
+        let mut col = div().flex().flex_col().w_full().gap(px(1.0));
+        let mut byte_pos = 0usize;
+        for line in display.split('\n') {
+            let line_end = byte_pos + line.len();
+            let has_caret = focused && cursor >= byte_pos && cursor <= line_end;
+            if has_caret {
+                let rel = clamp_char_boundary(line, cursor - byte_pos);
+                let before = line[..rel].to_owned();
+                let after = line[rel..].to_owned();
+                col = col.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .min_h(px(16.0))
+                        .text_color(text_primary())
+                        .when(!before.is_empty(), |d| d.child(before))
+                        .child(div().w(px(1.5)).h(px(14.0)).bg(accent()))
+                        .when(!after.is_empty(), |d| d.child(after)),
+                );
+            } else {
+                col = col.child(
+                    div()
+                        .min_h(px(16.0))
+                        .text_color(text_primary())
+                        .child(if line.is_empty() {
+                            " ".to_owned()
+                        } else {
+                            line.to_owned()
+                        }),
+                );
+            }
+            byte_pos = line_end + 1;
+        }
+        col.into_any_element()
     }
 }
 
@@ -674,5 +802,14 @@ mod tests {
         let next = next_char_boundary(&buf, left);
         buf.replace_range(left..next, "");
         assert_eq!(buf, "hell");
+    }
+
+    #[test]
+    fn normalizes_multiline_paste_newlines() {
+        let raw = "line1\r\nline2\rline3\nline4";
+        let multi = raw.replace("\r\n", "\n").replace('\r', "\n");
+        assert_eq!(multi, "line1\nline2\nline3\nline4");
+        let single = raw.replace(['\r', '\n'], "");
+        assert_eq!(single, "line1line2line3line4");
     }
 }

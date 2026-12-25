@@ -1,4 +1,5 @@
-use crate::app::{ActiveInputField, ConnTestBadge, GroupFilter, LiteConnectGpuiApp};
+use crate::app::{ConnTestBadge, GroupFilter, LiteConnectGpuiApp};
+use crate::inputs::InputId;
 use crate::theme::{
     accent, accent_hover, accent_text, bg_active_pill, bg_hover, bg_panel, bg_primary,
     bg_secondary, bg_tertiary, border_color, border_subtle, danger, icon_muted, success,
@@ -368,7 +369,7 @@ impl LiteConnectGpuiApp {
             );
 
         // Native IME Group search box (`ui::TextInput`).
-        let group_search_box = div().mb(px(6.0)).child(self.group_search_input.clone());
+        let group_search_box = div().mb(px(6.0)).child(self.input_view(InputId::GroupSearch));
 
         let mut scroll_col = div()
             .id("conn-group-panel-scroll")
@@ -503,14 +504,19 @@ impl LiteConnectGpuiApp {
                         .cursor_pointer()
                         .hover(|s| s.bg(bg_active_pill()))
                         .tooltip(make_tooltip("新建分组"))
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_click(cx.listener(|this, _, window, cx| {
                             this.new_group_parent_id = None;
                             this.new_group_open = !this.new_group_open;
-                            this.active_field = if this.new_group_open {
-                                ActiveInputField::NewGroup
+                            if this.new_group_open {
+                                this.set_input_placeholder(
+                                    InputId::GroupNew,
+                                    "分组名称，回车确认…",
+                                    cx,
+                                );
+                                this.focus_input(InputId::GroupNew, window, cx);
                             } else {
-                                ActiveInputField::None
-                            };
+                                this.blur_inputs(window, cx);
+                            }
                             cx.notify();
                         }))
                         .child(
@@ -523,46 +529,10 @@ impl LiteConnectGpuiApp {
         );
 
         if self.new_group_open {
-            let focused = self.active_field == ActiveInputField::NewGroup;
-            let parent_hint = self
-                .new_group_parent_id
-                .as_deref()
-                .and_then(|pid| self.groups.iter().find(|g| g.id == pid))
-                .map(|g| format!("子分组 ({})：", g.name));
-            let txt = if self.new_group_name.is_empty() {
-                if focused {
-                    "|".to_owned()
-                } else {
-                    parent_hint
-                        .unwrap_or_else(|| "分组名称，回车确认…".to_owned())
-                }
-            } else if focused {
-                format!("{}|", self.new_group_name)
-            } else {
-                self.new_group_name.clone()
-            };
             scroll_col = scroll_col.child(
                 div()
-                    .id("new-group-input")
                     .mb(px(4.0))
-                    .px(px(8.0))
-                    .py(px(5.0))
-                    .rounded(px(6.0))
-                    .bg(bg_secondary())
-                    .border_1()
-                    .border_color(if focused { accent() } else { border_subtle() })
-                    .cursor_text()
-                    .text_size(px(11.5))
-                    .text_color(if self.new_group_name.is_empty() && !focused {
-                        text_secondary()
-                    } else {
-                        text_primary()
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.active_field = ActiveInputField::NewGroup;
-                        cx.notify();
-                    }))
-                    .child(txt),
+                    .child(self.input_view(InputId::GroupNew)),
             );
         }
 
@@ -683,14 +653,7 @@ impl LiteConnectGpuiApp {
                         .child(if is_renaming {
                             div()
                                 .flex_1()
-                                .px(px(4.0))
-                                .rounded(px(4.0))
-                                .bg(bg_primary())
-                                .border_1()
-                                .border_color(accent())
-                                .text_size(px(11.5))
-                                .text_color(text_primary())
-                                .child(format!("{}|", self.group_rename_draft))
+                                .child(self.input_view(InputId::GroupRename))
                                 .into_any_element()
                         } else {
                             div()
@@ -730,12 +693,18 @@ impl LiteConnectGpuiApp {
                                 .rounded(px(4.0))
                                 .hover(|s| s.bg(bg_active_pill()))
                                 .tooltip(make_tooltip("新建子分组"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
+                                .on_click(cx.listener(move |this, _, window, cx| {
                                     cx.stop_propagation();
                                     this.new_group_parent_id = Some(gid_sub.clone());
                                     this.new_group_open = true;
                                     this.new_group_name.clear();
-                                    this.active_field = ActiveInputField::NewGroup;
+                                    this.set_input_value(InputId::GroupNew, "", cx);
+                                    this.set_input_placeholder(
+                                        InputId::GroupNew,
+                                        "子分组名称，回车确认…",
+                                        cx,
+                                    );
+                                    this.focus_input(InputId::GroupNew, window, cx);
                                     cx.notify();
                                 }))
                                 .child(
@@ -920,7 +889,7 @@ impl LiteConnectGpuiApp {
                                 .text_color(accent())
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.search_query.clear();
-                                    this.conn_search_input.update(cx, |i, cx| i.set_value("", cx));
+                                    this.set_input_value(InputId::ConnSearch, "", cx);
                                     this.conn_color_filter = None;
                                     cx.notify();
                                 }))
@@ -1116,8 +1085,10 @@ impl LiteConnectGpuiApp {
                             .cursor_pointer()
                             .text_size(px(12.5))
                             .text_color(accent_text())
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_new_conn_modal();
+                                this.sync_conn_modal_inputs(cx);
+                                this.focus_input(InputId::ModalName, window, cx);
                                 cx.notify();
                             }))
                             .child(
@@ -1135,7 +1106,7 @@ impl LiteConnectGpuiApp {
             .flex_1()
             .min_w(px(190.0))
             .max_w(px(340.0))
-            .child(self.conn_search_input.clone());
+            .child(self.input_view(InputId::ConnSearch));
 
         let mut sort_pills = div()
             .flex()
@@ -1586,8 +1557,10 @@ impl LiteConnectGpuiApp {
                         .cursor_pointer()
                         .text_size(px(12.5))
                         .text_color(accent_text())
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_click(cx.listener(|this, _, window, cx| {
                             this.open_new_conn_modal();
+                            this.sync_conn_modal_inputs(cx);
+                            this.focus_input(InputId::ModalName, window, cx);
                             cx.notify();
                         }))
                         .child(
@@ -1910,9 +1883,11 @@ impl LiteConnectGpuiApp {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                         cx.stop_propagation();
                     })
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         this.conn_context_menu = None;
                         this.open_edit_conn_modal(&conn_for_edit);
+                        this.sync_conn_modal_inputs(cx);
+                        this.focus_input(InputId::ModalName, window, cx);
                         cx.notify();
                     }))
                     .child(
@@ -2214,9 +2189,11 @@ impl LiteConnectGpuiApp {
                 "icons/edit.svg",
                 "编辑",
                 false,
-                cx.listener(move |this, _, _, cx| {
+                cx.listener(move |this, _, window, cx| {
                     this.conn_context_menu = None;
                     this.open_edit_conn_modal(&conn_for_edit);
+                    this.sync_conn_modal_inputs(cx);
+                    this.focus_input(InputId::ModalName, window, cx);
                     cx.notify();
                 }),
             ))
@@ -2414,12 +2391,14 @@ impl LiteConnectGpuiApp {
                 "icons/plus.svg",
                 "新建子分组",
                 false,
-                cx.listener(move |this, _, _, cx| {
+                cx.listener(move |this, _, window, cx| {
                     this.group_context_menu = None;
                     this.new_group_parent_id = Some(gid_sub.clone());
                     this.new_group_open = true;
                     this.new_group_name.clear();
-                    this.active_field = ActiveInputField::NewGroup;
+                    this.set_input_value(InputId::GroupNew, "", cx);
+                    this.set_input_placeholder(InputId::GroupNew, "子分组名称，回车确认…", cx);
+                    this.focus_input(InputId::GroupNew, window, cx);
                     cx.notify();
                 }),
             ))
@@ -2428,11 +2407,12 @@ impl LiteConnectGpuiApp {
                 "icons/edit.svg",
                 "重命名分组",
                 false,
-                cx.listener(move |this, _, _, cx| {
+                cx.listener(move |this, _, window, cx| {
                     this.group_context_menu = None;
                     this.group_rename_id = Some(gid_ren.clone());
                     this.group_rename_draft.clone_from(&gname_ren);
-                    this.active_field = ActiveInputField::GroupRename;
+                    this.set_input_value(InputId::GroupRename, gname_ren.clone(), cx);
+                    this.focus_input(InputId::GroupRename, window, cx);
                     cx.notify();
                 }),
             ))

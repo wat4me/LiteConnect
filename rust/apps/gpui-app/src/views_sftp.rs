@@ -1,4 +1,5 @@
-use crate::app::{ActiveInputField, LiteConnectGpuiApp, fmt_bytes};
+use crate::app::{LiteConnectGpuiApp, fmt_bytes};
+use crate::inputs::InputId;
 use crate::theme::{
     accent, accent_hover, accent_text, bg_active_pill, bg_hover, bg_primary, bg_secondary,
     bg_tertiary, border_color, border_subtle, danger, file_code, file_folder, icon_muted, success,
@@ -471,14 +472,14 @@ impl LiteConnectGpuiApp {
                             .when(self.sftp_search_open, |d| d.bg(bg_active_pill()))
                             .hover(|s| s.bg(bg_active_pill()))
                             .tooltip(make_tooltip("筛选文件"))
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_click(cx.listener(|this, _, window, cx| {
                                 this.sftp_tab = SftpSidebarTab::Files;
                                 this.sftp_search_open = !this.sftp_search_open;
-                                this.active_field = if this.sftp_search_open {
-                                    ActiveInputField::SftpFilter
+                                if this.sftp_search_open {
+                                    this.focus_input(InputId::SftpFilter, window, cx);
                                 } else {
-                                    ActiveInputField::None
-                                };
+                                    this.blur_inputs(window, cx);
+                                }
                                 cx.notify();
                             }))
                             .child(
@@ -600,14 +601,14 @@ impl LiteConnectGpuiApp {
                             .when(self.sftp_mkdir_open, |d| d.bg(bg_active_pill()))
                             .hover(|s| s.bg(bg_active_pill()))
                             .tooltip(make_tooltip("新建文件夹"))
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_click(cx.listener(|this, _, window, cx| {
                                 this.sftp_tab = SftpSidebarTab::Files;
                                 this.sftp_mkdir_open = !this.sftp_mkdir_open;
-                                this.active_field = if this.sftp_mkdir_open {
-                                    ActiveInputField::SftpMkdir
+                                if this.sftp_mkdir_open {
+                                    this.focus_input(InputId::SftpMkdir, window, cx);
                                 } else {
-                                    ActiveInputField::None
-                                };
+                                    this.blur_inputs(window, cx);
+                                }
                                 cx.notify();
                             }))
                             .child(
@@ -855,34 +856,9 @@ impl LiteConnectGpuiApp {
         let dir_for_edit = cur_dir.to_owned();
 
         let path_inner = if self.sftp_path_editing {
-            let focused = self.active_field == ActiveInputField::SftpPathInput;
-            let txt = if focused {
-                format!("{}|", self.sftp_path_draft)
-            } else {
-                self.sftp_path_draft.clone()
-            };
             div()
-                .id("sftp-path-edit-box")
                 .flex_1()
-                .h(px(24.0))
-                .px(px(6.0))
-                .flex()
-                .items_center()
-                .rounded(px(4.0))
-                .bg(bg_primary())
-                .border_1()
-                .border_color(accent())
-                .cursor_text()
-                .font_family("Cascadia Mono")
-                .text_size(px(11.0))
-                .text_color(text_primary())
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.active_field = ActiveInputField::SftpPathInput;
-                    cx.notify();
-                }))
-                .child(txt)
+                .child(self.input_view(InputId::SftpPath))
                 .into_any_element()
         } else {
             let crumbs = path_breadcrumbs(cur_dir);
@@ -899,27 +875,31 @@ impl LiteConnectGpuiApp {
                 .cursor_text()
                 .overflow_hidden()
                 .whitespace_nowrap()
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(cx.listener(move |this, _, window, cx| {
                     this.sftp_path_editing = true;
-                    if let Some(sess) = this.sessions.get(idx) {
-                        this.sftp_path_draft.clone_from(&sess.sftp_dir);
+                    let path = if let Some(sess) = this.sessions.get(idx) {
+                        sess.sftp_dir.clone()
                     } else {
-                        this.sftp_path_draft.clone_from(&dir_for_click);
-                    }
-                    this.active_field = ActiveInputField::SftpPathInput;
+                        dir_for_click.clone()
+                    };
+                    this.sftp_path_draft.clone_from(&path);
+                    this.set_input_value(InputId::SftpPath, path, cx);
+                    this.focus_input(InputId::SftpPath, window, cx);
                     cx.notify();
                 }))
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                         if ev.click_count >= 2 {
                             this.sftp_path_editing = true;
-                            if let Some(sess) = this.sessions.get(idx) {
-                                this.sftp_path_draft.clone_from(&sess.sftp_dir);
+                            let path = if let Some(sess) = this.sessions.get(idx) {
+                                sess.sftp_dir.clone()
                             } else {
-                                this.sftp_path_draft.clone_from(&dir_for_dbl);
-                            }
-                            this.active_field = ActiveInputField::SftpPathInput;
+                                dir_for_dbl.clone()
+                            };
+                            this.sftp_path_draft.clone_from(&path);
+                            this.set_input_value(InputId::SftpPath, path, cx);
+                            this.focus_input(InputId::SftpPath, window, cx);
                             cx.notify();
                         }
                     }),
@@ -1021,13 +1001,14 @@ impl LiteConnectGpuiApp {
                     .cursor_pointer()
                     .hover(|s| s.bg(bg_active_pill()))
                     .tooltip(make_tooltip("编辑路径"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         this.sftp_path_editing = !this.sftp_path_editing;
                         if this.sftp_path_editing {
                             this.sftp_path_draft.clone_from(&dir_for_edit);
-                            this.active_field = ActiveInputField::SftpPathInput;
+                            this.set_input_value(InputId::SftpPath, dir_for_edit.clone(), cx);
+                            this.focus_input(InputId::SftpPath, window, cx);
                         } else {
-                            this.active_field = ActiveInputField::None;
+                            this.blur_inputs(window, cx);
                         }
                         cx.notify();
                     }))
@@ -1289,7 +1270,7 @@ impl LiteConnectGpuiApp {
     }
 
     fn render_sftp_search_bar(&self, _cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        div().w_full().child(self.sftp_filter_input.clone())
+        div().w_full().child(self.input_view(InputId::SftpFilter))
     }
 
     #[allow(clippy::too_many_lines)]
@@ -2564,9 +2545,11 @@ impl LiteConnectGpuiApp {
                 "icons/edit.svg",
                 "重命名",
                 false,
-                cx.listener(move |this, _, _, cx| {
+                cx.listener(move |this, _, window, cx| {
                     this.sftp_context_menu = None;
                     this.open_sftp_rename(path_ren.clone(), name_ren.clone());
+                    this.set_input_value(InputId::SftpRename, name_ren.clone(), cx);
+                    this.focus_input(InputId::SftpRename, window, cx);
                     cx.notify();
                 }),
             ))

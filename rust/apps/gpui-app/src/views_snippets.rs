@@ -1,4 +1,5 @@
-use crate::app::{ActiveInputField, LiteConnectGpuiApp};
+use crate::app::LiteConnectGpuiApp;
+use crate::inputs::InputId;
 use crate::theme::{
     accent, bg_hover, bg_primary, bg_tertiary, border_color, border_subtle, danger, icon_muted,
     text_primary, text_secondary,
@@ -55,13 +56,13 @@ impl LiteConnectGpuiApp {
                     icon_muted(),
                 )
                 .tooltip(crate::ui::make_tooltip("新建命令片段"))
-                .on_click(cx.listener(|this, _, _, cx| {
+                .on_click(cx.listener(|this, _, window, cx| {
                     this.snippet_add_open = !this.snippet_add_open;
-                    this.active_field = if this.snippet_add_open {
-                        ActiveInputField::SnippetName
+                    if this.snippet_add_open {
+                        this.focus_input(InputId::SnippetName, window, cx);
                     } else {
-                        ActiveInputField::None
-                    };
+                        this.blur_inputs(window, cx);
+                    }
                     cx.notify();
                 })),
             );
@@ -78,20 +79,8 @@ impl LiteConnectGpuiApp {
                     .bg(bg_primary())
                     .border_1()
                     .border_color(border_color())
-                    .child(self.render_inline_field(
-                        "名称",
-                        &self.snippet_name_draft,
-                        "如 查看磁盘",
-                        ActiveInputField::SnippetName,
-                        cx,
-                    ))
-                    .child(self.render_inline_field(
-                        "命令",
-                        &self.snippet_cmd_draft,
-                        "如 df -h",
-                        ActiveInputField::SnippetCmd,
-                        cx,
-                    ))
+                    .child(crate::ui::form_field("名称", self.input_view(InputId::SnippetName)))
+                    .child(crate::ui::form_field("命令", self.input_view(InputId::SnippetCmd)))
                     .child(div().flex().justify_end().child(
                         pill_btn("snippet-save-btn", "保存", true).on_click(cx.listener(
                             |this, _, _, cx| {

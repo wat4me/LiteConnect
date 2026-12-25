@@ -1,10 +1,11 @@
-use crate::app::{ActiveInputField, LiteConnectGpuiApp};
+use crate::app::LiteConnectGpuiApp;
+use crate::inputs::InputId;
 use crate::theme::{
     accent, accent_hover, accent_text, bg_active_pill, bg_hover, bg_panel, bg_primary,
     bg_secondary, bg_tertiary, border_color, border_subtle, danger, icon_muted, success,
     text_primary, text_secondary, warning,
 };
-use crate::ui::{badge_pill, divider_h, icon_btn, modal_backdrop, pill_btn, text_input_display};
+use crate::ui::{badge_pill, divider_h, icon_btn, modal_backdrop, pill_btn};
 use gpui::{
     ClipboardItem, Context, MouseButton, MouseDownEvent, SharedString, div, prelude::*, px, rgb,
     svg,
@@ -330,68 +331,8 @@ impl LiteConnectGpuiApp {
     #[allow(clippy::too_many_lines)]
     fn render_db_nav_panel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let db_state = &self.db_ui;
-        let search_focused = self.active_field == ActiveInputField::DbNavSearch;
-        let (search_text, search_color) = text_input_display(
-            &db_state.nav_search,
-            "搜索连接、库或表…",
-            search_focused,
-            false,
-        );
         let search_q = db_state.nav_search.trim().to_lowercase();
-
-        let search_bar = div()
-            .flex()
-            .items_center()
-            .gap(px(5.0))
-            .h(px(26.0))
-            .px(px(7.0))
-            .rounded(px(5.0))
-            .bg(bg_secondary())
-            .border_1()
-            .border_color(if search_focused {
-                accent()
-            } else {
-                border_subtle()
-            })
-            .child(
-                svg()
-                    .path("icons/search.svg")
-                    .size(px(11.0))
-                    .text_color(text_secondary()),
-            )
-            .child(
-                div()
-                    .id("db-nav-search-input")
-                    .flex_1()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .cursor_text()
-                    .text_size(px(11.0))
-                    .text_color(search_color)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.active_field = ActiveInputField::DbNavSearch;
-                        cx.notify();
-                    }))
-                    .child(search_text),
-            )
-            .when(!db_state.nav_search.is_empty(), |d| {
-                d.child(
-                    icon_btn(
-                        "db-nav-search-clear",
-                        "icons/close.svg",
-                        16.0,
-                        10.0,
-                        false,
-                        text_secondary(),
-                    )
-                    .tooltip(crate::ui::make_tooltip("清空搜索"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.db_ui.nav_search.clear();
-                        cx.notify();
-                    })),
-                )
-            });
+        let search_bar = div().w_full().child(self.input_view(InputId::DbNavSearch));
 
         let mut tree = div()
             .id("db-left-scroll")
@@ -476,7 +417,7 @@ impl LiteConnectGpuiApp {
                                     username: "root".to_owned(),
                                     ..DbConnectionModal::default()
                                 };
-                                this.active_field = ActiveInputField::DbModalName;
+                                this.sync_db_modal_inputs(cx);
                                 cx.notify();
                             },
                         )),
@@ -605,7 +546,7 @@ impl LiteConnectGpuiApp {
                                 database: edit_cfg.database.clone().unwrap_or_default(),
                                 ssh_connection_id: edit_cfg.ssh_connection_id.clone(),
                             };
-                            this.active_field = ActiveInputField::DbModalName;
+                            this.sync_db_modal_inputs(cx);
                             cx.notify();
                         })),
                     )
@@ -872,15 +813,6 @@ impl LiteConnectGpuiApp {
 
     #[allow(clippy::too_many_lines)]
     fn render_db_sql_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let db_state = &self.db_ui;
-        let sql_focused = self.active_field == ActiveInputField::DbSql;
-        let (sql_display, sql_color) = text_input_display(
-            &db_state.sql_input,
-            "输入 SQL 语句，按 Ctrl+Enter 或点击执行…",
-            sql_focused,
-            false,
-        );
-
         div()
             .flex()
             .items_center()
@@ -889,31 +821,7 @@ impl LiteConnectGpuiApp {
             .bg(bg_secondary())
             .border_b_1()
             .border_color(border_subtle())
-            .child(
-                div()
-                    .id("db-sql-editor")
-                    .flex_1()
-                    .min_h(px(36.0))
-                    .px(px(10.0))
-                    .py(px(7.0))
-                    .rounded(px(7.0))
-                    .bg(bg_primary())
-                    .border_1()
-                    .border_color(if sql_focused {
-                        accent()
-                    } else {
-                        border_subtle()
-                    })
-                    .cursor_text()
-                    .font_family("Cascadia Mono")
-                    .text_size(px(12.5))
-                    .text_color(sql_color)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.active_field = ActiveInputField::DbSql;
-                        cx.notify();
-                    }))
-                    .child(sql_display),
-            )
+            .child(div().flex_1().child(self.input_view(InputId::DbSql)))
             .child(
                 div()
                     .id("db-run-sql-btn")
@@ -1136,15 +1044,6 @@ impl LiteConnectGpuiApp {
     }
 
     fn render_db_where_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let db_state = &self.db_ui;
-        let focused = self.active_field == ActiveInputField::DbTableFilter;
-        let (display, color) = text_input_display(
-            &db_state.table_filter,
-            "输入筛选条件，如 id > 10 AND status = 'active'",
-            focused,
-            false,
-        );
-
         div()
             .flex()
             .items_center()
@@ -1165,30 +1064,7 @@ impl LiteConnectGpuiApp {
                     .text_color(accent())
                     .child("WHERE"),
             )
-            .child(
-                div()
-                    .id("db-table-filter-input")
-                    .flex_1()
-                    .h(px(26.0))
-                    .px(px(8.0))
-                    .flex()
-                    .items_center()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .rounded(px(5.0))
-                    .bg(bg_primary())
-                    .border_1()
-                    .border_color(if focused { accent() } else { border_subtle() })
-                    .cursor_text()
-                    .font_family("Cascadia Mono")
-                    .text_size(px(11.5))
-                    .text_color(color)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.active_field = ActiveInputField::DbTableFilter;
-                        cx.notify();
-                    }))
-                    .child(display),
-            )
+            .child(div().flex_1().child(self.input_view(InputId::DbTableFilter)))
             .child(
                 pill_btn("db-table-filter-apply", "筛选", true).on_click(cx.listener(
                     |this, _, _, cx| {
@@ -1201,6 +1077,7 @@ impl LiteConnectGpuiApp {
                 pill_btn("db-table-filter-clear", "清除", false).on_click(cx.listener(
                     |this, _, _, cx| {
                         this.db_ui.table_filter.clear();
+                        this.set_input_value(InputId::DbTableFilter, "", cx);
                         this.db_ui.sort_col = None;
                         this.db_ui.sort_asc = true;
                         this.db_ui.preserve_table_on_next_result = false;
@@ -1219,13 +1096,6 @@ impl LiteConnectGpuiApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let db_state = &self.db_ui;
-        let focused = self.active_field == ActiveInputField::DbResultFilter;
-        let (display, color) = text_input_display(
-            &db_state.result_filter,
-            "在当前结果中快速筛选…",
-            focused,
-            false,
-        );
         let is_filtering = !db_state.result_filter.trim().is_empty();
 
         div()
@@ -1244,60 +1114,7 @@ impl LiteConnectGpuiApp {
                     .items_center()
                     .gap(px(6.0))
                     .flex_1()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(5.0))
-                            .w(px(260.0))
-                            .h(px(24.0))
-                            .px(px(7.0))
-                            .rounded(px(5.0))
-                            .bg(bg_primary())
-                            .border_1()
-                            .border_color(if focused { accent() } else { border_subtle() })
-                            .child(
-                                svg()
-                                    .path("icons/search.svg")
-                                    .size(px(11.0))
-                                    .text_color(text_secondary()),
-                            )
-                            .child(
-                                div()
-                                    .id("db-result-filter-input")
-                                    .flex_1()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .cursor_text()
-                                    .text_size(px(11.0))
-                                    .text_color(color)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.active_field = ActiveInputField::DbResultFilter;
-                                        cx.notify();
-                                    }))
-                                    .child(display),
-                            )
-                            .when(!db_state.result_filter.is_empty(), |d| {
-                                d.child(
-                                    icon_btn(
-                                        "db-result-filter-clear",
-                                        "icons/close.svg",
-                                        16.0,
-                                        10.0,
-                                        false,
-                                        text_secondary(),
-                                    )
-                                    .tooltip(crate::ui::make_tooltip("清空筛选"))
-                                    .on_click(cx.listener(
-                                        |this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            this.db_ui.result_filter.clear();
-                                            cx.notify();
-                                        },
-                                    )),
-                                )
-                            }),
-                    )
+                    .child(div().w(px(260.0)).child(self.input_view(InputId::DbResultFilter)))
                     .when(is_filtering, |d| {
                         d.child(
                             div()
@@ -1642,9 +1459,10 @@ impl LiteConnectGpuiApp {
                                     .items_center()
                                     .gap(px(6.0))
                                     .child(pill_btn(("db-hist-fill", hi), "填入", false).on_click(
-                                        cx.listener(move |this, _, _, cx| {
+                                        cx.listener(move |this, _, window, cx| {
                                             this.db_ui.sql_input.clone_from(&sql_fill);
-                                            this.active_field = ActiveInputField::DbSql;
+                                            this.set_input_value(InputId::DbSql, sql_fill.clone(), cx);
+                                            this.focus_input(InputId::DbSql, window, cx);
                                             "已填入历史 SQL".clone_into(&mut this.status_line);
                                             cx.notify();
                                         }),
@@ -1839,16 +1657,10 @@ impl LiteConnectGpuiApp {
     ) -> impl IntoElement + use<> {
         let m = &self.db_ui.modal;
         let is_editing = m.editing_id.is_some();
-        let masked_pw = "•".repeat(m.password.chars().count());
         let modal_title = if is_editing {
             "编辑数据库连接"
         } else {
             "新建数据库连接"
-        };
-        let pw_placeholder = if is_editing {
-            "留空保持原密码"
-        } else {
-            "本地加密保存"
         };
 
         let mut eng_row = div().flex().gap(px(6.0));
@@ -1918,48 +1730,12 @@ impl LiteConnectGpuiApp {
                         .child(modal_title),
                 )
                 .child(eng_row)
-                .child(self.render_modal_field(
-                    "名称",
-                    &m.name,
-                    "如 本地 MySQL",
-                    ActiveInputField::DbModalName,
-                    cx,
-                ))
-                .child(self.render_modal_field(
-                    "主机",
-                    &m.host,
-                    "127.0.0.1",
-                    ActiveInputField::DbModalHost,
-                    cx,
-                ))
-                .child(self.render_modal_field(
-                    "端口",
-                    &m.port,
-                    "3306",
-                    ActiveInputField::DbModalPort,
-                    cx,
-                ))
-                .child(self.render_modal_field(
-                    "用户名",
-                    &m.username,
-                    "root",
-                    ActiveInputField::DbModalUser,
-                    cx,
-                ))
-                .child(self.render_modal_field(
-                    "密码",
-                    &masked_pw,
-                    pw_placeholder,
-                    ActiveInputField::DbModalPassword,
-                    cx,
-                ))
-                .child(self.render_modal_field(
-                    "默认库",
-                    &m.database,
-                    "可选，如 app_db",
-                    ActiveInputField::DbModalDatabase,
-                    cx,
-                ))
+                .child(crate::ui::form_field("名称", self.input_view(InputId::DbModalName)))
+                .child(crate::ui::form_field("主机", self.input_view(InputId::DbModalHost)))
+                .child(crate::ui::form_field("端口", self.input_view(InputId::DbModalPort)))
+                .child(crate::ui::form_field("用户名", self.input_view(InputId::DbModalUser)))
+                .child(crate::ui::form_field("密码", self.input_view(InputId::DbModalPassword)))
+                .child(crate::ui::form_field("默认库", self.input_view(InputId::DbModalDatabase)))
                 .child(
                     div()
                         .id("db-tunnel-cycle")
@@ -2053,10 +1829,10 @@ impl LiteConnectGpuiApp {
                             .cursor_pointer()
                             .text_size(px(12.0))
                             .text_color(text_primary())
-                            .on_click(cx.listener(|this, _, _, cx| {
+                            .on_click(cx.listener(|this, _, window, cx| {
                                 this.db_ui.modal.open = false;
                                 this.db_ui.modal.editing_id = None;
-                                this.active_field = ActiveInputField::None;
+                                this.blur_inputs(window, cx);
                                 cx.notify();
                             }))
                             .child("取消"),

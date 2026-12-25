@@ -1,4 +1,5 @@
-use crate::app::{ActiveInputField, LiteConnectGpuiApp};
+use crate::app::LiteConnectGpuiApp;
+use crate::inputs::InputId;
 use crate::theme::{
     accent, accent_hover, accent_text, bg_active_pill, bg_hover, bg_panel, bg_primary,
     bg_secondary, bg_tertiary, border_color, border_subtle, danger, icon_muted, success,
@@ -76,19 +77,6 @@ fn build_mcp_snippet(tab: McpClientTab, url: &str, token: &str) -> String {
 impl LiteConnectGpuiApp {
     #[allow(clippy::too_many_lines)]
     pub(crate) fn render_batch_drawer(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let focused = self.active_field == ActiveInputField::BatchCommand;
-        let cmd_display = if self.batch_command.is_empty() {
-            if focused {
-                "|".to_owned()
-            } else {
-                "输入要批量执行的命令，如 uptime…".to_owned()
-            }
-        } else if focused {
-            format!("{}|", self.batch_command)
-        } else {
-            self.batch_command.clone()
-        };
-
         let mut target_list = div().flex().flex_wrap().gap(px(5.0));
         for (i, sess) in self.sessions.iter().enumerate() {
             let sid = sess.session_id.clone();
@@ -260,29 +248,7 @@ impl LiteConnectGpuiApp {
                     ),
             )
             .child(target_list)
-            .child(
-                div()
-                    .id("batch-cmd-input")
-                    .px(px(8.0))
-                    .py(px(7.0))
-                    .rounded(px(6.0))
-                    .bg(bg_secondary())
-                    .border_1()
-                    .border_color(if focused { accent() } else { border_subtle() })
-                    .cursor_text()
-                    .font_family("Cascadia Mono")
-                    .text_size(px(11.5))
-                    .text_color(if self.batch_command.is_empty() && !focused {
-                        text_secondary()
-                    } else {
-                        text_primary()
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.active_field = ActiveInputField::BatchCommand;
-                        cx.notify();
-                    }))
-                    .child(cmd_display),
-            )
+            .child(self.input_view(InputId::BatchCommand))
             .child(
                 div()
                     .id("batch-run-btn")
@@ -493,12 +459,6 @@ impl LiteConnectGpuiApp {
     #[allow(clippy::too_many_lines)]
     pub(crate) fn render_mcp_view_full(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let running = self.mcp_status.running;
-        let port_focused = self.active_field == ActiveInputField::McpPort;
-        let port_display = if port_focused {
-            format!("{}|", self.mcp_port_draft)
-        } else {
-            self.mcp_port_draft.clone()
-        };
 
         let active_client = self.mcp_client_tab;
         let (_, _, client_path) = MCP_CLIENTS
@@ -588,32 +548,7 @@ impl LiteConnectGpuiApp {
                                     .text_color(text_secondary())
                                     .child("监听端口"),
                             )
-                            .child(
-                                div()
-                                    .id("mcp-port-input")
-                                    .w(px(84.0))
-                                    .h(px(28.0))
-                                    .px(px(8.0))
-                                    .flex()
-                                    .items_center()
-                                    .rounded(px(6.0))
-                                    .bg(bg_secondary())
-                                    .border_1()
-                                    .border_color(if port_focused {
-                                        accent()
-                                    } else {
-                                        border_subtle()
-                                    })
-                                    .cursor_text()
-                                    .font_family("Cascadia Mono")
-                                    .text_size(px(12.0))
-                                    .text_color(text_primary())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.active_field = ActiveInputField::McpPort;
-                                        cx.notify();
-                                    }))
-                                    .child(port_display),
-                            )
+                            .child(div().w(px(84.0)).child(self.input_view(InputId::McpPort)))
                             .child(
                                 div()
                                     .id("mcp-toggle-btn")

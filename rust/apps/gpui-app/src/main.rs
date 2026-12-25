@@ -3,6 +3,7 @@
 mod app;
 mod assets;
 mod backend;
+mod inputs;
 mod pwd_tracker;
 mod terminal;
 mod theme;

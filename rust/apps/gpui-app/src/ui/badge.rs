@@ -56,6 +56,22 @@ pub fn divider_h() -> Div {
     div().h(px(1.0)).w_full().bg(border_subtle())
 }
 
+pub fn form_field(label: impl Into<SharedString>, input: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(10.0))
+        .child(
+            div()
+                .w(px(64.0))
+                .flex_shrink_0()
+                .text_size(px(12.0))
+                .text_color(text_secondary())
+                .child(label.into()),
+        )
+        .child(div().flex_1().overflow_hidden().child(input))
+}
+
 pub fn empty_state(
     icon: &'static str,
     title: impl Into<SharedString>,
