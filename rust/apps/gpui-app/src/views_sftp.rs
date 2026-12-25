@@ -474,12 +474,12 @@ impl LiteConnectGpuiApp {
                             .hover(|s| s.bg(bg_active_pill()))
                             .tooltip(make_tooltip("筛选文件"))
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.sftp_tab = SftpSidebarTab::Files;
-                                this.sftp_search_open = !this.sftp_search_open;
-                                if this.sftp_search_open {
-                                    this.focus_input(InputId::SftpFilter, window, cx);
+                                if this.sftp_search_open && this.sftp_tab == SftpSidebarTab::Files {
+                                    this.close_sftp_search(window, cx);
                                 } else {
-                                    this.blur_inputs(window, cx);
+                                    this.sftp_tab = SftpSidebarTab::Files;
+                                    this.sftp_search_open = true;
+                                    this.focus_input(InputId::SftpFilter, window, cx);
                                 }
                                 cx.notify();
                             }))
@@ -1270,8 +1270,35 @@ impl LiteConnectGpuiApp {
         box_el
     }
 
-    fn render_sftp_search_bar(&self, _cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        div().w_full().child(self.input_view(InputId::SftpFilter))
+    pub(crate) fn close_sftp_search(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        self.sftp_search_open = false;
+        self.sftp_filter_query.clear();
+        self.set_input_value(InputId::SftpFilter, "", cx);
+        self.sftp_scroll.scroll_to_top_of_item(0);
+        self.blur_inputs(window, cx);
+        cx.notify();
+    }
+
+    fn render_sftp_search_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        div()
+            .w_full()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(4.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(self.input_view(InputId::SftpFilter)),
+            )
+            .child(
+                crate::ui::IconButton::new("sftp-close-search", "icons/close.svg")
+                    .tooltip("关闭搜索 (Esc)")
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.close_sftp_search(window, cx)),
+                    ),
+            )
     }
 
     #[allow(clippy::too_many_lines)]
@@ -1284,7 +1311,11 @@ impl LiteConnectGpuiApp {
         let Some(sess) = self.sessions.get(idx) else {
             return div().flex_1().into_any_element();
         };
-        let filter = self.sftp_filter_query.trim().to_lowercase();
+        let filter = if self.sftp_search_open {
+            self.sftp_filter_query.trim().to_lowercase()
+        } else {
+            String::new()
+        };
         let mut flat: Vec<TreeFlatRow> = Vec::new();
         Self::flatten_sftp_tree(sess, "/", 0, &filter, &mut flat);
 
@@ -1296,7 +1327,9 @@ impl LiteConnectGpuiApp {
             match row {
                 TreeFlatRow::Entry { entry, .. } => {
                     if entry.is_dir {
-                        dir_count += 1;
+                        if filter.is_empty() || entry.name.to_lowercase().contains(&filter) {
+                            dir_count += 1;
+                        }
                     } else {
                         file_count += 1;
                         visible_files_vec.push(entry.clone());
@@ -1314,6 +1347,7 @@ impl LiteConnectGpuiApp {
         let drop_target_cur = cur_dir.to_owned();
         let mut list = div()
             .id("sftp-tree-scroll")
+            .track_scroll(&self.sftp_scroll)
             .flex()
             .flex_col()
             .flex_1()
@@ -1775,7 +1809,9 @@ impl LiteConnectGpuiApp {
             }
         }
 
-        let footer_text = if hidden_count > 0 {
+        let footer_text = if !filter.is_empty() {
+            format!("已展开目录中匹配 {} 项", dir_count + file_count)
+        } else if hidden_count > 0 {
             format!("{dir_count} 个目录 · {file_count} 个文件 (+{hidden_count}) · 拖入文件可上传")
         } else {
             format!("{dir_count} 个目录 · {file_count} 个文件 · 拖入文件可上传")
@@ -1855,7 +1891,11 @@ impl LiteConnectGpuiApp {
                 });
             }
             if expanded {
+                let children_start = out.len();
                 Self::flatten_sftp_tree(sess, &dir_norm, depth + 1, filter, out);
+                if !name_matches && out.len() == children_start {
+                    out.pop();
+                }
             }
         }
 

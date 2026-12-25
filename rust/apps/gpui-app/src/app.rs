@@ -136,6 +136,24 @@ pub(crate) struct OpenSession {
     pub(crate) docker_exec: Option<DockerExecPane>,
 }
 
+impl OpenSession {
+    fn search_terminal(&self) -> Option<&GpuiTerminal> {
+        if self.docker_selected {
+            self.docker_exec.as_ref().map(|exec| &exec.terminal)
+        } else {
+            Some(&self.terminal)
+        }
+    }
+
+    fn search_terminal_mut(&mut self) -> Option<&mut GpuiTerminal> {
+        if self.docker_selected {
+            self.docker_exec.as_mut().map(|exec| &mut exec.terminal)
+        } else {
+            Some(&mut self.terminal)
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct ConnectionModal {
     pub(crate) open: bool,
@@ -216,6 +234,8 @@ pub struct LiteConnectGpuiApp {
     pub(crate) term_search_open: bool,
     pub(crate) term_search_query: String,
     term_search_hits: Vec<crate::terminal::SearchHit>,
+    term_search_task: Option<gpui::Task<()>>,
+    pub(crate) sftp_scroll: gpui::ScrollHandle,
     term_search_idx: usize,
     // Per-connection test results
     pub(crate) conn_test_badges: HashMap<String, ConnTestBadge>,
@@ -424,6 +444,8 @@ impl LiteConnectGpuiApp {
             term_search_open: false,
             term_search_query: String::new(),
             term_search_hits: Vec::new(),
+            term_search_task: None,
+            sftp_scroll: gpui::ScrollHandle::new(),
             term_search_idx: 0,
             conn_test_badges: HashMap::new(),
             ai_profile,
@@ -1130,14 +1152,7 @@ impl LiteConnectGpuiApp {
                 && !self.show_settings
                 && self.active_session_idx.is_some()
             {
-                self.clear_term_matches();
-                self.term_search_open = !self.term_search_open;
-                if self.term_search_open {
-                    self.focus_input(InputId::TermSearch, window, cx);
-                } else {
-                    self.blur_inputs(window, cx);
-                }
-                cx.notify();
+                self.toggle_terminal_search(window, cx);
                 return;
             }
         }
@@ -1370,35 +1385,115 @@ impl LiteConnectGpuiApp {
         self.status_line = format!("正在向 {count} 个会话并发执行命令…");
     }
 
+    fn toggle_terminal_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.term_search_open = !self.term_search_open;
+        self.clear_term_matches();
+        if self.term_search_open {
+            self.focus_input(InputId::TermSearch, window, cx);
+        } else {
+            self.blur_inputs(window, cx);
+        }
+        cx.notify();
+    }
+
     pub(crate) fn clear_term_matches(&mut self) {
+        self.term_search_task = None;
         self.term_search_hits.clear();
         self.term_search_idx = 0;
+        self.invalidate_search_targets();
+    }
+
+    fn invalidate_search_targets(&mut self) {
         for s in &mut self.sessions {
             s.terminal.search_hit = None;
+            s.terminal.search_current = false;
+            if let Some(exec) = &mut s.docker_exec {
+                exec.terminal.search_hit = None;
+                exec.terminal.search_current = false;
+            }
         }
     }
 
-    pub(crate) fn run_term_search(&mut self) {
-        self.clear_term_matches();
-        self.step_term_search(true);
+    fn search_terminal_index(&self) -> Option<usize> {
+        let primary = self.active_session_idx?;
+        if self.sessions[primary].docker_selected {
+            Some(primary)
+        } else {
+            self.focused_idx()
+        }
+    }
+
+    // A new query cancels the previous timer. Waiting until after layout also avoids
+    // finding matches in the old terminal grid before the search bar takes space.
+    fn schedule_terminal_search(&mut self, cx: &mut Context<Self>) {
+        if !self.term_search_open
+            || self.term_search_query.trim().is_empty()
+            || self.term_search_task.is_some()
+            || self.home_active
+            || self.show_settings
+            || self.app_mode != AppMode::Ssh
+        {
+            return;
+        }
+        let Some(idx) = self.search_terminal_index() else {
+            return;
+        };
+        let Some(term) = self.sessions[idx].search_terminal() else {
+            return;
+        };
+        if term.search_current {
+            return;
+        }
+        self.term_search_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(110))
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.term_search_task = None;
+                app.refresh_term_search(false);
+                cx.notify();
+            });
+        }));
+    }
+
+    fn refresh_term_search(&mut self, last: bool) {
+        self.invalidate_search_targets();
+        let Some(idx) = self.search_terminal_index() else {
+            return;
+        };
+        let Some(term) = self.sessions[idx].search_terminal_mut() else {
+            return;
+        };
+        term.search_current = true;
+        self.term_search_hits = term.find_matches(&self.term_search_query);
+        let n = self.term_search_hits.len();
+        self.term_search_idx = if n == 0 {
+            0
+        } else if last {
+            n - 1
+        } else {
+            self.term_search_idx.min(n - 1)
+        };
+        if let Some(&hit) = self.term_search_hits.get(self.term_search_idx) {
+            term.show_match(hit);
+        }
     }
 
     pub(crate) fn step_term_search(&mut self, forward: bool) {
-        let Some(idx) = self.focused_idx() else {
+        self.term_search_task = None;
+        let Some(idx) = self.search_terminal_index() else {
             return;
         };
-        let term = &mut self.sessions[idx].terminal;
-        if self.term_search_hits.is_empty() || term.search_hit.is_none() {
-            self.term_search_hits = term.find_matches(&self.term_search_query);
-            let n = self.term_search_hits.len();
-            self.term_search_idx = if forward { 0 } else { n.saturating_sub(1) };
-            self.status_line = format!("找到 {n} 处匹配");
+        let Some(term) = self.sessions[idx].search_terminal_mut() else {
+            return;
+        };
+        let n = self.term_search_hits.len();
+        if n == 0 || term.search_hit.is_none() {
+            self.term_search_idx = 0;
+            self.refresh_term_search(!forward);
         } else {
-            let n = self.term_search_hits.len();
             self.term_search_idx = (self.term_search_idx + if forward { 1 } else { n - 1 }) % n;
-        }
-        if let Some(hit) = self.term_search_hits.get(self.term_search_idx) {
-            term.show_match(*hit);
+            term.show_match(self.term_search_hits[self.term_search_idx]);
         }
     }
 
@@ -3442,14 +3537,7 @@ impl LiteConnectGpuiApp {
                             .hover(|s| s.bg(bg_active_pill()))
                             .tooltip(make_tooltip("终端搜索 (Ctrl+F)"))
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.clear_term_matches();
-                                this.term_search_open = !this.term_search_open;
-                                if this.term_search_open {
-                                    this.focus_input(InputId::TermSearch, window, cx);
-                                } else {
-                                    this.blur_inputs(window, cx);
-                                }
-                                cx.notify();
+                                this.toggle_terminal_search(window, cx);
                             }))
                             .child(svg().path("icons/search.svg").size(px(12.0)).text_color(
                                 if self.term_search_open {
@@ -3533,7 +3621,7 @@ impl LiteConnectGpuiApp {
         } else {
             None
         };
-        let search_bar = if !docker_active && self.term_search_open {
+        let search_bar = if self.term_search_open {
             Some(self.render_term_search_bar(cx).into_any_element())
         } else {
             None
@@ -3560,8 +3648,18 @@ impl LiteConnectGpuiApp {
 
     #[allow(clippy::too_many_lines)]
     fn render_term_search_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let match_label = if self.term_search_hits.is_empty() {
+        let match_label = if self
+            .search_terminal_index()
+            .and_then(|idx| self.sessions[idx].search_terminal())
+            .is_none()
+        {
+            "请先打开容器终端".to_owned()
+        } else if self.term_search_query.trim().is_empty() {
             String::new()
+        } else if self.term_search_task.is_some() {
+            "搜索中…".to_owned()
+        } else if self.term_search_hits.is_empty() {
+            "无匹配".to_owned()
         } else {
             format!(
                 "{}/{}",
@@ -3571,6 +3669,8 @@ impl LiteConnectGpuiApp {
         };
         div()
             .flex()
+            .flex_shrink_0()
+            .w_full()
             .items_center()
             .justify_end()
             .gap(px(6.0))
@@ -3581,7 +3681,9 @@ impl LiteConnectGpuiApp {
             .border_color(border_subtle())
             .child(
                 div()
-                    .w(px(230.0))
+                    .flex_1()
+                    .min_w_0()
+                    .max_w(px(340.0))
                     .child(self.input_view(InputId::TermSearch)),
             )
             .when(!match_label.is_empty(), |d| {
@@ -3595,22 +3697,6 @@ impl LiteConnectGpuiApp {
             })
             .child(
                 div()
-                    .id("term-search-find")
-                    .px(px(7.0))
-                    .py(px(2.0))
-                    .rounded(px(4.0))
-                    .bg(accent())
-                    .cursor_pointer()
-                    .text_size(px(11.0))
-                    .text_color(accent_text())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.run_term_search();
-                        cx.notify();
-                    }))
-                    .child("查找"),
-            )
-            .child(
-                div()
                     .id("term-search-prev")
                     .px(px(6.0))
                     .py(px(2.0))
@@ -3619,10 +3705,12 @@ impl LiteConnectGpuiApp {
                     .cursor_pointer()
                     .text_size(px(11.0))
                     .text_color(text_primary())
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.focus_input(InputId::TermSearch, window, cx);
                         this.step_term_search(false);
                         cx.notify();
                     }))
+                    .tooltip(make_tooltip("上一个 (Shift+Enter)"))
                     .child("上一个"),
             )
             .child(
@@ -3635,10 +3723,12 @@ impl LiteConnectGpuiApp {
                     .cursor_pointer()
                     .text_size(px(11.0))
                     .text_color(text_primary())
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.focus_input(InputId::TermSearch, window, cx);
                         this.step_term_search(true);
                         cx.notify();
                     }))
+                    .tooltip(make_tooltip("下一个 (Enter)"))
                     .child("下一个"),
             )
             .child(
@@ -3883,6 +3973,7 @@ impl LiteConnectGpuiApp {
 impl Render for LiteConnectGpuiApp {
     #[allow(clippy::too_many_lines)]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.schedule_terminal_search(cx);
         let workspace_content = if self.show_settings {
             self.render_settings_page(cx).into_any_element()
         } else {

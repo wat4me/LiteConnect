@@ -102,7 +102,7 @@ pub(crate) fn init_inputs(
     reg(
         InputId::TermSearch,
         cx.new(|cx| {
-            TextInput::new(cx, "搜索终端输出，回车查找…")
+            TextInput::new(cx, "搜索终端输出…")
                 .with_compact(true)
                 .with_monospace(true)
         }),
@@ -155,7 +155,7 @@ pub(crate) fn init_inputs(
     reg(
         InputId::SftpFilter,
         cx.new(|cx| {
-            TextInput::new(cx, "筛选当前目录树文件…")
+            TextInput::new(cx, "搜索已展开的文件和目录…")
                 .with_icon("icons/search.svg")
                 .with_compact(true)
         }),
@@ -380,7 +380,10 @@ fn on_input_event(
                 InputId::ModalPassword => app.conn_modal.password.clone_from(val),
                 InputId::ModalPrivateKey => app.conn_modal.private_key.clone_from(val),
                 InputId::ModalNote => app.conn_modal.note.clone_from(val),
-                InputId::SftpFilter => app.sftp_filter_query.clone_from(val),
+                InputId::SftpFilter => {
+                    app.sftp_filter_query.clone_from(val);
+                    app.sftp_scroll.scroll_to_top_of_item(0);
+                }
                 InputId::SftpPath => app.sftp_path_draft.clone_from(val),
                 InputId::SftpMkdir => app.sftp_mkdir_name.clone_from(val),
                 InputId::SftpRename => {
@@ -514,6 +517,7 @@ fn on_input_event(
                 return;
             }
             match id {
+                InputId::SftpFilter => return app.close_sftp_search(window, cx),
                 InputId::SftpPath => app.sftp_path_editing = false,
                 InputId::SftpMkdir => app.sftp_mkdir_open = false,
                 InputId::SftpRename => app.sftp_inline_op = None,

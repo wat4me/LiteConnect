@@ -2,7 +2,7 @@ use crate::app::LiteConnectGpuiApp;
 use crate::inputs::InputId;
 use crate::theme::*;
 use crate::ui::metrics;
-use crate::views_connections::{conn_matches_query, conn_tag_label};
+use crate::views_connections::conn_matches_query;
 use gpui::{Context, MouseButton, Pixels, ScrollHandle, Window, div, prelude::*, px, svg};
 use lc_protocol::SessionId;
 use std::cmp::Reverse;
@@ -37,12 +37,7 @@ impl QuickConnect {
         let mut rows: Vec<_> = app
             .connections
             .iter()
-            .filter(|c| {
-                conn_matches_query(c, &self.query)
-                    || c.color_tag.as_deref().is_some_and(|tag| {
-                        tag.contains(&self.query) || conn_tag_label(tag).contains(&self.query)
-                    })
-            })
+            .filter(|c| conn_matches_query(c, &self.query))
             .collect();
         rows.sort_by_key(|c| Reverse(c.last_connected_at));
         rows.into_iter()

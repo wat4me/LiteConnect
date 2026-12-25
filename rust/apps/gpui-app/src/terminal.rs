@@ -58,6 +58,7 @@ pub struct GpuiTerminal {
     pub composition: String,
     pub composition_cursor: usize,
     pub search_hit: Option<SearchHit>,
+    pub search_current: bool,
     origin: gpui::Point<gpui::Pixels>,
     cell_width: f32,
     force_resize: bool,
@@ -78,6 +79,7 @@ impl GpuiTerminal {
             composition: String::new(),
             composition_cursor: 0,
             search_hit: None,
+            search_current: false,
             origin: gpui::Point::default(),
             cell_width: 0.0,
             force_resize: false,
@@ -102,6 +104,7 @@ impl GpuiTerminal {
         self.composition.clear();
         self.composition_cursor = 0;
         self.search_hit = None;
+        self.search_current = false;
         // Reset terminal modes without erasing the previous output.
         self.feed_bytes(b"\x1b[?1049l\x1b[?1l\x1b[?2004l\x1b[?25h\x1b[0m\r\n[SSH reconnected]\r\n");
         // Force a window-change for the new remote PTY on the next layout.
@@ -109,6 +112,8 @@ impl GpuiTerminal {
     }
 
     pub fn clear_screen(&mut self) {
+        self.search_hit = None;
+        self.search_current = false;
         self.selection = None;
         self.parser.process(b"\x1b[2J\x1b[H");
         self.scroll_offset = 0;
@@ -200,6 +205,7 @@ impl GpuiTerminal {
 
     pub fn feed_bytes(&mut self, bytes: &[u8]) {
         self.search_hit = None;
+        self.search_current = false;
         self.selection = None;
         self.parser.process(bytes);
         if self.scroll_offset > 0 {
@@ -215,6 +221,7 @@ impl GpuiTerminal {
         }
         self.selection = None;
         self.search_hit = None;
+        self.search_current = false;
         self.cols = cols;
         self.rows = rows;
         if let (Some(r), Some(c)) = (NonZeroU16::new(rows), NonZeroU16::new(cols)) {
@@ -606,6 +613,23 @@ pub fn translate_gpui_key(event: &KeyDownEvent, application_cursor: bool) -> Opt
 #[cfg(test)]
 mod layout_tests {
     use super::GpuiTerminal;
+
+    #[test]
+    fn search_includes_history_and_maps_wide_cells() {
+        let mut term = GpuiTerminal::new(20, 5);
+        term.feed_bytes("中文Foo foo\r\n1\r\n2\r\n3\r\n4\r\n5\r\n6\r\nfoo".as_bytes());
+        let hits = term.find_matches("FOO");
+        assert_eq!(hits.len(), 3);
+        assert_eq!(hits[0].offset, 0);
+        assert!(hits[1].offset > 0);
+        assert_eq!((hits[1].start, hits[1].end), (4, 7));
+        assert_eq!((hits[2].start, hits[2].end), (8, 11));
+        assert!(term.find_matches("missing").is_empty());
+        term.show_match(hits[1]);
+        assert_eq!(term.scroll_offset, hits[1].offset);
+        term.clear_screen();
+        assert!(term.search_hit.is_none());
+    }
 
     #[test]
     fn selection_uses_half_open_columns_across_wide_and_wrapped_text() {

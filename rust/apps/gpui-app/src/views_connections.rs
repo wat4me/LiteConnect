@@ -182,6 +182,9 @@ pub(crate) fn conn_matches_query(c: &Connection, query: &str) -> bool {
     c.profile.name.to_ascii_lowercase().contains(query)
         || c.profile.host.to_ascii_lowercase().contains(query)
         || c.profile.username.to_ascii_lowercase().contains(query)
+        || c.color_tag.as_deref().is_some_and(|tag| {
+            tag.to_ascii_lowercase().contains(query) || conn_tag_label(tag).contains(query)
+        })
         || c.note
             .as_deref()
             .is_some_and(|n| n.to_ascii_lowercase().contains(query))
