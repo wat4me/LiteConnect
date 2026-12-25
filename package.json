@@ -34,7 +34,8 @@
     "tauri:dev": "node scripts/tauri-dev.mjs",
     "tauri:build": "node scripts/tauri-build.mjs",
     "tauri:measure": "node scripts/tauri-measure.mjs",
-    "native:run": "cargo run --manifest-path rust/Cargo.toml --release -p liteconnect-native"
+    "native:run": "cargo run --manifest-path rust/Cargo.toml --release -p liteconnect-native",
+    "gpui:run": "cargo run --manifest-path rust/apps/gpui-app/Cargo.toml --release"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.3",
