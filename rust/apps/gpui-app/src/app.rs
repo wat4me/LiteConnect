@@ -1,32 +1,34 @@
 use crate::backend::{AiProviderProfile, AppPreferences, GpuiBackend, PendingHostKey, UiEvent};
+use crate::pwd_tracker::TerminalPwdTracker;
 use crate::terminal::{GpuiTerminal, translate_gpui_key};
 use crate::theme::{
-    accent, accent_hover, accent_text, bg_active_pill, bg_hover, bg_panel, bg_primary,
-    bg_secondary, bg_tertiary, border_color, border_subtle, danger, file_code, file_folder,
-    icon_muted, set_theme_by_id, success, text_primary, text_secondary, warning,
+    accent, accent_text, bg_active_pill, bg_hover, bg_panel, bg_primary, bg_secondary, bg_tertiary,
+    border_color, border_subtle, danger, icon_muted, set_theme_by_id, success, text_primary,
+    text_secondary,
 };
-use crate::views_ai::AiChatBubble;
+use crate::views_ai::{AiChatBubble, AiThreadSummary};
 use crate::views_batch_mcp::{BatchExecOutput, McpClientTab};
+use crate::views_connections::{ConnContextMenu, ConnSortMode};
 use crate::views_db::DbWorkbenchState;
 use crate::views_settings::SettingsTab;
+use crate::views_sftp::{
+    SftpContextTarget, SftpPropertiesModal, SftpSidebarTab, TransferDirFilter, TransferItemStatus,
+    TransferRecord, TransferStatusFilter,
+};
 use crate::views_snippets::SnippetEntry;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use bytes::Bytes;
 use gpui::{
-    App, Context, FocusHandle, Focusable, KeyDownEvent, PathPromptOptions, ScrollDelta,
-    ScrollEvent, SharedString, Window, WindowControlArea, canvas, div, prelude::*, px, rgb, svg,
+    App, Context, FocusHandle, Focusable, KeyDownEvent, ScrollDelta, ScrollEvent, SharedString,
+    Window, WindowControlArea, canvas, div, prelude::*, px, rgb, svg,
 };
 use lc_ai::{AiMessage, AiRole, AiStreamEvent};
 use lc_db::{DbConnectionConfig, DbQueryReply};
-use lc_docker::{
-    DockerAvailability, DockerContainerAction, DockerContainerSummary, DockerExecEvent,
-    DockerExecShell, DockerLogEvent,
-};
+use lc_docker::{DockerAvailability, DockerContainerSummary, DockerExecEvent, DockerLogEvent};
 use lc_mcp::McpServerStatus;
 use lc_protocol::{
-    Connection, Group, KnownHostEntry, SessionId, SftpEntry, SshConnectProfile, SshConnectRequest,
-    TransferEvent,
+    Connection, Group, KnownHostEntry, SessionId, SftpEntry, SshConnectProfile, TransferEvent,
 };
 use lc_ssh::{MonitorData, SftpEditorSaveResult};
 use std::collections::{BTreeMap, HashMap};
@@ -42,7 +44,7 @@ pub(crate) enum AppMode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum GroupFilter {
+pub(crate) enum GroupFilter {
     All,
     Pinned,
     Group(usize),
@@ -73,6 +75,8 @@ pub(crate) enum ActiveInputField {
     ModalNote,
     SftpMkdir,
     SftpInlineAction,
+    SftpPathInput,
+    SftpFilter,
     SftpEditor,
     SnippetName,
     SnippetCmd,
@@ -84,6 +88,9 @@ pub(crate) enum ActiveInputField {
     AiModel,
     AiApiKey,
     DbSql,
+    DbNavSearch,
+    DbTableFilter,
+    DbResultFilter,
     DbModalName,
     DbModalHost,
     DbModalPort,
@@ -93,13 +100,13 @@ pub(crate) enum ActiveInputField {
 }
 
 #[derive(Debug, Clone)]
-enum ConnTestBadge {
+pub(crate) enum ConnTestBadge {
     Testing,
     Ok(u64),
     Fail,
 }
 
-const COLOR_TAG_SWATCHES: &[(&str, &str, u32)] = &[
+pub(crate) const COLOR_TAG_SWATCHES: &[(&str, &str, u32)] = &[
     ("", "默认", 0x008b_949e),
     ("blue", "蓝", 0x0058_a6ff),
     ("green", "绿", 0x003f_b950),
@@ -109,70 +116,70 @@ const COLOR_TAG_SWATCHES: &[(&str, &str, u32)] = &[
     ("purple", "紫", 0x00bc_8cff),
 ];
 
-fn color_tag_rgb(tag: Option<&str>) -> u32 {
-    let key = tag.unwrap_or("");
-    COLOR_TAG_SWATCHES
-        .iter()
-        .find(|(id, _, _)| *id == key)
-        .map_or(0x008b_949e, |(_, _, c)| *c)
-}
-
 #[derive(Debug, Clone)]
 enum SftpInlineOp {
     Rename { path: String, value: String },
-    Chmod { path: String, value: String },
 }
 
-struct SftpEditorModal {
-    session_id: SessionId,
-    path: String,
-    content: String,
-    revision: String,
+pub(crate) struct SftpEditorModal {
+    pub(crate) session_id: SessionId,
+    pub(crate) path: String,
+    pub(crate) content: String,
+    pub(crate) revision: String,
 }
 
-struct DockerLogPane {
-    container_name: String,
-    stream_id: String,
-    lines: Vec<String>,
+pub(crate) struct DockerLogPane {
+    pub(crate) container_name: String,
+    pub(crate) stream_id: String,
+    pub(crate) lines: Vec<String>,
 }
 
-struct DockerExecPane {
-    container_name: String,
-    terminal_id: String,
-    terminal: GpuiTerminal,
+pub(crate) struct DockerExecPane {
+    pub(crate) container_name: String,
+    pub(crate) terminal_id: String,
+    pub(crate) terminal: GpuiTerminal,
 }
 
+#[allow(clippy::struct_excessive_bools)]
 pub(crate) struct OpenSession {
     pub(crate) session_id: SessionId,
-    connection_id: String,
+    pub(crate) connection_id: String,
     pub(crate) tab_number: usize,
     pub(crate) title: String,
     host_label: String,
     pub(crate) terminal: GpuiTerminal,
-    disconnected: bool,
-    sftp_dir: String,
-    sftp_entries: Vec<SftpEntry>,
+    pub(crate) pwd_tracker: TerminalPwdTracker,
+    pub(crate) disconnected: bool,
+    pub(crate) sftp_dir: String,
+    pub(crate) sftp_entries: Vec<SftpEntry>,
+    pub(crate) sftp_tree_cache: HashMap<String, Vec<SftpEntry>>,
+    pub(crate) sftp_expanded: Vec<String>,
+    pub(crate) sftp_bookmarks: Vec<String>,
+    pub(crate) sftp_follow_cwd: bool,
+    pub(crate) sftp_selected_files: Vec<SftpEntry>,
+    pub(crate) sftp_last_clicked: Option<String>,
+    pub(crate) sftp_file_limits: HashMap<String, usize>,
     docker_open: bool,
     docker_selected: bool,
-    docker_avail: Option<DockerAvailability>,
-    docker_containers: Vec<DockerContainerSummary>,
-    docker_logs: Option<DockerLogPane>,
-    docker_exec: Option<DockerExecPane>,
+    pub(crate) docker_avail: Option<DockerAvailability>,
+    pub(crate) docker_containers: Vec<DockerContainerSummary>,
+    pub(crate) docker_logs: Option<DockerLogPane>,
+    pub(crate) docker_exec: Option<DockerExecPane>,
 }
 
 #[derive(Default)]
-struct ConnectionModal {
-    open: bool,
-    editing_id: Option<String>,
-    name: String,
-    host: String,
-    port: String,
-    username: String,
-    password: String,
-    private_key: String,
-    group_id: Option<String>,
-    color_tag: String,
-    note: String,
+pub(crate) struct ConnectionModal {
+    pub(crate) open: bool,
+    pub(crate) editing_id: Option<String>,
+    pub(crate) name: String,
+    pub(crate) host: String,
+    pub(crate) port: String,
+    pub(crate) username: String,
+    pub(crate) password: String,
+    pub(crate) private_key: String,
+    pub(crate) group_id: Option<String>,
+    pub(crate) color_tag: String,
+    pub(crate) note: String,
 }
 
 #[allow(clippy::struct_excessive_bools)]
@@ -189,19 +196,25 @@ pub struct LiteConnectGpuiApp {
     pub(crate) jump_query: String,
     pub(crate) prefs: AppPreferences,
     pub(crate) known_hosts: Vec<KnownHostEntry>,
-    group_filter: GroupFilter,
-    search_query: String,
-    new_group_open: bool,
-    new_group_name: String,
+    pub(crate) group_filter: GroupFilter,
+    pub(crate) search_query: String,
+    pub(crate) new_group_open: bool,
+    pub(crate) new_group_name: String,
     pub(crate) active_field: ActiveInputField,
     pub(crate) connections: Vec<Connection>,
-    groups: Vec<Group>,
+    pub(crate) groups: Vec<Group>,
+    pub(crate) conn_sort_mode: ConnSortMode,
+    pub(crate) conn_color_filter: Option<String>,
+    pub(crate) conn_compact: bool,
+    pub(crate) conn_selected_ids: Vec<String>,
+    pub(crate) conn_last_selected_id: Option<String>,
+    pub(crate) conn_context_menu: Option<ConnContextMenu>,
     pub(crate) sessions: Vec<OpenSession>,
-    active_session_idx: Option<usize>,
+    pub(crate) active_session_idx: Option<usize>,
     split_secondary_idx: Option<usize>,
     split_focus_secondary: bool,
     dock_panel: DockPanel,
-    monitors: HashMap<String, MonitorData>,
+    pub(crate) monitors: HashMap<String, MonitorData>,
     // Snippets drawer state
     pub(crate) snippets: Vec<SnippetEntry>,
     pub(crate) snippet_add_open: bool,
@@ -220,30 +233,47 @@ pub struct LiteConnectGpuiApp {
     term_search_hits: Vec<usize>,
     term_search_idx: usize,
     // Per-connection test results
-    conn_test_badges: HashMap<String, ConnTestBadge>,
+    pub(crate) conn_test_badges: HashMap<String, ConnTestBadge>,
     // AI sidebar state
     pub(crate) ai_profile: AiProviderProfile,
     pub(crate) ai_show_config: bool,
+    pub(crate) ai_reveal_key: bool,
+    pub(crate) ai_confirm_exec_key: Option<String>,
+    pub(crate) ai_threads: Vec<AiThreadSummary>,
+    pub(crate) ai_active_thread_id: String,
+    pub(crate) ai_show_threads: bool,
+    pub(crate) ai_show_model_picker: bool,
     pub(crate) ai_discovered_models: Vec<String>,
     pub(crate) ai_messages: Vec<AiChatBubble>,
     pub(crate) ai_prompt: String,
     pub(crate) ai_active_request_id: Option<String>,
     // Database workbench state
     pub(crate) db_ui: DbWorkbenchState,
-    // SFTP inline mkdir, rename/chmod, and remote text editor
-    sftp_mkdir_open: bool,
+    // SFTP full sidebar state (tree, path bar, bookmarks, transfers, context menu, properties)
+    pub(crate) sftp_tab: SftpSidebarTab,
+    pub(crate) sftp_transfer_dir: TransferDirFilter,
+    pub(crate) sftp_transfer_status: TransferStatusFilter,
+    pub(crate) sftp_transfers: Vec<TransferRecord>,
+    pub(crate) sftp_search_open: bool,
+    pub(crate) sftp_filter_query: String,
+    pub(crate) sftp_path_editing: bool,
+    pub(crate) sftp_path_draft: String,
+    pub(crate) sftp_bookmarks_open: bool,
+    pub(crate) sftp_context_menu: Option<SftpContextTarget>,
+    pub(crate) sftp_props_modal: Option<SftpPropertiesModal>,
+    pub(crate) sftp_mkdir_open: bool,
     sftp_mkdir_name: String,
     sftp_inline_op: Option<SftpInlineOp>,
-    sftp_editor: Option<SftpEditorModal>,
+    pub(crate) sftp_editor: Option<SftpEditorModal>,
     pub(crate) mcp_status: McpServerStatus,
     pub(crate) mcp_port_draft: String,
     pub(crate) mcp_client_tab: McpClientTab,
-    pending_host_key: Option<PendingHostKey>,
-    conn_modal: ConnectionModal,
+    pub(crate) pending_host_key: Option<PendingHostKey>,
+    pub(crate) conn_modal: ConnectionModal,
     pub(crate) status_line: String,
     transfer_line: Option<String>,
     pub(crate) self_mem_bytes: u64,
-    last_term_px: (f32, f32),
+    pub(crate) last_term_px: (f32, f32),
 }
 
 impl Focusable for LiteConnectGpuiApp {
@@ -274,13 +304,22 @@ impl LiteConnectGpuiApp {
             .map(|(id, name, command)| SnippetEntry { id, name, command })
             .collect();
         let ai_profile = backend.load_ai_profile();
+        let ai_threads: Vec<AiThreadSummary> = backend
+            .load_ai_threads()
+            .into_iter()
+            .map(|(id, title)| AiThreadSummary { id, title })
+            .collect();
+        let ai_active_thread_id = ai_threads
+            .first()
+            .map_or_else(|| "global".to_owned(), |t| t.id.clone());
         let ai_messages: Vec<AiChatBubble> = backend
-            .load_ai_history("global")
+            .load_ai_history(&ai_active_thread_id)
             .into_iter()
             .map(|(role, content, reasoning)| AiChatBubble {
                 role,
                 content,
                 reasoning,
+                reasoning_expanded: false,
                 usage: None,
                 streaming: false,
             })
@@ -350,6 +389,12 @@ impl LiteConnectGpuiApp {
             active_field: ActiveInputField::None,
             connections,
             groups,
+            conn_sort_mode: ConnSortMode::Default,
+            conn_color_filter: None,
+            conn_compact: false,
+            conn_selected_ids: Vec::new(),
+            conn_last_selected_id: None,
+            conn_context_menu: None,
             sessions: Vec::new(),
             active_session_idx: None,
             split_secondary_idx: None,
@@ -373,11 +418,28 @@ impl LiteConnectGpuiApp {
             conn_test_badges: HashMap::new(),
             ai_profile,
             ai_show_config: false,
+            ai_reveal_key: false,
+            ai_confirm_exec_key: None,
+            ai_threads,
+            ai_active_thread_id,
+            ai_show_threads: false,
+            ai_show_model_picker: false,
             ai_discovered_models: Vec::new(),
             ai_messages,
             ai_prompt: String::new(),
             ai_active_request_id: None,
             db_ui: DbWorkbenchState::new(db_connections),
+            sftp_tab: SftpSidebarTab::Files,
+            sftp_transfer_dir: TransferDirFilter::Download,
+            sftp_transfer_status: TransferStatusFilter::All,
+            sftp_transfers: Vec::new(),
+            sftp_search_open: false,
+            sftp_filter_query: String::new(),
+            sftp_path_editing: false,
+            sftp_path_draft: String::new(),
+            sftp_bookmarks_open: false,
+            sftp_context_menu: None,
+            sftp_props_modal: None,
             sftp_mkdir_open: false,
             sftp_mkdir_name: String::new(),
             sftp_inline_op: None,
@@ -421,6 +483,7 @@ impl LiteConnectGpuiApp {
                     .max()
                     .unwrap_or(0)
                     + 1;
+                let sftp_bookmarks = self.backend.load_sftp_bookmarks(&cid);
                 self.sessions.push(OpenSession {
                     session_id: snapshot.session_id,
                     connection_id: snapshot.connection_id,
@@ -428,9 +491,17 @@ impl LiteConnectGpuiApp {
                     title: title.clone(),
                     host_label,
                     terminal: term,
+                    pwd_tracker: TerminalPwdTracker::new(),
                     disconnected: false,
                     sftp_dir: String::new(),
                     sftp_entries: Vec::new(),
+                    sftp_tree_cache: HashMap::new(),
+                    sftp_expanded: Vec::new(),
+                    sftp_bookmarks,
+                    sftp_follow_cwd: false,
+                    sftp_selected_files: Vec::new(),
+                    sftp_last_clicked: None,
+                    sftp_file_limits: HashMap::new(),
                     docker_open: false,
                     docker_selected: false,
                     docker_avail: None,
@@ -444,7 +515,7 @@ impl LiteConnectGpuiApp {
                 self.active_field = ActiveInputField::None;
                 self.status_line = format!("已连接 {title}");
                 if self.dock_panel == DockPanel::Sftp {
-                    self.backend.load_sftp_dir(sid, String::new());
+                    self.backend.load_sftp_path_chain(sid, String::new());
                 } else if self.dock_panel == DockPanel::Monitor {
                     self.backend.start_monitor(cid, sid);
                 }
@@ -462,7 +533,15 @@ impl LiteConnectGpuiApp {
                     .iter_mut()
                     .find(|s| s.session_id == session_id)
                 {
+                    let detected_pwd = sess.pwd_tracker.feed_pty_output(&bytes);
                     sess.terminal.feed_bytes(&bytes);
+                    if let Some(new_pwd) = detected_pwd
+                        && sess.sftp_follow_cwd
+                        && self.dock_panel == DockPanel::Sftp
+                        && sess.sftp_dir != new_pwd
+                    {
+                        self.backend.sftp_follow_to_path(session_id, &new_pwd);
+                    }
                 }
             }
             UiEvent::TerminalClosed { session_id, reason } => {
@@ -487,8 +566,86 @@ impl LiteConnectGpuiApp {
                     .iter_mut()
                     .find(|s| s.session_id == session_id)
                 {
-                    sess.sftp_dir = dir;
-                    sess.sftp_entries = entries;
+                    let norm = if dir.trim_end_matches('/').is_empty() {
+                        "/".to_owned()
+                    } else {
+                        dir.trim_end_matches('/').to_owned()
+                    };
+                    sess.sftp_tree_cache.insert(norm.clone(), entries.clone());
+                    if sess.sftp_dir.is_empty() || sess.sftp_dir == norm {
+                        sess.sftp_dir = norm;
+                        sess.sftp_entries = entries;
+                    }
+                }
+            }
+            UiEvent::SftpPathChainLoaded {
+                session_id,
+                target_dir,
+                listings,
+            } => {
+                if let Some(sess) = self
+                    .sessions
+                    .iter_mut()
+                    .find(|s| s.session_id == session_id)
+                {
+                    for (d, items) in listings {
+                        let norm = if d.trim_end_matches('/').is_empty() {
+                            "/".to_owned()
+                        } else {
+                            d.trim_end_matches('/').to_owned()
+                        };
+                        if norm != "/" && !sess.sftp_expanded.contains(&norm) {
+                            sess.sftp_expanded.push(norm.clone());
+                        }
+                        if norm == target_dir {
+                            sess.sftp_entries.clone_from(&items);
+                        }
+                        sess.sftp_tree_cache.insert(norm, items);
+                    }
+                    sess.pwd_tracker.init_home(&target_dir);
+                    if sess.sftp_follow_cwd {
+                        sess.pwd_tracker.set_verified_pwd(&target_dir);
+                    }
+                    sess.sftp_dir = target_dir;
+                }
+            }
+            UiEvent::SftpTreeChildren {
+                session_id,
+                dir,
+                entries,
+            } => {
+                if let Some(sess) = self
+                    .sessions
+                    .iter_mut()
+                    .find(|s| s.session_id == session_id)
+                {
+                    let norm = if dir.trim_end_matches('/').is_empty() {
+                        "/".to_owned()
+                    } else {
+                        dir.trim_end_matches('/').to_owned()
+                    };
+                    sess.sftp_tree_cache.insert(norm, entries);
+                }
+            }
+            UiEvent::TransferStarted {
+                id,
+                is_upload,
+                file_name,
+                local_path,
+            } => {
+                self.sftp_transfers.push(TransferRecord {
+                    id,
+                    is_upload,
+                    file_name,
+                    local_path,
+                    transferred: 0,
+                    total: 0,
+                    bytes_per_sec: 0,
+                    status: TransferItemStatus::Running,
+                    error: None,
+                });
+                if self.sftp_transfers.len() > 100 {
+                    self.sftp_transfers.remove(0);
                 }
             }
             UiEvent::SftpFileLoaded {
@@ -521,11 +678,18 @@ impl LiteConnectGpuiApp {
             }
             UiEvent::TransferUpdate { event } => match event {
                 TransferEvent::Progress {
+                    transfer_id,
                     transferred_bytes,
                     total_bytes,
                     bytes_per_sec,
-                    ..
                 } => {
+                    if let Some(rec) = self.sftp_transfers.iter_mut().find(|t| t.id == transfer_id)
+                    {
+                        rec.transferred = transferred_bytes;
+                        rec.total = total_bytes;
+                        rec.bytes_per_sec = bytes_per_sec;
+                        rec.status = TransferItemStatus::Running;
+                    }
                     self.transfer_line = Some(format!(
                         "正在传输: {} / {} ({}/s)",
                         fmt_bytes(transferred_bytes),
@@ -534,19 +698,37 @@ impl LiteConnectGpuiApp {
                     ));
                 }
                 TransferEvent::Completed {
+                    transfer_id,
                     total_bytes,
                     elapsed_ms,
-                    ..
                 } => {
+                    if let Some(rec) = self.sftp_transfers.iter_mut().find(|t| t.id == transfer_id)
+                    {
+                        rec.transferred = total_bytes;
+                        rec.total = total_bytes;
+                        rec.status = TransferItemStatus::Completed;
+                    }
                     self.transfer_line = Some(format!(
-                        "下载完成: {} ({elapsed_ms} ms)",
+                        "传输完成: {} ({elapsed_ms} ms)",
                         fmt_bytes(total_bytes)
                     ));
                 }
-                TransferEvent::Cancelled { .. } => {
+                TransferEvent::Cancelled { transfer_id } => {
+                    if let Some(rec) = self.sftp_transfers.iter_mut().find(|t| t.id == transfer_id)
+                    {
+                        rec.status = TransferItemStatus::Cancelled;
+                    }
                     self.transfer_line = Some("传输已取消".to_owned());
                 }
-                TransferEvent::Failed { message, .. } => {
+                TransferEvent::Failed {
+                    transfer_id,
+                    message,
+                } => {
+                    if let Some(rec) = self.sftp_transfers.iter_mut().find(|t| t.id == transfer_id)
+                    {
+                        rec.status = TransferItemStatus::Error;
+                        rec.error = Some(message.clone());
+                    }
                     self.transfer_line = Some(format!("传输失败: {message}"));
                 }
             },
@@ -753,8 +935,19 @@ impl LiteConnectGpuiApp {
                 }
             }
             UiEvent::DbQueryFinished { reply } => match reply {
-                DbQueryReply::Ok { result, .. } => self.db_ui.apply_query_result(result),
+                DbQueryReply::Ok { result, .. } => {
+                    let row_count = if result.rows.is_empty() {
+                        usize::try_from(result.affected_rows.unwrap_or(0)).unwrap_or(0)
+                    } else {
+                        result.rows.len()
+                    };
+                    let dur = result.duration_ms;
+                    self.record_db_history(self.db_ui.sql_input.clone(), true, dur, row_count);
+                    self.db_ui.sort_col = None;
+                    self.db_ui.apply_query_result(result);
+                }
                 DbQueryReply::Err { error, .. } => {
+                    self.record_db_history(self.db_ui.sql_input.clone(), false, 0, 0);
                     self.db_ui.grid_error = Some(format!("SQL 错误: {}", error.message));
                 }
             },
@@ -850,6 +1043,27 @@ impl LiteConnectGpuiApp {
             }
         }
         if ks.key == "escape" {
+            if self.conn_context_menu.is_some() {
+                self.conn_context_menu = None;
+                cx.notify();
+                return;
+            }
+            if self.sftp_context_menu.is_some() {
+                self.sftp_context_menu = None;
+                cx.notify();
+                return;
+            }
+            if self.sftp_props_modal.is_some() {
+                self.sftp_props_modal = None;
+                cx.notify();
+                return;
+            }
+            if self.sftp_path_editing {
+                self.sftp_path_editing = false;
+                self.active_field = ActiveInputField::None;
+                cx.notify();
+                return;
+            }
             if self.term_search_open {
                 self.term_search_open = false;
                 self.active_field = ActiveInputField::None;
@@ -949,8 +1163,22 @@ impl LiteConnectGpuiApp {
             primary_idx
         };
         let sid = self.sessions[target_idx].session_id.clone();
+        let cd_candidate = self.sessions[target_idx]
+            .pwd_tracker
+            .feed_user_input(&bytes);
+        let follow = self.sessions[target_idx].sftp_follow_cwd;
         self.sessions[target_idx].terminal.reset_scroll();
-        self.backend.write_ssh(sid, bytes);
+        self.backend.write_ssh(sid.clone(), bytes);
+        if let Some(candidate) = cd_candidate {
+            // Update verified candidate on follow or keep SFTP ready.
+            if follow && self.dock_panel == DockPanel::Sftp {
+                self.backend.sftp_follow_to_path(sid, &candidate);
+            } else {
+                self.sessions[target_idx]
+                    .pwd_tracker
+                    .set_verified_pwd(&candidate);
+            }
+        }
     }
 
     #[allow(clippy::too_many_lines)]
@@ -999,12 +1227,28 @@ impl LiteConnectGpuiApp {
                 self.execute_current_sql();
                 return true;
             }
+            if self.active_field == ActiveInputField::DbTableFilter {
+                self.apply_db_table_filter();
+                return true;
+            }
             if self.active_field == ActiveInputField::SftpMkdir {
                 self.submit_sftp_mkdir();
                 return true;
             }
             if self.active_field == ActiveInputField::SftpInlineAction {
                 self.submit_sftp_inline_op();
+                return true;
+            }
+            if self.active_field == ActiveInputField::SftpPathInput {
+                let target = self.sftp_path_draft.trim().to_owned();
+                self.sftp_path_editing = false;
+                self.active_field = ActiveInputField::None;
+                if !target.is_empty()
+                    && let Some(idx) = self.active_session_idx
+                {
+                    let sid = self.sessions[idx].session_id.clone();
+                    self.backend.load_sftp_path_chain(sid, target);
+                }
                 return true;
             }
             if matches!(
@@ -1090,8 +1334,10 @@ impl LiteConnectGpuiApp {
             ActiveInputField::ModalNote => Some(&mut self.conn_modal.note),
             ActiveInputField::SftpMkdir => Some(&mut self.sftp_mkdir_name),
             ActiveInputField::SftpInlineAction => self.sftp_inline_op.as_mut().map(|op| match op {
-                SftpInlineOp::Rename { value, .. } | SftpInlineOp::Chmod { value, .. } => value,
+                SftpInlineOp::Rename { value, .. } => value,
             }),
+            ActiveInputField::SftpPathInput => Some(&mut self.sftp_path_draft),
+            ActiveInputField::SftpFilter => Some(&mut self.sftp_filter_query),
             ActiveInputField::SftpEditor => self.sftp_editor.as_mut().map(|e| &mut e.content),
             ActiveInputField::SnippetName => Some(&mut self.snippet_name_draft),
             ActiveInputField::SnippetCmd => Some(&mut self.snippet_cmd_draft),
@@ -1103,6 +1349,9 @@ impl LiteConnectGpuiApp {
             ActiveInputField::AiModel => Some(&mut self.ai_profile.model),
             ActiveInputField::AiApiKey => Some(&mut self.ai_profile.api_key),
             ActiveInputField::DbSql => Some(&mut self.db_ui.sql_input),
+            ActiveInputField::DbNavSearch => Some(&mut self.db_ui.nav_search),
+            ActiveInputField::DbTableFilter => Some(&mut self.db_ui.table_filter),
+            ActiveInputField::DbResultFilter => Some(&mut self.db_ui.result_filter),
             ActiveInputField::DbModalName => Some(&mut self.db_ui.modal.name),
             ActiveInputField::DbModalHost => Some(&mut self.db_ui.modal.host),
             ActiveInputField::DbModalPort => Some(&mut self.db_ui.modal.port),
@@ -1174,7 +1423,138 @@ impl LiteConnectGpuiApp {
         }
     }
 
-    fn duplicate_connection(&mut self, conn: &Connection) {
+    pub(crate) fn sftp_locate_terminal_cwd(&mut self, idx: usize) {
+        let Some(sess) = self.sessions.get(idx) else {
+            return;
+        };
+        let sid = sess.session_id.clone();
+        let tracked = sess.pwd_tracker.current_pwd().map(str::to_owned);
+        "正在定位终端当前目录…".clone_into(&mut self.status_line);
+        self.backend.sftp_locate_cwd(sid, tracked);
+    }
+
+    pub(crate) fn sftp_refresh_tree(&mut self, idx: usize) {
+        let Some(sess) = self.sessions.get(idx) else {
+            return;
+        };
+        let sid = sess.session_id.clone();
+        let cur_dir = if sess.sftp_dir.is_empty() {
+            "/".to_owned()
+        } else {
+            sess.sftp_dir.clone()
+        };
+        let expanded = sess.sftp_expanded.clone();
+        "正在刷新目录…".clone_into(&mut self.status_line);
+        self.backend.refresh_sftp_tree(sid, cur_dir, expanded);
+    }
+
+    pub(crate) fn open_new_conn_modal(&mut self) {
+        let default_group = match self.group_filter {
+            GroupFilter::Group(i) => self.groups.get(i).map(|g| g.id.clone()),
+            _ => None,
+        };
+        self.conn_modal = ConnectionModal {
+            open: true,
+            port: "22".to_owned(),
+            username: "root".to_owned(),
+            group_id: default_group,
+            ..ConnectionModal::default()
+        };
+        self.active_field = ActiveInputField::ModalName;
+    }
+
+    pub(crate) fn open_edit_conn_modal(&mut self, conn: &Connection) {
+        self.conn_modal = ConnectionModal {
+            open: true,
+            editing_id: Some(conn.profile.id.clone()),
+            name: conn.profile.name.clone(),
+            host: conn.profile.host.clone(),
+            port: conn.profile.port.to_string(),
+            username: conn.profile.username.clone(),
+            password: String::new(),
+            private_key: String::new(),
+            group_id: conn.group.clone(),
+            color_tag: conn.color_tag.clone().unwrap_or_default(),
+            note: conn.note.clone().unwrap_or_default(),
+        };
+        self.active_field = ActiveInputField::ModalName;
+    }
+
+    pub(crate) fn move_connection_to_group(&mut self, conn_id: &str, group_id: Option<String>) {
+        let Some(mut conn) = self
+            .connections
+            .iter()
+            .find(|c| c.profile.id == conn_id)
+            .cloned()
+        else {
+            return;
+        };
+        conn.group = group_id;
+        if self.backend.save_connection(&conn).is_ok() {
+            self.connections = self.backend.list_connections();
+            self.status_line = format!("已更新连接 {} 的分组", conn.profile.name);
+        }
+    }
+
+    pub(crate) fn toggle_conn_selection(
+        &mut self,
+        conn_id: String,
+        ctrl: bool,
+        shift: bool,
+        visible_ids: &[String],
+    ) {
+        if shift && let Some(anchor) = self.conn_last_selected_id.as_deref() {
+            let a = visible_ids.iter().position(|id| id == anchor);
+            let b = visible_ids.iter().position(|id| id == &conn_id);
+            if let (Some(ia), Some(ib)) = (a, b) {
+                let (from, to) = if ia <= ib { (ia, ib) } else { (ib, ia) };
+                for id in &visible_ids[from..=to] {
+                    if !self.conn_selected_ids.contains(id) {
+                        self.conn_selected_ids.push(id.clone());
+                    }
+                }
+                self.conn_last_selected_id = Some(conn_id);
+                return;
+            }
+        }
+        if ctrl || !self.conn_selected_ids.is_empty() {
+            if let Some(pos) = self.conn_selected_ids.iter().position(|id| id == &conn_id) {
+                self.conn_selected_ids.remove(pos);
+            } else {
+                self.conn_selected_ids.push(conn_id.clone());
+            }
+        } else {
+            self.conn_selected_ids.push(conn_id.clone());
+        }
+        self.conn_last_selected_id = Some(conn_id);
+    }
+
+    pub(crate) fn connect_selected_connections(&mut self) {
+        let ids = std::mem::take(&mut self.conn_selected_ids);
+        self.conn_last_selected_id = None;
+        let count = ids.len();
+        for id in ids {
+            self.backend.connect_saved(id, 120, 36);
+        }
+        if count > 0 {
+            self.status_line = format!("正在连接 {count} 台主机…");
+        }
+    }
+
+    pub(crate) fn test_selected_connections(&mut self) {
+        let ids = self.conn_selected_ids.clone();
+        let count = ids.len();
+        for id in ids {
+            self.conn_test_badges
+                .insert(id.clone(), ConnTestBadge::Testing);
+            self.backend.test_saved_connection(id);
+        }
+        if count > 0 {
+            self.status_line = format!("正在批量测试 {count} 台主机…");
+        }
+    }
+
+    pub(crate) fn duplicate_connection(&mut self, conn: &Connection) {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(0));
@@ -1206,7 +1586,132 @@ impl LiteConnectGpuiApp {
             .iter()
             .map(|m| (m.role, m.content.clone(), m.reasoning.clone()))
             .collect();
-        self.backend.save_ai_history("global", &items);
+        self.backend
+            .save_ai_history(&self.ai_active_thread_id, &items);
+        let thread_pairs: Vec<(String, String)> = self
+            .ai_threads
+            .iter()
+            .map(|t| (t.id.clone(), t.title.clone()))
+            .collect();
+        self.backend.save_ai_threads(&thread_pairs);
+    }
+
+    pub(crate) fn new_ai_thread(&mut self) {
+        if let Some(req_id) = self.ai_active_request_id.take() {
+            self.backend.abort_ai_stream(&req_id);
+        }
+        self.persist_ai_history();
+        let id = format!("thread-{}", Uuid::new_v4());
+        let title = format!("新对话 {}", self.ai_threads.len() + 1);
+        self.ai_threads.insert(
+            0,
+            AiThreadSummary {
+                id: id.clone(),
+                title,
+            },
+        );
+        self.ai_active_thread_id = id;
+        self.ai_messages.clear();
+        self.ai_show_threads = false;
+        self.ai_confirm_exec_key = None;
+        self.persist_ai_history();
+    }
+
+    pub(crate) fn switch_ai_thread(&mut self, thread_id: String) {
+        if thread_id == self.ai_active_thread_id {
+            self.ai_show_threads = false;
+            return;
+        }
+        if let Some(req_id) = self.ai_active_request_id.take() {
+            self.backend.abort_ai_stream(&req_id);
+        }
+        self.persist_ai_history();
+        self.ai_active_thread_id = thread_id;
+        self.ai_messages = self
+            .backend
+            .load_ai_history(&self.ai_active_thread_id)
+            .into_iter()
+            .map(|(role, content, reasoning)| AiChatBubble {
+                role,
+                content,
+                reasoning,
+                reasoning_expanded: false,
+                usage: None,
+                streaming: false,
+            })
+            .collect();
+        self.ai_show_threads = false;
+        self.ai_confirm_exec_key = None;
+    }
+
+    pub(crate) fn delete_ai_thread(&mut self, thread_id: &str) {
+        self.ai_threads.retain(|t| t.id != thread_id);
+        self.backend.save_ai_history(thread_id, &[]);
+        if self.ai_threads.is_empty() {
+            self.ai_threads.push(AiThreadSummary {
+                id: "global".to_owned(),
+                title: "默认对话".to_owned(),
+            });
+        }
+        if self.ai_active_thread_id == thread_id {
+            let next_id = self.ai_threads[0].id.clone();
+            self.ai_active_thread_id = next_id;
+            self.ai_messages = self
+                .backend
+                .load_ai_history(&self.ai_active_thread_id)
+                .into_iter()
+                .map(|(role, content, reasoning)| AiChatBubble {
+                    role,
+                    content,
+                    reasoning,
+                    reasoning_expanded: false,
+                    usage: None,
+                    streaming: false,
+                })
+                .collect();
+        }
+        self.persist_ai_history();
+    }
+
+    pub(crate) fn send_quick_ai_prompt(&mut self, prompt: &str) {
+        prompt.clone_into(&mut self.ai_prompt);
+        self.submit_ai_prompt();
+    }
+
+    pub(crate) fn regenerate_last_ai_reply(&mut self) {
+        if self.ai_active_request_id.is_some() {
+            return;
+        }
+        if self
+            .ai_messages
+            .last()
+            .is_some_and(|m| m.role == AiRole::Assistant)
+        {
+            self.ai_messages.pop();
+        }
+        let history: Vec<AiMessage> = self
+            .ai_messages
+            .iter()
+            .map(|m| AiMessage {
+                role: m.role,
+                content: m.content.clone(),
+            })
+            .collect();
+        if history.is_empty() {
+            return;
+        }
+        self.ai_messages.push(AiChatBubble {
+            role: AiRole::Assistant,
+            content: String::new(),
+            reasoning: String::new(),
+            reasoning_expanded: false,
+            usage: None,
+            streaming: true,
+        });
+        let req_id = format!("ai-{}", Uuid::new_v4());
+        self.ai_active_request_id = Some(req_id.clone());
+        self.backend
+            .send_ai_stream(req_id, self.ai_profile.clone(), history);
     }
 
     fn submit_new_group(&mut self) {
@@ -1242,10 +1747,23 @@ impl LiteConnectGpuiApp {
             return;
         }
         self.ai_prompt.clear();
+        // Auto-title active thread from the first user message.
+        if self.ai_messages.is_empty()
+            && let Some(t) = self
+                .ai_threads
+                .iter_mut()
+                .find(|t| t.id == self.ai_active_thread_id)
+        {
+            let short: String = prompt.chars().take(18).collect();
+            if !short.is_empty() {
+                t.title = short;
+            }
+        }
         self.ai_messages.push(AiChatBubble {
             role: AiRole::User,
             content: prompt,
             reasoning: String::new(),
+            reasoning_expanded: false,
             usage: None,
             streaming: false,
         });
@@ -1261,6 +1779,7 @@ impl LiteConnectGpuiApp {
             role: AiRole::Assistant,
             content: String::new(),
             reasoning: String::new(),
+            reasoning_expanded: false,
             usage: None,
             streaming: true,
         });
@@ -1322,7 +1841,12 @@ impl LiteConnectGpuiApp {
         )
         .unwrap_or(0);
         let cfg = DbConnectionConfig {
-            id: Uuid::new_v4().to_string(),
+            id: self
+                .db_ui
+                .modal
+                .editing_id
+                .clone()
+                .unwrap_or_else(|| Uuid::new_v4().to_string()),
             name: name.clone(),
             engine: self.db_ui.modal.engine,
             host,
@@ -1340,8 +1864,9 @@ impl LiteConnectGpuiApp {
             Ok(()) => {
                 self.db_ui.connections = self.backend.list_db_connections();
                 self.db_ui.modal.open = false;
+                self.db_ui.modal.editing_id = None;
                 self.active_field = ActiveInputField::None;
-                self.status_line = format!("已加密保存数据库连接 {name}");
+                self.status_line = format!("已保存数据库连接 {name}");
             }
             Err(err) => {
                 self.status_line = format!("保存数据库连接失败: {err}");
@@ -1382,6 +1907,173 @@ impl LiteConnectGpuiApp {
         "已保存命令片段".clone_into(&mut self.status_line);
     }
 
+    pub(crate) fn sftp_select_dir(&mut self, idx: usize, sid: SessionId, path: &str) {
+        let Some(sess) = self.sessions.get_mut(idx) else {
+            return;
+        };
+        let norm = if path.trim_end_matches('/').is_empty() {
+            "/".to_owned()
+        } else {
+            path.trim_end_matches('/').to_owned()
+        };
+        sess.sftp_dir.clone_from(&norm);
+        if norm != "/" && !sess.sftp_expanded.contains(&norm) {
+            sess.sftp_expanded.push(norm.clone());
+        }
+        if let Some(cached) = sess.sftp_tree_cache.get(&norm) {
+            sess.sftp_entries = cached.clone();
+        }
+        self.backend.load_sftp_tree_dir(sid, norm);
+    }
+
+    pub(crate) fn sftp_collapse_other_dirs(&mut self, idx: usize) {
+        let Some(sess) = self.sessions.get_mut(idx) else {
+            return;
+        };
+        let cur = sess.sftp_dir.trim_end_matches('/');
+        let mut keep = Vec::new();
+        if !cur.is_empty() {
+            let mut acc = String::new();
+            for seg in cur.split('/').filter(|s| !s.is_empty()) {
+                acc.push('/');
+                acc.push_str(seg);
+                keep.push(acc.clone());
+            }
+        }
+        sess.sftp_expanded = keep;
+        "已收起其他目录".clone_into(&mut self.status_line);
+    }
+
+    pub(crate) fn sftp_toggle_file_select(
+        &mut self,
+        idx: usize,
+        entry: SftpEntry,
+        shift: bool,
+        visible_files: &[SftpEntry],
+    ) {
+        let Some(sess) = self.sessions.get_mut(idx) else {
+            return;
+        };
+        if shift && let Some(anchor) = sess.sftp_last_clicked.as_deref() {
+            let a = visible_files.iter().position(|f| f.path == anchor);
+            let b = visible_files.iter().position(|f| f.path == entry.path);
+            if let (Some(ia), Some(ib)) = (a, b) {
+                let (from, to) = if ia <= ib { (ia, ib) } else { (ib, ia) };
+                for item in &visible_files[from..=to] {
+                    if !sess.sftp_selected_files.iter().any(|s| s.path == item.path) {
+                        sess.sftp_selected_files.push(item.clone());
+                    }
+                }
+                sess.sftp_last_clicked = Some(entry.path);
+                return;
+            }
+        }
+        if let Some(pos) = sess
+            .sftp_selected_files
+            .iter()
+            .position(|s| s.path == entry.path)
+        {
+            sess.sftp_selected_files.remove(pos);
+        } else {
+            sess.sftp_selected_files.push(entry.clone());
+        }
+        sess.sftp_last_clicked = Some(entry.path);
+    }
+
+    pub(crate) fn sftp_clear_selection(&mut self, idx: usize) {
+        if let Some(sess) = self.sessions.get_mut(idx) {
+            sess.sftp_selected_files.clear();
+            sess.sftp_last_clicked = None;
+        }
+    }
+
+    pub(crate) fn sftp_download_selected(&mut self, idx: usize) {
+        let Some(sess) = self.sessions.get_mut(idx) else {
+            return;
+        };
+        let sid = sess.session_id.clone();
+        let files = std::mem::take(&mut sess.sftp_selected_files);
+        let count = files.len();
+        for f in files {
+            self.backend.download_sftp_file(sid.clone(), f.path);
+        }
+        if count > 0 {
+            self.status_line = format!("已加入 {count} 个下载任务");
+        }
+    }
+
+    pub(crate) fn sftp_delete_selected(&mut self, idx: usize) {
+        let Some(sess) = self.sessions.get_mut(idx) else {
+            return;
+        };
+        let sid = sess.session_id.clone();
+        let files = std::mem::take(&mut sess.sftp_selected_files);
+        let count = files.len();
+        for f in files {
+            let parent = f
+                .path
+                .rsplit_once('/')
+                .map_or("/", |(p, _)| if p.is_empty() { "/" } else { p })
+                .to_owned();
+            self.backend
+                .sftp_delete(sid.clone(), parent, f.path, f.is_dir);
+        }
+        if count > 0 {
+            self.status_line = format!("正在删除 {count} 个文件…");
+        }
+    }
+
+    pub(crate) fn sftp_open_file_default(&mut self, sid: SessionId, entry: SftpEntry) {
+        let lower = entry.name.to_lowercase();
+        let is_binary = [
+            ".zip", ".7z", ".rar", ".tar", ".tgz", ".gz", ".bz2", ".xz", ".png", ".jpg", ".jpeg",
+            ".gif", ".webp", ".ico", ".bmp", ".pdf", ".exe", ".dll", ".so", ".bin", ".mp4", ".mp3",
+        ]
+        .iter()
+        .any(|ext| lower.ends_with(ext));
+        if is_binary || entry.size > 2 * 1024 * 1024 {
+            self.backend.download_sftp_file(sid, entry.path);
+            self.status_line = format!("正在下载 {}", entry.name);
+        } else {
+            self.backend.sftp_open_editor(sid, entry.path);
+        }
+    }
+
+    pub(crate) fn toggle_sftp_bookmark(&mut self, idx: usize, dir: &str) {
+        let Some(sess) = self.sessions.get_mut(idx) else {
+            return;
+        };
+        if let Some(pos) = sess.sftp_bookmarks.iter().position(|b| b == dir) {
+            sess.sftp_bookmarks.remove(pos);
+            self.status_line = format!("已移除书签：{dir}");
+        } else {
+            sess.sftp_bookmarks.push(dir.to_owned());
+            self.status_line = format!("已收藏目录：{dir}");
+        }
+        self.backend
+            .save_sftp_bookmarks(&sess.connection_id, &sess.sftp_bookmarks);
+    }
+
+    pub(crate) fn toggle_sftp_tree_dir(&mut self, idx: usize, sid: SessionId, path: String) {
+        let Some(sess) = self.sessions.get_mut(idx) else {
+            return;
+        };
+        if let Some(pos) = sess.sftp_expanded.iter().position(|p| p == &path) {
+            sess.sftp_expanded.remove(pos);
+        } else {
+            sess.sftp_expanded.push(path.clone());
+            self.backend.load_sftp_tree_dir(sid, path);
+        }
+    }
+
+    pub(crate) fn open_sftp_rename(&mut self, path: String, current_name: String) {
+        self.sftp_inline_op = Some(SftpInlineOp::Rename {
+            path,
+            value: current_name,
+        });
+        self.active_field = ActiveInputField::SftpInlineAction;
+    }
+
     fn submit_sftp_inline_op(&mut self) {
         let Some(op) = self.sftp_inline_op.take() else {
             return;
@@ -1392,9 +2084,6 @@ impl LiteConnectGpuiApp {
             match op {
                 SftpInlineOp::Rename { path, value } => {
                     self.backend.sftp_rename(sid, dir, path, value);
-                }
-                SftpInlineOp::Chmod { path, value } => {
-                    self.backend.sftp_chmod(sid, dir, path, value);
                 }
             }
         }
@@ -1456,7 +2145,7 @@ impl LiteConnectGpuiApp {
         }
     }
 
-    fn commit_new_connection(&mut self) {
+    pub(crate) fn commit_new_connection(&mut self) {
         let host = self.conn_modal.host.trim().to_owned();
         let username = self.conn_modal.username.trim().to_owned();
         if host.is_empty() || username.is_empty() {
@@ -1951,752 +2640,13 @@ impl LiteConnectGpuiApp {
         rail
     }
 
-    #[allow(clippy::too_many_lines)]
-    fn render_connections_home(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let total = self.connections.len();
-        let pinned = self
-            .connections
-            .iter()
-            .filter(|c| c.pinned.unwrap_or(false))
-            .count();
-
-        // Left 210px Group Panel (`ConnectionsView.vue`).
-        let mut group_col = div()
-            .flex()
-            .flex_col()
-            .w(px(210.0))
-            .h_full()
-            .p(px(12.0))
-            .gap(px(4.0))
-            .bg(bg_panel())
-            .border_r_1()
-            .border_color(border_subtle())
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px(px(8.0))
-                    .pb(px(6.0))
-                    .child(
-                        div()
-                            .text_size(px(11.5))
-                            .text_color(text_secondary())
-                            .child("连接分组"),
-                    )
-                    .child(
-                        div()
-                            .id("new-group-toggle")
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(20.0))
-                            .rounded(px(4.0))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(bg_hover()))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.new_group_open = !this.new_group_open;
-                                this.active_field = if this.new_group_open {
-                                    ActiveInputField::NewGroup
-                                } else {
-                                    ActiveInputField::None
-                                };
-                                cx.notify();
-                            }))
-                            .child(
-                                svg()
-                                    .path("icons/plus.svg")
-                                    .size(px(12.0))
-                                    .text_color(icon_muted()),
-                            ),
-                    ),
-            )
-            .when(self.new_group_open, |d| {
-                let focused = self.active_field == ActiveInputField::NewGroup;
-                let txt = if self.new_group_name.is_empty() {
-                    if focused {
-                        "|".to_owned()
-                    } else {
-                        "分组名称，回车确认…".to_owned()
-                    }
-                } else if focused {
-                    format!("{}|", self.new_group_name)
-                } else {
-                    self.new_group_name.clone()
-                };
-                d.child(
-                    div()
-                        .id("new-group-input")
-                        .mb(px(4.0))
-                        .px(px(8.0))
-                        .py(px(5.0))
-                        .rounded(px(6.0))
-                        .bg(bg_secondary())
-                        .border_1()
-                        .border_color(if focused { accent() } else { border_subtle() })
-                        .cursor_text()
-                        .text_size(px(11.5))
-                        .text_color(if self.new_group_name.is_empty() && !focused {
-                            text_secondary()
-                        } else {
-                            text_primary()
-                        })
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.active_field = ActiveInputField::NewGroup;
-                            cx.notify();
-                        }))
-                        .child(txt),
-                )
-            })
-            .child(self.render_group_row("全部连接", total, GroupFilter::All, cx))
-            .child(self.render_group_row("已置顶", pinned, GroupFilter::Pinned, cx));
-
-        if !self.groups.is_empty() {
-            group_col = group_col.child(div().my(px(6.0)).h(px(1.0)).w_full().bg(border_subtle()));
-            for (idx, g) in self.groups.iter().enumerate() {
-                let count = self
-                    .connections
-                    .iter()
-                    .filter(|c| c.group.as_deref() == Some(g.id.as_str()))
-                    .count();
-                let gid_del = g.id.clone();
-                let is_default_grp = g.is_default;
-                group_col = group_col.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(2.0))
-                        .child(
-                            div()
-                                .flex_1()
-                                .overflow_hidden()
-                                .child(self.render_group_row(
-                                    &g.name,
-                                    count,
-                                    GroupFilter::Group(idx),
-                                    cx,
-                                )),
-                        )
-                        .when(!is_default_grp, |d| {
-                            d.child(
-                                div()
-                                    .id(("grp-del", idx))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .size(px(18.0))
-                                    .rounded(px(4.0))
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(rgb(0x0046_2929)))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if this.backend.delete_group(&gid_del).is_ok() {
-                                            this.groups = this.backend.list_groups();
-                                            this.group_filter = GroupFilter::All;
-                                            "已删除分组".clone_into(&mut this.status_line);
-                                        }
-                                        cx.notify();
-                                    }))
-                                    .child(
-                                        svg()
-                                            .path("icons/close.svg")
-                                            .size(px(10.0))
-                                            .text_color(text_secondary()),
-                                    ),
-                            )
-                        }),
-                );
-            }
-        }
-
-        // Right connection list area.
-        let q = self.search_query.trim().to_ascii_lowercase();
-        let filtered: Vec<Connection> = self
-            .connections
-            .iter()
-            .filter(|c| match self.group_filter {
-                GroupFilter::All => true,
-                GroupFilter::Pinned => c.pinned.unwrap_or(false),
-                GroupFilter::Group(i) => self
-                    .groups
-                    .get(i)
-                    .is_some_and(|g| c.group.as_deref() == Some(g.id.as_str())),
-            })
-            .filter(|c| {
-                q.is_empty()
-                    || c.profile.name.to_ascii_lowercase().contains(&q)
-                    || c.profile.host.to_ascii_lowercase().contains(&q)
-                    || c.profile.username.to_ascii_lowercase().contains(&q)
-            })
-            .cloned()
-            .collect();
-
-        let search_focused = self.active_field == ActiveInputField::Search;
-        let search_display = if self.search_query.is_empty() {
-            if search_focused {
-                "|".to_owned()
-            } else {
-                "搜索名称、主机、用户名...".to_owned()
-            }
-        } else if search_focused {
-            format!("{}|", self.search_query)
-        } else {
-            self.search_query.clone()
-        };
-
-        let active_group_heading = match self.group_filter {
-            GroupFilter::All => "全部连接".to_owned(),
-            GroupFilter::Pinned => "已置顶".to_owned(),
-            GroupFilter::Group(i) => self
-                .groups
-                .get(i)
-                .map_or_else(|| "分组".to_owned(), |g| g.name.clone()),
-        };
-        let filtered_ids_for_batch: Vec<String> =
-            filtered.iter().map(|c| c.profile.id.clone()).collect();
-        let shown_count = filtered.len();
-        let summary_txt = if shown_count == total {
-            format!("共 {total} 个连接")
-        } else {
-            format!("显示 {shown_count} / {total} 个")
-        };
-
-        let toolbar = div()
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
-            .pb(px(12.0))
-            .mb(px(10.0))
-            .border_b_1()
-            .border_color(border_subtle())
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .text_size(px(16.0))
-                                    .text_color(text_primary())
-                                    .child(active_group_heading),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .text_color(text_secondary())
-                                    .child(summary_txt),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(7.0))
-                            .child(
-                                div()
-                                    .id("batch-test-conns-btn")
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(5.0))
-                                    .h(px(30.0))
-                                    .px(px(10.0))
-                                    .rounded(px(6.0))
-                                    .bg(bg_tertiary())
-                                    .border_1()
-                                    .border_color(border_subtle())
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(bg_active_pill()))
-                                    .text_size(px(12.0))
-                                    .text_color(text_primary())
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        for cid in &filtered_ids_for_batch {
-                                            this.conn_test_badges
-                                                .insert(cid.clone(), ConnTestBadge::Testing);
-                                            this.backend.test_saved_connection(cid.clone());
-                                        }
-                                        this.status_line = format!(
-                                            "正在批量测试 {} 台主机的连通性…",
-                                            filtered_ids_for_batch.len()
-                                        );
-                                        cx.notify();
-                                    }))
-                                    .child(
-                                        svg()
-                                            .path("icons/connection-test.svg")
-                                            .size(px(13.0))
-                                            .text_color(icon_muted()),
-                                    )
-                                    .child("批量测试"),
-                            )
-                            .child(
-                                div()
-                                    .id("refresh-conns-btn")
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .size(px(30.0))
-                                    .rounded(px(6.0))
-                                    .bg(bg_tertiary())
-                                    .border_1()
-                                    .border_color(border_subtle())
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(bg_active_pill()))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.connections = this.backend.list_connections();
-                                        this.groups = this.backend.list_groups();
-                                        cx.notify();
-                                    }))
-                                    .child(
-                                        svg()
-                                            .path("icons/refresh.svg")
-                                            .size(px(14.0))
-                                            .text_color(icon_muted()),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .id("add-conn-primary-btn")
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(5.0))
-                                    .h(px(30.0))
-                                    .px(px(12.0))
-                                    .rounded(px(7.0))
-                                    .bg(accent())
-                                    .hover(|s| s.bg(accent_hover()))
-                                    .cursor_pointer()
-                                    .text_size(px(12.5))
-                                    .text_color(accent_text())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.conn_modal = ConnectionModal {
-                                            open: true,
-                                            port: "22".to_owned(),
-                                            username: "root".to_owned(),
-                                            ..ConnectionModal::default()
-                                        };
-                                        this.active_field = ActiveInputField::ModalName;
-                                        cx.notify();
-                                    }))
-                                    .child(
-                                        svg()
-                                            .path("icons/plus.svg")
-                                            .size(px(13.0))
-                                            .text_color(accent_text()),
-                                    )
-                                    .child("新建连接"),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .id("conn-search-box")
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .w_full()
-                    .max_w(px(360.0))
-                    .h(px(32.0))
-                    .px(px(10.0))
-                    .rounded(px(7.0))
-                    .bg(bg_secondary())
-                    .border_1()
-                    .border_color(if search_focused {
-                        accent()
-                    } else {
-                        border_subtle()
-                    })
-                    .cursor_text()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.active_field = ActiveInputField::Search;
-                        cx.notify();
-                    }))
-                    .child(
-                        svg()
-                            .path("icons/search.svg")
-                            .size(px(14.0))
-                            .text_color(text_secondary()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.5))
-                            .text_color(if self.search_query.is_empty() && !search_focused {
-                                text_secondary()
-                            } else {
-                                text_primary()
-                            })
-                            .child(search_display),
-                    ),
-            );
-
-        let mut list_col = div()
-            .id("conn-list-scroll")
-            .flex()
-            .flex_col()
-            .flex_1()
-            .gap(px(7.0))
-            .overflow_y_scroll();
-
-        if filtered.is_empty() {
-            list_col = list_col.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .pt(px(90.0))
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .text_size(px(17.0))
-                            .text_color(text_primary())
-                            .child("当前分组暂无 SSH 连接"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.5))
-                            .text_color(text_secondary())
-                            .child("点击右上角「新建连接」添加服务器配置，密码与私钥将在本地加密保存。"),
-                    ),
-            );
-        } else {
-            for (idx, conn) in filtered.into_iter().enumerate() {
-                let is_live = self
-                    .sessions
-                    .iter()
-                    .any(|s| s.connection_id == conn.profile.id && !s.disconnected);
-                let conn_id_connect = conn.profile.id.clone();
-                let conn_id_test = conn.profile.id.clone();
-                let conn_id_del = conn.profile.id.clone();
-                let conn_for_copy = conn.clone();
-                let conn_for_edit = conn.clone();
-                let conn_for_pin = conn.clone();
-                let pinned_flag = conn.pinned.unwrap_or(false);
-                let tag_dot = if is_live {
-                    success()
-                } else {
-                    rgb(color_tag_rgb(conn.color_tag.as_deref()))
-                };
-                let group_badge = conn.group.as_deref().and_then(|gid| {
-                    self.groups
-                        .iter()
-                        .find(|g| g.id == gid)
-                        .map(|g| g.name.clone())
-                });
-                let note_line = conn.note.clone().filter(|n| !n.trim().is_empty());
-                let test_badge = self.conn_test_badges.get(&conn.profile.id).cloned();
-
-                let row = div()
-                    .id(("conn-card", idx))
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px(px(14.0))
-                    .py(px(10.0))
-                    .rounded(px(8.0))
-                    .bg(bg_panel())
-                    .border_1()
-                    .border_color(border_subtle())
-                    .hover(|s| s.bg(bg_hover()).border_color(border_color()))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(10.0))
-                            .child(div().size(px(8.0)).rounded_full().bg(tag_dot))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.0))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(6.0))
-                                            .child(
-                                                div()
-                                                    .text_size(px(13.5))
-                                                    .text_color(text_primary())
-                                                    .child(conn.profile.name.clone()),
-                                            )
-                                            .when_some(group_badge, |d, gname| {
-                                                d.child(
-                                                    div()
-                                                        .px(px(5.0))
-                                                        .py(px(1.0))
-                                                        .rounded(px(4.0))
-                                                        .bg(bg_tertiary())
-                                                        .text_size(px(10.0))
-                                                        .text_color(text_secondary())
-                                                        .child(gname),
-                                                )
-                                            })
-                                            .when(pinned_flag, |d| {
-                                                d.child(
-                                                    div()
-                                                        .px(px(5.0))
-                                                        .py(px(1.0))
-                                                        .rounded(px(4.0))
-                                                        .bg(bg_tertiary())
-                                                        .text_size(px(10.0))
-                                                        .text_color(accent())
-                                                        .child("置顶"),
-                                                )
-                                            })
-                                            .when(is_live, |d| {
-                                                d.child(
-                                                    div()
-                                                        .text_size(px(10.5))
-                                                        .text_color(success())
-                                                        .child("已连接"),
-                                                )
-                                            })
-                                            .when_some(test_badge, |d, badge| match badge {
-                                                ConnTestBadge::Testing => d.child(
-                                                    div()
-                                                        .text_size(px(10.5))
-                                                        .text_color(warning())
-                                                        .child("测试中…"),
-                                                ),
-                                                ConnTestBadge::Ok(ms) => d.child(
-                                                    div()
-                                                        .font_family("Cascadia Mono")
-                                                        .text_size(px(10.5))
-                                                        .text_color(success())
-                                                        .child(format!("{ms} ms")),
-                                                ),
-                                                ConnTestBadge::Fail => d.child(
-                                                    div()
-                                                        .text_size(px(10.5))
-                                                        .text_color(danger())
-                                                        .child("连接失败"),
-                                                ),
-                                            }),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(8.0))
-                                            .child(
-                                                div()
-                                                    .font_family("Cascadia Mono")
-                                                    .text_size(px(11.5))
-                                                    .text_color(text_secondary())
-                                                    .child(format!(
-                                                        "{}@{}:{}",
-                                                        conn.profile.username,
-                                                        conn.profile.host,
-                                                        conn.profile.port
-                                                    )),
-                                            )
-                                            .when_some(note_line, |d, note| {
-                                                d.child(
-                                                    div()
-                                                        .text_size(px(11.0))
-                                                        .text_color(text_secondary())
-                                                        .child(format!("· {note}")),
-                                                )
-                                            }),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(5.0))
-                            .child(
-                                div()
-                                    .id(("btn-connect", idx))
-                                    .px(px(11.0))
-                                    .py(px(5.0))
-                                    .rounded(px(6.0))
-                                    .bg(accent())
-                                    .hover(|s| s.bg(accent_hover()))
-                                    .cursor_pointer()
-                                    .text_size(px(12.0))
-                                    .text_color(accent_text())
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        "正在建立 SSH 连接…".clone_into(&mut this.status_line);
-                                        this.backend.connect_saved(
-                                            conn_id_connect.clone(),
-                                            120,
-                                            36,
-                                        );
-                                        cx.notify();
-                                    }))
-                                    .child("连接"),
-                            )
-                            .child(
-                                div()
-                                    .id(("btn-test", idx))
-                                    .px(px(9.0))
-                                    .py(px(5.0))
-                                    .rounded(px(6.0))
-                                    .bg(bg_tertiary())
-                                    .border_1()
-                                    .border_color(border_subtle())
-                                    .hover(|s| s.bg(bg_active_pill()))
-                                    .cursor_pointer()
-                                    .text_size(px(12.0))
-                                    .text_color(text_primary())
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.conn_test_badges
-                                            .insert(conn_id_test.clone(), ConnTestBadge::Testing);
-                                        "正在测试 SSH 连通性…".clone_into(&mut this.status_line);
-                                        this.backend.test_saved_connection(conn_id_test.clone());
-                                        cx.notify();
-                                    }))
-                                    .child("测试"),
-                            )
-                            .child(
-                                div()
-                                    .id(("btn-dup", idx))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .size(px(28.0))
-                                    .rounded(px(6.0))
-                                    .bg(bg_tertiary())
-                                    .hover(|s| s.bg(bg_active_pill()))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.duplicate_connection(&conn_for_copy);
-                                        cx.notify();
-                                    }))
-                                    .child(
-                                        svg()
-                                            .path("icons/copy.svg")
-                                            .size(px(13.0))
-                                            .text_color(icon_muted()),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .id(("btn-edit", idx))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .size(px(26.0))
-                                    .rounded(px(6.0))
-                                    .bg(bg_tertiary())
-                                    .hover(|s| s.bg(bg_active_pill()))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.conn_modal = ConnectionModal {
-                                            open: true,
-                                            editing_id: Some(conn_for_edit.profile.id.clone()),
-                                            name: conn_for_edit.profile.name.clone(),
-                                            host: conn_for_edit.profile.host.clone(),
-                                            port: conn_for_edit.profile.port.to_string(),
-                                            username: conn_for_edit.profile.username.clone(),
-                                            password: String::new(),
-                                            private_key: String::new(),
-                                            group_id: conn_for_edit.group.clone(),
-                                            color_tag: conn_for_edit
-                                                .color_tag
-                                                .clone()
-                                                .unwrap_or_default(),
-                                            note: conn_for_edit.note.clone().unwrap_or_default(),
-                                        };
-                                        this.active_field = ActiveInputField::ModalName;
-                                        cx.notify();
-                                    }))
-                                    .child(
-                                        svg()
-                                            .path("icons/edit.svg")
-                                            .size(px(13.0))
-                                            .text_color(icon_muted()),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .id(("btn-pin", idx))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .size(px(26.0))
-                                    .rounded(px(6.0))
-                                    .bg(if pinned_flag {
-                                        bg_active_pill()
-                                    } else {
-                                        bg_tertiary()
-                                    })
-                                    .hover(|s| s.bg(bg_active_pill()))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if this.backend.toggle_pin(&conn_for_pin).is_ok() {
-                                            this.connections = this.backend.list_connections();
-                                        }
-                                        cx.notify();
-                                    }))
-                                    .child(
-                                        svg()
-                                            .path(if pinned_flag {
-                                                "icons/pin-fill.svg"
-                                            } else {
-                                                "icons/pin.svg"
-                                            })
-                                            .size(px(13.0))
-                                            .text_color(if pinned_flag {
-                                                accent()
-                                            } else {
-                                                icon_muted()
-                                            }),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .id(("btn-del", idx))
-                                    .px(px(9.0))
-                                    .py(px(5.0))
-                                    .rounded(px(6.0))
-                                    .bg(rgb(0x0033_2222))
-                                    .border_1()
-                                    .border_color(rgb(0x005c_3535))
-                                    .hover(|s| s.bg(rgb(0x0046_2929)))
-                                    .cursor_pointer()
-                                    .text_size(px(12.0))
-                                    .text_color(danger())
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if this.backend.delete_connection(&conn_id_del).is_ok() {
-                                            this.connections = this.backend.list_connections();
-                                            "已删除连接".clone_into(&mut this.status_line);
-                                        }
-                                        cx.notify();
-                                    }))
-                                    .child("删除"),
-                            ),
-                    );
-                list_col = list_col.child(row);
-            }
-        }
-
-        div().flex().size_full().child(group_col).child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .h_full()
-                .px(px(20.0))
-                .py(px(16.0))
-                .child(toolbar)
-                .child(list_col),
-        )
-    }
-
-    fn render_group_row(
+    pub(crate) fn render_group_row(
         &self,
         label: &str,
         count: usize,
         filter: GroupFilter,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + use<> {
         let active = self.group_filter == filter;
         let label_owned = label.to_owned();
         div()
@@ -2834,7 +2784,7 @@ impl LiteConnectGpuiApp {
                         };
                         if this.dock_panel == DockPanel::Sftp {
                             this.backend
-                                .load_sftp_dir(sid_sftp.clone(), sftp_dir_cur.clone());
+                                .load_sftp_path_chain(sid_sftp.clone(), sftp_dir_cur.clone());
                         }
                         cx.notify();
                     }))
@@ -3028,14 +2978,14 @@ impl LiteConnectGpuiApp {
 
         // 2. Side-by-side AI / SFTP / Monitor drawer.
         let drawer = if !docker_active && self.dock_panel != DockPanel::None {
-            let drawer_w = if self.dock_panel == DockPanel::Ai {
-                340.0
-            } else {
-                290.0
+            let drawer_w = match self.dock_panel {
+                DockPanel::Ai => 340.0,
+                DockPanel::Sftp => 315.0,
+                _ => 290.0,
             };
             let content = match self.dock_panel {
                 DockPanel::Ai => self.render_ai_drawer(cx).into_any_element(),
-                DockPanel::Sftp => self.render_sftp_drawer(idx, cx).into_any_element(),
+                DockPanel::Sftp => self.render_sftp_sidebar(idx, cx).into_any_element(),
                 DockPanel::Monitor => self
                     .render_monitor_drawer(&connection_id)
                     .into_any_element(),
@@ -3621,365 +3571,11 @@ impl LiteConnectGpuiApp {
     }
 
     #[allow(clippy::too_many_lines)]
-    fn render_sftp_drawer(&self, idx: usize, cx: &mut Context<Self>) -> impl IntoElement {
-        let sess = &self.sessions[idx];
-        let sid_upload = sess.session_id.clone();
-        let dir_upload = sess.sftp_dir.clone();
-        let sid_up = sess.session_id.clone();
-        let sid_refresh = sess.session_id.clone();
-        let cur_dir = sess.sftp_dir.clone();
-        let cur_dir_refresh = cur_dir.clone();
-
-        let header = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .pb(px(6.0))
-            .child(
-                div()
-                    .text_size(px(12.5))
-                    .text_color(text_primary())
-                    .child("文件管理 · SFTP"),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .id("sftp-upload-btn")
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(22.0))
-                            .rounded(px(5.0))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(bg_hover()))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let rx = cx.prompt_for_paths(PathPromptOptions {
-                                    files: true,
-                                    directories: false,
-                                    multiple: true,
-                                    prompt: Some("选择要上传的文件".into()),
-                                });
-                                let backend = Arc::clone(&this.backend);
-                                let sid = sid_upload.clone();
-                                let dir = if dir_upload.is_empty() {
-                                    "/".to_owned()
-                                } else {
-                                    dir_upload.clone()
-                                };
-                                cx.spawn(async move |this, cx| {
-                                    if let Ok(Ok(Some(paths))) = rx.await {
-                                        for p in paths {
-                                            backend.upload_sftp_file(sid.clone(), dir.clone(), p);
-                                        }
-                                        let _ = this.update(cx, |app, cx| {
-                                            "正在上传选定文件…".clone_into(&mut app.status_line);
-                                            cx.notify();
-                                        });
-                                    }
-                                })
-                                .detach();
-                            }))
-                            .child(
-                                svg()
-                                    .path("icons/upload.svg")
-                                    .size(px(13.0))
-                                    .text_color(accent()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("sftp-mkdir-toggle")
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(22.0))
-                            .rounded(px(5.0))
-                            .cursor_pointer()
-                            .when(self.sftp_mkdir_open, |d| d.bg(bg_active_pill()))
-                            .hover(|s| s.bg(bg_hover()))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.sftp_mkdir_open = !this.sftp_mkdir_open;
-                                this.active_field = if this.sftp_mkdir_open {
-                                    ActiveInputField::SftpMkdir
-                                } else {
-                                    ActiveInputField::None
-                                };
-                                cx.notify();
-                            }))
-                            .child(
-                                svg()
-                                    .path("icons/folder-plus.svg")
-                                    .size(px(13.0))
-                                    .text_color(if self.sftp_mkdir_open {
-                                        accent()
-                                    } else {
-                                        icon_muted()
-                                    }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("sftp-up-btn")
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(22.0))
-                            .rounded(px(5.0))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(bg_hover()))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let trimmed = cur_dir.trim_end_matches('/');
-                                let parent = trimmed
-                                    .rsplit_once('/')
-                                    .map_or("/", |(p, _)| if p.is_empty() { "/" } else { p });
-                                this.backend
-                                    .load_sftp_dir(sid_up.clone(), parent.to_owned());
-                                cx.notify();
-                            }))
-                            .child(
-                                svg()
-                                    .path("icons/arrow-up.svg")
-                                    .size(px(13.0))
-                                    .text_color(icon_muted()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("sftp-refresh-btn")
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(22.0))
-                            .rounded(px(5.0))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(bg_hover()))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.backend
-                                    .load_sftp_dir(sid_refresh.clone(), cur_dir_refresh.clone());
-                                cx.notify();
-                            }))
-                            .child(
-                                svg()
-                                    .path("icons/refresh.svg")
-                                    .size(px(13.0))
-                                    .text_color(icon_muted()),
-                            ),
-                    ),
-            );
-
-        let path_pill = div()
-            .w_full()
-            .px(px(8.0))
-            .py(px(4.0))
-            .mb(px(8.0))
-            .rounded(px(6.0))
-            .bg(bg_secondary())
-            .border_1()
-            .border_color(border_subtle())
-            .font_family("Cascadia Mono")
-            .text_size(px(11.0))
-            .text_color(text_secondary())
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .child(if sess.sftp_dir.is_empty() {
-                "/".to_owned()
-            } else {
-                sess.sftp_dir.clone()
-            });
-
-        let mut list = div()
-            .id("sftp-entries-scroll")
-            .flex()
-            .flex_col()
-            .flex_1()
-            .gap(px(2.0))
-            .overflow_y_scroll();
-
-        for (i, entry) in sess.sftp_entries.iter().enumerate() {
-            let sid_click = sess.session_id.clone();
-            let path_click = entry.path.clone();
-            let is_dir = entry.is_dir;
-            let row = div()
-                .id(("sftp-row", i))
-                .flex()
-                .items_center()
-                .justify_between()
-                .px(px(6.0))
-                .py(px(4.0))
-                .rounded(px(5.0))
-                .hover(|s| s.bg(bg_hover()))
-                .child(
-                    div()
-                        .id(("sftp-open", i))
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .flex_1()
-                        .overflow_hidden()
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if is_dir {
-                                this.backend
-                                    .load_sftp_dir(sid_click.clone(), path_click.clone());
-                            } else {
-                                this.backend
-                                    .sftp_open_editor(sid_click.clone(), path_click.clone());
-                            }
-                            cx.notify();
-                        }))
-                        .child(
-                            svg()
-                                .path(if is_dir {
-                                    "icons/folder.svg"
-                                } else {
-                                    "icons/file.svg"
-                                })
-                                .size(px(14.0))
-                                .text_color(if is_dir { file_folder() } else { file_code() }),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .text_color(text_primary())
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .child(entry.name.clone()),
-                        ),
-                )
-                .child({
-                    let sid_dl = sess.session_id.clone();
-                    let path_dl = entry.path.clone();
-                    let path_ren = entry.path.clone();
-                    let name_ren = entry.name.clone();
-                    let path_chmod = entry.path.clone();
-                    let perm_init = entry
-                        .permissions
-                        .map_or_else(|| "644".to_owned(), |p| format!("{:03o}", p & 0o777));
-                    let delete_session_id = sess.session_id.clone();
-                    let parent_del = sess.sftp_dir.clone();
-                    let path_del = entry.path.clone();
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(3.0))
-                        .when(!is_dir, |d| {
-                            d.child(
-                                div()
-                                    .font_family("Cascadia Mono")
-                                    .text_size(px(10.0))
-                                    .text_color(text_secondary())
-                                    .child(fmt_bytes(entry.size)),
-                            )
-                            .child(
-                                div()
-                                    .id(("sftp-dl", i))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .size(px(19.0))
-                                    .rounded(px(4.0))
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(bg_tertiary()))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.backend
-                                            .download_sftp_file(sid_dl.clone(), path_dl.clone());
-                                        cx.notify();
-                                    }))
-                                    .child(
-                                        svg()
-                                            .path("icons/download.svg")
-                                            .size(px(11.5))
-                                            .text_color(accent()),
-                                    ),
-                            )
-                        })
-                        .child(
-                            div()
-                                .id(("sftp-rename", i))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .size(px(19.0))
-                                .rounded(px(4.0))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(bg_tertiary()))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.sftp_inline_op = Some(SftpInlineOp::Rename {
-                                        path: path_ren.clone(),
-                                        value: name_ren.clone(),
-                                    });
-                                    this.active_field = ActiveInputField::SftpInlineAction;
-                                    cx.notify();
-                                }))
-                                .child(
-                                    svg()
-                                        .path("icons/edit.svg")
-                                        .size(px(11.0))
-                                        .text_color(icon_muted()),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .id(("sftp-chmod", i))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .size(px(19.0))
-                                .rounded(px(4.0))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(bg_tertiary()))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.sftp_inline_op = Some(SftpInlineOp::Chmod {
-                                        path: path_chmod.clone(),
-                                        value: perm_init.clone(),
-                                    });
-                                    this.active_field = ActiveInputField::SftpInlineAction;
-                                    cx.notify();
-                                }))
-                                .child(
-                                    svg()
-                                        .path("icons/lock.svg")
-                                        .size(px(11.0))
-                                        .text_color(icon_muted()),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .id(("sftp-del", i))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .size(px(19.0))
-                                .rounded(px(4.0))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(rgb(0x0046_2929)))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.backend.sftp_delete(
-                                        delete_session_id.clone(),
-                                        parent_del.clone(),
-                                        path_del.clone(),
-                                        is_dir,
-                                    );
-                                    cx.notify();
-                                }))
-                                .child(
-                                    svg()
-                                        .path("icons/trash.svg")
-                                        .size(px(11.0))
-                                        .text_color(danger()),
-                                ),
-                        )
-                });
-            list = list.child(row);
-        }
-
+    pub(crate) fn render_sftp_inline_bars(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        let mut out = Vec::new();
         let inline_op_bar = if let Some(op) = &self.sftp_inline_op {
             let (tag, value) = match op {
                 SftpInlineOp::Rename { value, .. } => ("重命名", value.as_str()),
-                SftpInlineOp::Chmod { value, .. } => ("权限", value.as_str()),
             };
             let focused = self.active_field == ActiveInputField::SftpInlineAction;
             let txt = if focused {
@@ -4121,1175 +3717,25 @@ impl LiteConnectGpuiApp {
             None
         };
 
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .child(header)
-            .children(mkdir_bar)
-            .children(inline_op_bar)
-            .child(path_pill)
-            .child(list)
-    }
-
-    #[allow(clippy::too_many_lines)]
-    fn render_monitor_drawer(&self, connection_id: &str) -> impl IntoElement {
-        let mut root = div().flex().flex_col().size_full().gap(px(8.0)).child(
-            div()
-                .pb(px(6.0))
-                .border_b_1()
-                .border_color(border_subtle())
-                .text_size(px(12.5))
-                .text_color(text_primary())
-                .child("服务器监控"),
-        );
-
-        let Some(data) = self.monitors.get(connection_id) else {
-            return root.child(
-                div()
-                    .text_size(px(12.0))
-                    .text_color(text_secondary())
-                    .child("正在采集系统指标..."),
-            );
-        };
-
-        #[allow(clippy::cast_possible_truncation)]
-        let cpu_pct = (data.cpu.usage / 100.0).clamp(0.0, 1.0) as f32;
-        #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
-        let mem_pct = if data.memory.total > 0 {
-            (data.memory.used as f64 / data.memory.total as f64).clamp(0.0, 1.0) as f32
-        } else {
-            0.0
-        };
-
-        let mut body = div()
-            .id("monitor-scroll")
-            .flex()
-            .flex_col()
-            .flex_1()
-            .gap(px(8.0))
-            .overflow_y_scroll()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.0))
-                    .child(
-                        div()
-                            .text_size(px(13.0))
-                            .text_color(text_primary())
-                            .child(data.hostname.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(text_secondary())
-                            .child(format!("{} · {}", data.kernel, data.uptime)),
-                    ),
-            )
-            .child(render_metric_bar(
-                &format!("CPU {:.1}%", data.cpu.usage),
-                cpu_pct,
-                accent(),
-            ))
-            .child(
-                div()
-                    .font_family("Cascadia Mono")
-                    .text_size(px(11.0))
-                    .text_color(text_secondary())
-                    .child(format!(
-                        "Load: {:.2} / {:.2} / {:.2}",
-                        data.cpu.load_avg[0], data.cpu.load_avg[1], data.cpu.load_avg[2]
-                    )),
-            )
-            .child(render_metric_bar(
-                &format!(
-                    "内存 {} / {}",
-                    fmt_bytes(data.memory.used),
-                    fmt_bytes(data.memory.total)
-                ),
-                mem_pct,
-                success(),
-            ))
-            .child(
-                div()
-                    .pt(px(4.0))
-                    .text_size(px(11.5))
-                    .text_color(text_secondary())
-                    .child("磁盘挂载"),
-            );
-
-        for d in &data.disk {
-            #[allow(clippy::cast_possible_truncation)]
-            let pct = (d.usage_percent / 100.0).clamp(0.0, 1.0) as f32;
-            body = body.child(render_metric_bar(
-                &format!("{}  {:.0}%", d.mount_point, d.usage_percent),
-                pct,
-                warning(),
-            ));
+        if let Some(m) = mkdir_bar {
+            out.push(m);
         }
-
-        body = body.child(
-            div()
-                .pt(px(4.0))
-                .text_size(px(11.5))
-                .text_color(text_secondary())
-                .child("Top 进程"),
-        );
-        for p in &data.processes {
-            body = body.child(
-                div()
-                    .font_family("Cascadia Mono")
-                    .text_size(px(11.0))
-                    .text_color(text_primary())
-                    .child(format!("{:>5.1}%  {:>4.1}%  {}", p.cpu, p.mem, p.command)),
-            );
+        if let Some(i) = inline_op_bar {
+            out.push(i);
         }
-
-        root = root.child(body);
-        root
-    }
-
-    #[allow(clippy::too_many_lines)]
-    fn render_docker_view(&self, idx: usize, cx: &mut Context<Self>) -> impl IntoElement {
-        let sess = &self.sessions[idx];
-        let sid_refresh = sess.session_id.clone();
-
-        // If an interactive container terminal is active, render it full-pane with a return header.
-        if let Some(exec_pane) = &sess.docker_exec {
-            let tid_close = exec_pane.terminal_id.clone();
-            let cname = exec_pane.container_name.clone();
-            return div()
-                .flex()
-                .flex_col()
-                .size_full()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .px(px(12.0))
-                        .py(px(6.0))
-                        .bg(bg_panel())
-                        .border_b_1()
-                        .border_color(border_subtle())
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .text_color(text_primary())
-                                .child(format!("容器终端 · {cname}")),
-                        )
-                        .child(
-                            div()
-                                .id("docker-exec-close")
-                                .px(px(8.0))
-                                .py(px(3.0))
-                                .rounded(px(5.0))
-                                .bg(bg_tertiary())
-                                .hover(|s| s.bg(bg_active_pill()))
-                                .cursor_pointer()
-                                .text_size(px(11.5))
-                                .text_color(text_primary())
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.backend.stop_docker_exec(&tid_close);
-                                    this.sessions[idx].docker_exec = None;
-                                    cx.notify();
-                                }))
-                                .child("返回容器列表"),
-                        ),
-                )
-                .child({
-                    let entity_weak = cx.entity().downgrade();
-                    let last_px = self.last_term_px;
-                    div()
-                        .relative()
-                        .flex_1()
-                        .size_full()
-                        .overflow_hidden()
-                        .child(exec_pane.terminal.render_lines())
-                        .child(
-                            canvas(
-                                move |bounds, _window, cx| {
-                                    let w = f32::from(bounds.size.width);
-                                    let h = f32::from(bounds.size.height);
-                                    if (w - last_px.0).abs() > 8.0 || (h - last_px.1).abs() > 14.0 {
-                                        let _ = entity_weak.update(cx, |this, cx| {
-                                            this.last_term_px = (w, h);
-                                            if let Some(sess) = this.sessions.get_mut(idx)
-                                                && let Some(ex) = &mut sess.docker_exec
-                                            {
-                                                let (cw, ch) = ex.terminal.cell_metrics();
-                                                #[allow(
-                                                    clippy::cast_possible_truncation,
-                                                    clippy::cast_sign_loss
-                                                )]
-                                                let cols =
-                                                    (((w - 24.0).max(160.0)) / cw).floor() as u16;
-                                                #[allow(
-                                                    clippy::cast_possible_truncation,
-                                                    clippy::cast_sign_loss
-                                                )]
-                                                let rows =
-                                                    (((h - 16.0).max(100.0)) / ch).floor() as u16;
-                                                if let Some((c, r)) =
-                                                    ex.terminal.resize_if_needed(cols, rows)
-                                                {
-                                                    this.backend.resize_docker_exec(
-                                                        ex.terminal_id.clone(),
-                                                        c,
-                                                        r,
-                                                    );
-                                                    cx.notify();
-                                                }
-                                            }
-                                        });
-                                    }
-                                },
-                                |_, (), _, _| {},
-                            )
-                            .absolute()
-                            .inset_0(),
-                        )
-                });
-        }
-
-        // If a live container log stream is active, render the log viewer with stop/back header.
-        if let Some(log_pane) = &sess.docker_logs {
-            let sid_stop = log_pane.stream_id.clone();
-            let cname = log_pane.container_name.clone();
-            let mut log_scroll = div()
-                .id("docker-logs-scroll")
-                .flex()
-                .flex_col()
-                .flex_1()
-                .p(px(12.0))
-                .gap(px(2.0))
-                .bg(bg_secondary())
-                .font_family("Cascadia Mono")
-                .text_size(px(12.0))
-                .text_color(text_primary())
-                .overflow_y_scroll();
-            for line in &log_pane.lines {
-                log_scroll = log_scroll.child(div().whitespace_nowrap().child(line.clone()));
-            }
-            return div()
-                .flex()
-                .flex_col()
-                .size_full()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .px(px(12.0))
-                        .py(px(6.0))
-                        .bg(bg_panel())
-                        .border_b_1()
-                        .border_color(border_subtle())
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .text_color(text_primary())
-                                .child(format!("实时日志 · {cname} ({} 行)", log_pane.lines.len())),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .gap(px(6.0))
-                                .child(
-                                    div()
-                                        .id("docker-logs-clear")
-                                        .px(px(8.0))
-                                        .py(px(3.0))
-                                        .rounded(px(5.0))
-                                        .bg(bg_tertiary())
-                                        .cursor_pointer()
-                                        .text_size(px(11.5))
-                                        .text_color(text_secondary())
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if let Some(p) = &mut this.sessions[idx].docker_logs {
-                                                p.lines.clear();
-                                            }
-                                            cx.notify();
-                                        }))
-                                        .child("清空"),
-                                )
-                                .child(
-                                    div()
-                                        .id("docker-logs-close")
-                                        .px(px(8.0))
-                                        .py(px(3.0))
-                                        .rounded(px(5.0))
-                                        .bg(bg_tertiary())
-                                        .hover(|s| s.bg(bg_active_pill()))
-                                        .cursor_pointer()
-                                        .text_size(px(11.5))
-                                        .text_color(text_primary())
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.backend.stop_docker_logs(&sid_stop);
-                                            this.sessions[idx].docker_logs = None;
-                                            cx.notify();
-                                        }))
-                                        .child("返回容器列表"),
-                                ),
-                        ),
-                )
-                .child(log_scroll);
-        }
-
-        let status_label = match &sess.docker_avail {
-            Some(DockerAvailability::Available {
-                engine_version,
-                api_version,
-            }) => format!("Engine {engine_version} · API {api_version}"),
-            Some(DockerAvailability::NotInstalled) => "远端未检测到 Docker".to_owned(),
-            Some(DockerAvailability::PermissionDenied { .. }) => {
-                "当前用户无权访问 Docker Socket".to_owned()
-            }
-            Some(DockerAvailability::DaemonUnavailable { message }) => message.clone(),
-            Some(_) => "Docker 暂不可用".to_owned(),
-            None => "正在检测远端 Docker Engine…".to_owned(),
-        };
-
-        let mut list = div()
-            .id("docker-scroll")
-            .flex()
-            .flex_col()
-            .flex_1()
-            .gap(px(7.0))
-            .overflow_y_scroll();
-
-        for (i, c) in sess.docker_containers.iter().enumerate() {
-            let running = c.state == "running";
-            let sid_act = sess.session_id.clone();
-            let cid_act = c.id.clone();
-            let sid_restart = sess.session_id.clone();
-            let cid_restart = c.id.clone();
-            let sid_logs = sess.session_id.clone();
-            let cid_logs = c.id.clone();
-            let cname_logs = c.display_name.clone();
-            let sid_exec = sess.session_id.clone();
-            let cid_exec = c.id.clone();
-            let cname_exec = c.display_name.clone();
-
-            list = list.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px(px(14.0))
-                    .py(px(10.0))
-                    .rounded(px(8.0))
-                    .bg(bg_panel())
-                    .border_1()
-                    .border_color(border_subtle())
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(10.0))
-                            .child(div().size(px(8.0)).rounded_full().bg(if running {
-                                success()
-                            } else {
-                                text_secondary()
-                            }))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.0))
-                                    .child(
-                                        div()
-                                            .text_size(px(13.0))
-                                            .text_color(text_primary())
-                                            .child(c.display_name.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(11.5))
-                                            .text_color(text_secondary())
-                                            .child(format!("{} · {}", c.image, c.status)),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .child(
-                                div()
-                                    .id(("docker-logs", i))
-                                    .px(px(8.0))
-                                    .py(px(4.0))
-                                    .rounded(px(6.0))
-                                    .bg(bg_tertiary())
-                                    .hover(|s| s.bg(bg_active_pill()))
-                                    .cursor_pointer()
-                                    .text_size(px(11.5))
-                                    .text_color(text_primary())
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.backend.start_docker_logs(
-                                            sid_logs.clone(),
-                                            cid_logs.clone(),
-                                            cname_logs.clone(),
-                                        );
-                                        cx.notify();
-                                    }))
-                                    .child("日志"),
-                            )
-                            .when(running, |d| {
-                                d.child(
-                                    div()
-                                        .id(("docker-exec", i))
-                                        .px(px(8.0))
-                                        .py(px(4.0))
-                                        .rounded(px(6.0))
-                                        .bg(bg_tertiary())
-                                        .hover(|s| s.bg(bg_active_pill()))
-                                        .cursor_pointer()
-                                        .text_size(px(11.5))
-                                        .text_color(accent())
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.backend.start_docker_exec(
-                                                sid_exec.clone(),
-                                                cid_exec.clone(),
-                                                cname_exec.clone(),
-                                                DockerExecShell::Sh,
-                                            );
-                                            cx.notify();
-                                        }))
-                                        .child("终端"),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .id(("docker-toggle", i))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .size(px(28.0))
-                                    .rounded(px(6.0))
-                                    .bg(bg_tertiary())
-                                    .hover(|s| s.bg(bg_active_pill()))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        let act = if running {
-                                            DockerContainerAction::Stop
-                                        } else {
-                                            DockerContainerAction::Start
-                                        };
-                                        this.backend.docker_action(
-                                            sid_act.clone(),
-                                            cid_act.clone(),
-                                            act,
-                                        );
-                                        cx.notify();
-                                    }))
-                                    .child(
-                                        svg()
-                                            .path(if running {
-                                                "icons/stop.svg"
-                                            } else {
-                                                "icons/play.svg"
-                                            })
-                                            .size(px(13.0))
-                                            .text_color(if running { danger() } else { success() }),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .id(("docker-restart", i))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .size(px(28.0))
-                                    .rounded(px(6.0))
-                                    .bg(bg_tertiary())
-                                    .hover(|s| s.bg(bg_active_pill()))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.backend.docker_action(
-                                            sid_restart.clone(),
-                                            cid_restart.clone(),
-                                            DockerContainerAction::Restart,
-                                        );
-                                        cx.notify();
-                                    }))
-                                    .child(
-                                        svg()
-                                            .path("icons/refresh.svg")
-                                            .size(px(13.0))
-                                            .text_color(icon_muted()),
-                                    ),
-                            ),
-                    ),
-            );
-        }
-
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .p(px(16.0))
-            .gap(px(12.0))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.0))
-                    .child(
-                        div()
-                            .id("docker-refresh-all")
-                            .px(px(10.0))
-                            .py(px(5.0))
-                            .rounded(px(6.0))
-                            .bg(bg_tertiary())
-                            .border_1()
-                            .border_color(border_subtle())
-                            .hover(|s| s.bg(bg_active_pill()))
-                            .cursor_pointer()
-                            .text_size(px(12.0))
-                            .text_color(text_primary())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.backend.load_docker(sid_refresh.clone());
-                                cx.notify();
-                            }))
-                            .child("刷新"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .text_color(success())
-                            .child(status_label),
-                    ),
-            )
-            .child(list)
-    }
-
-    #[allow(clippy::too_many_lines)]
-    fn render_sftp_editor_modal(
-        &self,
-        ed: &SftpEditorModal,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let focused = self.active_field == ActiveInputField::SftpEditor;
-        let display = if focused {
-            format!("{}|", ed.content)
-        } else {
-            ed.content.clone()
-        };
-        let sid = ed.session_id.clone();
-        let path = ed.path.clone();
-        let rev = ed.revision.clone();
-
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(gpui::rgba(0x0c0a_08b0))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .w(px(760.0))
-                    .h(px(520.0))
-                    .p(px(16.0))
-                    .gap(px(10.0))
-                    .rounded(px(12.0))
-                    .bg(bg_primary())
-                    .border_1()
-                    .border_color(border_color())
-                    .shadow_lg()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .font_family("Cascadia Mono")
-                                    .text_size(px(13.0))
-                                    .text_color(text_primary())
-                                    .child(format!("在线编辑 · {}", ed.path)),
-                            )
-                            .child(
-                                div()
-                                    .font_family("Cascadia Mono")
-                                    .text_size(px(10.5))
-                                    .text_color(text_secondary())
-                                    .child(format!(
-                                        "SHA-256: {}",
-                                        &ed.revision[..ed.revision.len().min(12)]
-                                    )),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("sftp-editor-body")
-                            .flex_1()
-                            .p(px(10.0))
-                            .rounded(px(8.0))
-                            .bg(bg_secondary())
-                            .border_1()
-                            .border_color(if focused { accent() } else { border_subtle() })
-                            .font_family("Cascadia Mono")
-                            .text_size(px(12.5))
-                            .line_height(px(18.0))
-                            .text_color(text_primary())
-                            .overflow_y_scroll()
-                            .cursor_text()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.active_field = ActiveInputField::SftpEditor;
-                                cx.notify();
-                            }))
-                            .child(display),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .id("sftp-editor-close")
-                                    .px(px(12.0))
-                                    .py(px(6.0))
-                                    .rounded(px(6.0))
-                                    .bg(bg_tertiary())
-                                    .cursor_pointer()
-                                    .text_size(px(12.0))
-                                    .text_color(text_primary())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.sftp_editor = None;
-                                        this.active_field = ActiveInputField::None;
-                                        cx.notify();
-                                    }))
-                                    .child("关闭"),
-                            )
-                            .child(
-                                div()
-                                    .id("sftp-editor-save")
-                                    .px(px(14.0))
-                                    .py(px(6.0))
-                                    .rounded(px(6.0))
-                                    .bg(accent())
-                                    .hover(|s| s.bg(accent_hover()))
-                                    .cursor_pointer()
-                                    .text_size(px(12.0))
-                                    .text_color(accent_text())
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Some(cur) = &this.sftp_editor {
-                                            this.backend.sftp_save_editor(
-                                                sid.clone(),
-                                                path.clone(),
-                                                cur.content.clone(),
-                                                rev.clone(),
-                                            );
-                                            "正在校验 revision 并保存..."
-                                                .clone_into(&mut this.status_line);
-                                        }
-                                        cx.notify();
-                                    }))
-                                    .child("安全保存"),
-                            ),
-                    ),
-            )
-    }
-
-    #[allow(clippy::too_many_lines)]
-    fn render_connection_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let masked_pw = "•".repeat(self.conn_modal.password.chars().count());
-        let modal_title = if self.conn_modal.editing_id.is_some() {
-            "编辑 SSH 连接"
-        } else {
-            "新建 SSH 连接"
-        };
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(gpui::rgba(0x0c0a_08a8))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .w(px(430.0))
-                    .p(px(20.0))
-                    .gap(px(10.0))
-                    .rounded(px(12.0))
-                    .bg(bg_primary())
-                    .border_1()
-                    .border_color(border_color())
-                    .shadow_lg()
-                    .child(
-                        div()
-                            .text_size(px(15.5))
-                            .text_color(text_primary())
-                            .child(modal_title),
-                    )
-                    .child(self.render_modal_field(
-                        "名称",
-                        &self.conn_modal.name,
-                        "如 生产 Web 节点",
-                        ActiveInputField::ModalName,
-                        cx,
-                    ))
-                    .child(self.render_modal_field(
-                        "主机",
-                        &self.conn_modal.host,
-                        "IP 或域名",
-                        ActiveInputField::ModalHost,
-                        cx,
-                    ))
-                    .child(self.render_modal_field(
-                        "端口",
-                        &self.conn_modal.port,
-                        "22",
-                        ActiveInputField::ModalPort,
-                        cx,
-                    ))
-                    .child(self.render_modal_field(
-                        "用户名",
-                        &self.conn_modal.username,
-                        "root",
-                        ActiveInputField::ModalUsername,
-                        cx,
-                    ))
-                    .child(self.render_modal_field(
-                        "密码",
-                        &masked_pw,
-                        if self.conn_modal.editing_id.is_some() {
-                            "留空保留已保存密码"
-                        } else {
-                            "本地加密保存 (支持 Ctrl+V)"
-                        },
-                        ActiveInputField::ModalPassword,
-                        cx,
-                    ))
-                    .child(self.render_modal_field(
-                        "私钥",
-                        if self.conn_modal.private_key.is_empty() {
-                            ""
-                        } else {
-                            "已粘贴私钥内容"
-                        },
-                        "可选，粘贴 OpenSSH / PEM 私钥 (Ctrl+V)",
-                        ActiveInputField::ModalPrivateKey,
-                        cx,
-                    ))
-                    .child({
-                        let mut grp_row = div().flex().flex_wrap().items_center().gap(px(5.0));
-                        let none_sel = self.conn_modal.group_id.is_none();
-                        grp_row = grp_row.child(
-                            div()
-                                .id("modal-grp-none")
-                                .px(px(8.0))
-                                .py(px(3.0))
-                                .rounded(px(5.0))
-                                .cursor_pointer()
-                                .text_size(px(11.0))
-                                .bg(if none_sel { accent() } else { bg_tertiary() })
-                                .text_color(if none_sel {
-                                    accent_text()
-                                } else {
-                                    text_secondary()
-                                })
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.conn_modal.group_id = None;
-                                    cx.notify();
-                                }))
-                                .child("未分组"),
-                        );
-                        for (gi, g) in self.groups.iter().enumerate() {
-                            let gid = g.id.clone();
-                            let is_sel = self.conn_modal.group_id.as_deref() == Some(g.id.as_str());
-                            grp_row = grp_row.child(
-                                div()
-                                    .id(("modal-grp", gi))
-                                    .px(px(8.0))
-                                    .py(px(3.0))
-                                    .rounded(px(5.0))
-                                    .cursor_pointer()
-                                    .text_size(px(11.0))
-                                    .bg(if is_sel { accent() } else { bg_tertiary() })
-                                    .text_color(if is_sel {
-                                        accent_text()
-                                    } else {
-                                        text_secondary()
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.conn_modal.group_id = Some(gid.clone());
-                                        cx.notify();
-                                    }))
-                                    .child(g.name.clone()),
-                            );
-                        }
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(10.0))
-                            .child(
-                                div()
-                                    .w(px(64.0))
-                                    .text_size(px(12.0))
-                                    .text_color(text_secondary())
-                                    .child("分组"),
-                            )
-                            .child(grp_row)
-                    })
-                    .child({
-                        let mut swatch_row = div().flex().items_center().gap(px(7.0));
-                        for (ci, &(tag_id, _label, hex)) in COLOR_TAG_SWATCHES.iter().enumerate() {
-                            let is_sel = self.conn_modal.color_tag == tag_id;
-                            swatch_row = swatch_row.child(
-                                div()
-                                    .id(("modal-tag-color", ci))
-                                    .size(px(18.0))
-                                    .rounded_full()
-                                    .bg(rgb(hex))
-                                    .border_2()
-                                    .border_color(if is_sel {
-                                        text_primary()
-                                    } else {
-                                        border_subtle()
-                                    })
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        tag_id.clone_into(&mut this.conn_modal.color_tag);
-                                        cx.notify();
-                                    })),
-                            );
-                        }
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(10.0))
-                            .child(
-                                div()
-                                    .w(px(64.0))
-                                    .text_size(px(12.0))
-                                    .text_color(text_secondary())
-                                    .child("颜色标签"),
-                            )
-                            .child(swatch_row)
-                    })
-                    .child(self.render_modal_field(
-                        "备注",
-                        &self.conn_modal.note,
-                        "可选备注说明",
-                        ActiveInputField::ModalNote,
-                        cx,
-                    ))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .pt(px(8.0))
-                            .child(
-                                div()
-                                    .id("modal-test-conn")
-                                    .px(px(10.0))
-                                    .py(px(6.0))
-                                    .rounded(px(6.0))
-                                    .bg(bg_tertiary())
-                                    .hover(|s| s.bg(bg_active_pill()))
-                                    .cursor_pointer()
-                                    .text_size(px(12.0))
-                                    .text_color(text_primary())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let host = this.conn_modal.host.trim().to_owned();
-                                        let user = this.conn_modal.username.trim().to_owned();
-                                        let port = this
-                                            .conn_modal
-                                            .port
-                                            .trim()
-                                            .parse::<u16>()
-                                            .unwrap_or(22);
-                                        if host.is_empty() || user.is_empty() {
-                                            "请先填写主机和用户名"
-                                                .clone_into(&mut this.status_line);
-                                        } else {
-                                            let label = if this.conn_modal.name.trim().is_empty() {
-                                                format!("{user}@{host}")
-                                            } else {
-                                                this.conn_modal.name.trim().to_owned()
-                                            };
-                                            let pk = this.conn_modal.private_key.trim();
-                                            let req = SshConnectRequest {
-                                                connection_id: this.conn_modal.editing_id.clone(),
-                                                host,
-                                                port,
-                                                username: user,
-                                                password: (!this.conn_modal.password.is_empty())
-                                                    .then(|| this.conn_modal.password.clone()),
-                                                private_key: (!pk.is_empty())
-                                                    .then(|| pk.to_owned()),
-                                                passphrase: None,
-                                                cols: 80,
-                                                rows: 24,
-                                                keepalive_interval_secs: Some(0),
-                                                connect_timeout_secs: Some(10),
-                                            };
-                                            "正在测试连接…".clone_into(&mut this.status_line);
-                                            this.backend.test_connection_params(req, label);
-                                        }
-                                        cx.notify();
-                                    }))
-                                    .child("测试连接"),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .gap(px(8.0))
-                                    .child(
-                                        div()
-                                            .id("modal-cancel")
-                                            .px(px(12.0))
-                                            .py(px(6.0))
-                                            .rounded(px(6.0))
-                                            .bg(bg_tertiary())
-                                            .cursor_pointer()
-                                            .text_size(px(12.5))
-                                            .text_color(text_primary())
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.conn_modal.open = false;
-                                                this.active_field = ActiveInputField::None;
-                                                cx.notify();
-                                            }))
-                                            .child("取消"),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("modal-save")
-                                            .px(px(14.0))
-                                            .py(px(6.0))
-                                            .rounded(px(6.0))
-                                            .bg(accent())
-                                            .hover(|s| s.bg(accent_hover()))
-                                            .cursor_pointer()
-                                            .text_size(px(12.5))
-                                            .text_color(accent_text())
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.commit_new_connection();
-                                                cx.notify();
-                                            }))
-                                            .child("保存"),
-                                    ),
-                            ),
-                    ),
-            )
-    }
-
-    pub(crate) fn render_modal_field(
-        &self,
-        label: &str,
-        value: &str,
-        placeholder: &str,
-        field: ActiveInputField,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let focused = self.active_field == field;
-        let display = if value.is_empty() {
-            if focused {
-                "|".to_owned()
-            } else {
-                placeholder.to_owned()
-            }
-        } else if focused {
-            format!("{value}|")
-        } else {
-            value.to_owned()
-        };
-
-        div()
-            .flex()
-            .items_center()
-            .gap(px(10.0))
-            .child(
-                div()
-                    .w(px(64.0))
-                    .text_size(px(12.0))
-                    .text_color(text_secondary())
-                    .child(label.to_owned()),
-            )
-            .child(
-                div()
-                    .id(SharedString::from(format!("modal-f-{label}")))
-                    .flex_1()
-                    .h(px(30.0))
-                    .px(px(9.0))
-                    .flex()
-                    .items_center()
-                    .rounded(px(6.0))
-                    .bg(bg_secondary())
-                    .border_1()
-                    .border_color(if focused { accent() } else { border_subtle() })
-                    .cursor_text()
-                    .text_size(px(12.5))
-                    .text_color(if value.is_empty() && !focused {
-                        text_secondary()
-                    } else {
-                        text_primary()
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.active_field = field;
-                        cx.notify();
-                    }))
-                    .child(display),
-            )
-    }
-
-    #[allow(clippy::too_many_lines)]
-    fn render_host_key_modal(pending: &PendingHostKey, cx: &mut Context<Self>) -> impl IntoElement {
-        let is_mismatch = pending.existing_fingerprint.is_some();
-        let pending_trust = pending.clone();
-
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(gpui::rgba(0x0c0a_08a8))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .w(px(480.0))
-                    .p(px(20.0))
-                    .gap(px(10.0))
-                    .rounded(px(12.0))
-                    .bg(bg_primary())
-                    .border_1()
-                    .border_color(if is_mismatch {
-                        danger()
-                    } else {
-                        border_color()
-                    })
-                    .shadow_lg()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(
-                                svg()
-                                    .path("icons/shield.svg")
-                                    .size(px(18.0))
-                                    .text_color(if is_mismatch { danger() } else { accent() }),
-                            )
-                            .child(div().text_size(px(15.0)).text_color(text_primary()).child(
-                                if is_mismatch {
-                                    "警告：远程主机指纹已变更"
-                                } else {
-                                    "首次连接：确认主机指纹"
-                                },
-                            )),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.5))
-                            .text_color(text_secondary())
-                            .child(format!("目标主机：{}:{}", pending.host, pending.port)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.0))
-                            .p(px(10.0))
-                            .rounded(px(7.0))
-                            .bg(bg_secondary())
-                            .border_1()
-                            .border_color(border_subtle())
-                            .font_family("Cascadia Mono")
-                            .text_size(px(11.5))
-                            .when_some(pending.existing_fingerprint.clone(), |d, old_fp| {
-                                d.child(
-                                    div()
-                                        .text_color(danger())
-                                        .child(format!("本地原指纹: {old_fp}")),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .text_color(if is_mismatch { warning() } else { accent() })
-                                    .child(format!("SHA-256: {}", pending.fingerprint)),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .gap(px(8.0))
-                            .pt(px(6.0))
-                            .child(
-                                div()
-                                    .id("hk-reject")
-                                    .px(px(12.0))
-                                    .py(px(6.0))
-                                    .rounded(px(6.0))
-                                    .bg(bg_tertiary())
-                                    .cursor_pointer()
-                                    .text_size(px(12.5))
-                                    .text_color(text_primary())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.pending_host_key = None;
-                                        "已拒绝未信任主机指纹".clone_into(&mut this.status_line);
-                                        cx.notify();
-                                    }))
-                                    .child("拒绝连接"),
-                            )
-                            .child(
-                                div()
-                                    .id("hk-trust")
-                                    .px(px(14.0))
-                                    .py(px(6.0))
-                                    .rounded(px(6.0))
-                                    .bg(accent())
-                                    .hover(|s| s.bg(accent_hover()))
-                                    .cursor_pointer()
-                                    .text_size(px(12.5))
-                                    .text_color(accent_text())
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.pending_host_key = None;
-                                        if let Err(err) = this.backend.trust_host_key(
-                                            &pending_trust.host,
-                                            pending_trust.port,
-                                            &pending_trust.fingerprint,
-                                        ) {
-                                            this.status_line = format!("保存指纹失败: {err}");
-                                        } else if let Some(cid) = &pending_trust.connection_id {
-                                            this.backend.connect_saved(cid.clone(), 120, 36);
-                                        } else if let Some(req) = &pending_trust.adhoc_request {
-                                            this.backend.connect_adhoc(
-                                                req.clone(),
-                                                pending_trust.title.clone(),
-                                            );
-                                        }
-                                        cx.notify();
-                                    }))
-                                    .child("信任并继续连接"),
-                            ),
-                    ),
-            )
+        out
     }
 }
 
 impl Render for LiteConnectGpuiApp {
+    #[allow(clippy::too_many_lines)]
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let workspace_content = if self.show_settings {
             self.render_settings_page(cx).into_any_element()
         } else {
             match self.app_mode {
                 AppMode::Ssh if self.home_active || self.active_session_idx.is_none() => {
-                    self.render_connections_home(cx).into_any_element()
+                    self.render_connections_home_v2(cx).into_any_element()
                 }
                 AppMode::Ssh => self.render_ssh_workspace(cx).into_any_element(),
                 AppMode::Database => self.render_database_workbench(cx).into_any_element(),
@@ -5373,6 +3819,15 @@ impl Render for LiteConnectGpuiApp {
         if let Some(ed) = &self.sftp_editor {
             root = root.child(self.render_sftp_editor_modal(ed, cx));
         }
+        if let Some(props) = &self.sftp_props_modal {
+            root = root.child(Self::render_sftp_properties_modal(props, cx));
+        }
+        if let Some(ctx_target) = &self.sftp_context_menu {
+            root = root.child(self.render_sftp_context_menu(ctx_target, cx));
+        }
+        if let Some(menu) = &self.conn_context_menu {
+            root = root.child(self.render_conn_context_menu(menu, cx));
+        }
         if let Some(pending) = &self.pending_host_key {
             root = root.child(Self::render_host_key_modal(pending, cx));
         }
@@ -5390,36 +3845,7 @@ impl Render for LiteConnectGpuiApp {
     }
 }
 
-fn render_metric_bar(label: &str, ratio: f32, color: gpui::Rgba) -> impl IntoElement {
-    let pct = (ratio.clamp(0.0, 1.0) * 100.0).round();
-    div()
-        .flex()
-        .flex_col()
-        .gap(px(4.0))
-        .child(
-            div()
-                .text_size(px(11.5))
-                .text_color(text_primary())
-                .child(label.to_owned()),
-        )
-        .child(
-            div()
-                .w_full()
-                .h(px(6.0))
-                .rounded(px(3.0))
-                .bg(bg_tertiary())
-                .overflow_hidden()
-                .child(
-                    div()
-                        .h_full()
-                        .w(gpui::relative(pct / 100.0))
-                        .rounded(px(3.0))
-                        .bg(color),
-                ),
-        )
-}
-
-fn fmt_bytes(bytes: u64) -> String {
+pub(crate) fn fmt_bytes(bytes: u64) -> String {
     #[allow(clippy::cast_precision_loss)]
     let b = bytes as f64;
     if bytes < 1024 {

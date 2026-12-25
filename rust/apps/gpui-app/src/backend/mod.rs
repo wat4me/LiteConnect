@@ -1,0 +1,404 @@
+mod ai_mcp;
+mod docker_db;
+mod ssh_sftp;
+mod store;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use lc_ai::{AiEventSink, AiProtocol, AiStreamEvent, AiStreamTracker, HttpAiClient};
+use lc_db::{
+    DatabaseManager, DbColumnInfo, DbQueryReply, DbSessionInfo, DbTableBrowseResult, DbTableInfo,
+};
+use lc_docker::{
+    DockerAvailability, DockerContainerSummary, DockerExecEvent, DockerExecSink, DockerLogEvent,
+    DockerLogSink, DockerService,
+};
+use lc_mcp::{McpServerHandle, McpServerStatus};
+use lc_protocol::{
+    LcError, LcResult, SessionId, SessionSnapshot, SftpEntry, SshConnectRequest, TerminalEvent,
+    TransferEvent,
+};
+use lc_ssh::{
+    HostKeyStore, MonitorData, MonitorEventSink, MonitorService, SessionRegistry,
+    SftpEditorSaveResult, SftpEditorSnapshot, TerminalEventSink, TransferEventSink,
+    TransferTracker,
+};
+use lc_store::{AppDatabase, DB_FILE_NAME, SecretProtector};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+use tokio::runtime::Runtime;
+
+#[derive(Debug, Clone)]
+pub struct AppPreferences {
+    pub theme: String,
+    pub terminal_font_size: f32,
+    pub keepalive_secs: u32,
+    pub download_dir: String,
+}
+
+impl Default for AppPreferences {
+    fn default() -> Self {
+        Self {
+            theme: "dark".to_owned(),
+            terminal_font_size: 13.5,
+            keepalive_secs: 30,
+            download_dir: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct AiProviderProfile {
+    pub protocol: AiProtocol,
+    pub base_url: String,
+    pub api_key: String,
+    pub model: String,
+}
+
+impl Default for AiProviderProfile {
+    fn default() -> Self {
+        Self {
+            protocol: AiProtocol::OpenAiChat,
+            base_url: "https://api.openai.com/v1".to_owned(),
+            api_key: String::new(),
+            model: "gpt-4o-mini".to_owned(),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum UiEvent {
+    SshConnected {
+        title: String,
+        snapshot: SessionSnapshot,
+    },
+    SshHostKeyRequired {
+        pending: PendingHostKey,
+    },
+    SshConnectFailed {
+        message: String,
+    },
+    TerminalBytes {
+        session_id: SessionId,
+        bytes: Vec<u8>,
+    },
+    TerminalClosed {
+        session_id: SessionId,
+        reason: String,
+    },
+    SftpEntries {
+        session_id: SessionId,
+        dir: String,
+        entries: Vec<SftpEntry>,
+    },
+    SftpTreeChildren {
+        session_id: SessionId,
+        dir: String,
+        entries: Vec<SftpEntry>,
+    },
+    SftpPathChainLoaded {
+        session_id: SessionId,
+        target_dir: String,
+        listings: Vec<(String, Vec<SftpEntry>)>,
+    },
+    TransferStarted {
+        id: String,
+        is_upload: bool,
+        file_name: String,
+        local_path: String,
+    },
+    SftpFileLoaded {
+        session_id: SessionId,
+        path: String,
+        snapshot: SftpEditorSnapshot,
+    },
+    SftpFileSaved {
+        path: String,
+        result: SftpEditorSaveResult,
+    },
+    SftpError {
+        message: String,
+    },
+    TransferUpdate {
+        event: TransferEvent,
+    },
+    DockerLoaded {
+        session_id: SessionId,
+        availability: DockerAvailability,
+        containers: Vec<DockerContainerSummary>,
+    },
+    DockerLogStarted {
+        session_id: SessionId,
+        container_name: String,
+        stream_id: String,
+    },
+    DockerLogEvent {
+        session_id: SessionId,
+        event: DockerLogEvent,
+    },
+    DockerExecStarted {
+        session_id: SessionId,
+        container_name: String,
+        terminal_id: String,
+    },
+    DockerExecEvent {
+        session_id: SessionId,
+        event: DockerExecEvent,
+    },
+    MonitorSample {
+        connection_id: String,
+        data: MonitorData,
+    },
+    AiStream(AiStreamEvent),
+    AiModelsDiscovered(Vec<String>),
+    DbConnected {
+        session: DbSessionInfo,
+        databases: Vec<String>,
+    },
+    DbTablesLoaded {
+        database: String,
+        tables: Vec<DbTableInfo>,
+    },
+    DbBrowseLoaded {
+        database: String,
+        table: String,
+        result: DbTableBrowseResult,
+    },
+    DbStructureLoaded {
+        database: String,
+        table: String,
+        columns: Vec<DbColumnInfo>,
+        ddl: String,
+    },
+    DbQueryFinished {
+        reply: DbQueryReply,
+    },
+    McpStatusUpdated(McpServerStatus),
+    ConnectionTested {
+        connection_id: String,
+        ok: bool,
+        latency_ms: u64,
+    },
+    BatchCommandResult {
+        host_title: String,
+        exit_code: Option<u32>,
+        output: String,
+        ok: bool,
+    },
+    StatusNotice(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct PendingHostKey {
+    pub connection_id: Option<String>,
+    pub adhoc_request: Option<SshConnectRequest>,
+    pub title: String,
+    pub host: String,
+    pub port: u16,
+    pub fingerprint: String,
+    pub existing_fingerprint: Option<String>,
+}
+
+#[derive(Debug)]
+struct SqliteHostKeyStore {
+    db: Arc<Mutex<AppDatabase>>,
+}
+
+impl HostKeyStore for SqliteHostKeyStore {
+    fn lookup_fingerprint(&self, host: &str, port: u16) -> LcResult<Option<String>> {
+        let db = self
+            .db
+            .lock()
+            .map_err(|_| LcError::Internal("database mutex poisoned".to_owned()))?;
+        db.get_known_host_fingerprint(host, port)
+    }
+}
+
+#[derive(Debug)]
+struct GpuiTerminalSink {
+    tx: async_channel::Sender<UiEvent>,
+}
+
+impl TerminalEventSink for GpuiTerminalSink {
+    fn send(&self, event: TerminalEvent) -> bool {
+        let mapped = match event {
+            TerminalEvent::Data {
+                session_id,
+                data_b64,
+            } => {
+                let Ok(bytes) = BASE64.decode(data_b64) else {
+                    return true;
+                };
+                UiEvent::TerminalBytes { session_id, bytes }
+            }
+            TerminalEvent::Closed { session_id, reason } => UiEvent::TerminalClosed {
+                session_id,
+                reason: reason.unwrap_or_else(|| "连接已关闭".to_owned()),
+            },
+            TerminalEvent::ExitStatus { .. } | TerminalEvent::StateChanged { .. } => return true,
+        };
+        self.tx.try_send(mapped).is_ok()
+    }
+}
+
+#[derive(Debug)]
+struct GpuiTransferSink {
+    tx: async_channel::Sender<UiEvent>,
+}
+
+impl TransferEventSink for GpuiTransferSink {
+    fn send(&self, event: TransferEvent) {
+        let _ = self.tx.try_send(UiEvent::TransferUpdate { event });
+    }
+}
+
+#[derive(Debug)]
+struct GpuiMonitorSink {
+    connection_id: String,
+    tx: async_channel::Sender<UiEvent>,
+}
+
+impl MonitorEventSink for GpuiMonitorSink {
+    fn send(&self, data: MonitorData) -> bool {
+        self.tx
+            .try_send(UiEvent::MonitorSample {
+                connection_id: self.connection_id.clone(),
+                data,
+            })
+            .is_ok()
+    }
+}
+
+#[derive(Debug)]
+struct GpuiAiSink {
+    tx: async_channel::Sender<UiEvent>,
+}
+
+impl AiEventSink for GpuiAiSink {
+    fn send(&self, event: AiStreamEvent) {
+        let _ = self.tx.try_send(UiEvent::AiStream(event));
+    }
+}
+
+#[derive(Debug)]
+struct GpuiDockerLogSink {
+    session_id: SessionId,
+    tx: async_channel::Sender<UiEvent>,
+}
+
+impl DockerLogSink for GpuiDockerLogSink {
+    fn send(&self, event: DockerLogEvent) -> bool {
+        self.tx
+            .try_send(UiEvent::DockerLogEvent {
+                session_id: self.session_id.clone(),
+                event,
+            })
+            .is_ok()
+    }
+}
+
+#[derive(Debug)]
+struct GpuiDockerExecSink {
+    session_id: SessionId,
+    tx: async_channel::Sender<UiEvent>,
+}
+
+impl DockerExecSink for GpuiDockerExecSink {
+    fn send(&self, event: DockerExecEvent) -> bool {
+        self.tx
+            .try_send(UiEvent::DockerExecEvent {
+                session_id: self.session_id.clone(),
+                event,
+            })
+            .is_ok()
+    }
+}
+
+pub struct GpuiBackend {
+    pub rt: Runtime,
+    pub db: Arc<Mutex<AppDatabase>>,
+    pub secrets: Arc<dyn SecretProtector>,
+    pub host_keys: Arc<dyn HostKeyStore>,
+    pub ssh: SessionRegistry,
+    pub docker: DockerService,
+    pub db_manager: DatabaseManager,
+    pub monitor: MonitorService,
+    pub transfers: TransferTracker,
+    pub ai_client: HttpAiClient,
+    pub ai_streams: AiStreamTracker,
+    pub mcp_server: Arc<Mutex<Option<McpServerHandle>>>,
+    pub ui_tx: async_channel::Sender<UiEvent>,
+    sys: Mutex<System>,
+}
+
+impl GpuiBackend {
+    pub fn new() -> Result<(Arc<Self>, async_channel::Receiver<UiEvent>), Box<dyn std::error::Error>>
+    {
+        let rt = Runtime::new()?;
+        let data_dir = dirs::data_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("com.liteconnect.rust-exp");
+        let db_path = data_dir.join(DB_FILE_NAME);
+        let db = Arc::new(Mutex::new(AppDatabase::open(&db_path)?));
+
+        let secrets = store::build_secret_protector();
+        let host_keys: Arc<dyn HostKeyStore> = Arc::new(SqliteHostKeyStore {
+            db: Arc::clone(&db),
+        });
+        let ssh = rt.block_on(async { SessionRegistry::spawn() });
+        let docker = DockerService::new(ssh.clone());
+        let db_manager = DatabaseManager::new(ssh.clone());
+        let monitor = MonitorService::new(ssh.clone());
+        let transfers = TransferTracker::new();
+        let ai_client = HttpAiClient::new()?;
+        let ai_streams = AiStreamTracker::new();
+        let (ui_tx, ui_rx) = async_channel::unbounded();
+
+        Ok((
+            Arc::new(Self {
+                rt,
+                db,
+                secrets,
+                host_keys,
+                ssh,
+                docker,
+                db_manager,
+                monitor,
+                transfers,
+                ai_client,
+                ai_streams,
+                mcp_server: Arc::new(Mutex::new(None)),
+                ui_tx,
+                sys: Mutex::new(System::new()),
+            }),
+            ui_rx,
+        ))
+    }
+
+    pub fn sample_self_memory_bytes(&self) -> u64 {
+        let Ok(mut sys) = self.sys.lock() else {
+            return 0;
+        };
+        let pid = Pid::from_u32(std::process::id());
+        let refresh = ProcessRefreshKind::nothing().with_memory();
+        sys.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), true, refresh);
+        sys.process(pid).map_or(0, sysinfo::Process::memory)
+    }
+
+    pub fn shutdown(&self) {
+        if let Ok(mut guard) = self.mcp_server.lock()
+            && let Some(h) = guard.take()
+        {
+            h.stop();
+        }
+        self.monitor.shutdown_all();
+        self.docker.shutdown_all();
+        let db_mgr = self.db_manager.clone();
+        let ssh = self.ssh.clone();
+        let _ = self.rt.block_on(async move {
+            db_mgr.shutdown_all().await;
+            ssh.shutdown_all().await
+        });
+    }
+}

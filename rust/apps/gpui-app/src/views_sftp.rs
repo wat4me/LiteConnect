@@ -1,0 +1,2533 @@
+use crate::app::{ActiveInputField, LiteConnectGpuiApp, fmt_bytes};
+use crate::theme::{
+    accent, accent_hover, accent_text, bg_active_pill, bg_hover, bg_primary, bg_secondary,
+    bg_tertiary, border_color, border_subtle, danger, file_code, file_folder, icon_muted, success,
+    text_primary, text_secondary, warning,
+};
+use gpui::{
+    Context, ExternalPaths, Hsla, MouseButton, MouseDownEvent, PathPromptOptions, Pixels, Point,
+    SharedString, div, prelude::*, px, rgb, svg, transparent_black,
+};
+use lc_protocol::{SessionId, SftpEntry};
+use std::sync::Arc;
+
+const INITIAL_FILE_LIMIT: usize = 50;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SftpSidebarTab {
+    Files,
+    Transfers,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransferDirFilter {
+    Download,
+    Upload,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransferStatusFilter {
+    All,
+    Active,
+    Completed,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransferItemStatus {
+    Running,
+    Completed,
+    Cancelled,
+    Error,
+}
+
+#[derive(Debug, Clone)]
+pub struct TransferRecord {
+    pub id: String,
+    pub is_upload: bool,
+    pub file_name: String,
+    pub local_path: String,
+    pub transferred: u64,
+    pub total: u64,
+    pub bytes_per_sec: u64,
+    pub status: TransferItemStatus,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SftpContextTarget {
+    pub session_id: SessionId,
+    pub parent_dir: String,
+    pub entry: SftpEntry,
+    pub pos: Point<Pixels>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SftpPropertiesModal {
+    pub session_id: SessionId,
+    pub parent_dir: String,
+    pub entry: SftpEntry,
+    pub mode_bits: u32,
+}
+
+#[derive(Debug, Clone)]
+enum TreeFlatRow {
+    Entry {
+        entry: SftpEntry,
+        parent_dir: String,
+        depth: usize,
+        expanded: bool,
+    },
+    More {
+        parent_dir: String,
+        depth: usize,
+        shown: usize,
+        total: usize,
+    },
+}
+
+pub fn file_type_icon_and_color(entry: &SftpEntry) -> (&'static str, gpui::Rgba) {
+    if entry.is_dir {
+        return ("icons/folder.svg", file_folder());
+    }
+    if entry.is_symlink {
+        return ("icons/link.svg", accent());
+    }
+    let lower = entry.name.to_lowercase();
+    if is_archive_name(&lower) {
+        return ("icons/file-archive.svg", rgb(0x00b9_a0e6));
+    }
+    if [
+        ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico", ".bmp", ".avif",
+    ]
+    .iter()
+    .any(|ext| lower.ends_with(ext))
+    {
+        return ("icons/image.svg", rgb(0x0074_bdb3));
+    }
+    if [
+        ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".vue", ".py", ".rb", ".go", ".rs", ".java",
+        ".kt", ".c", ".cc", ".cpp", ".h", ".hpp", ".cs", ".php", ".sh", ".bash", ".zsh", ".ps1",
+    ]
+    .iter()
+    .any(|ext| lower.ends_with(ext))
+    {
+        return ("icons/file-code.svg", file_code());
+    }
+    if [
+        ".json",
+        ".yaml",
+        ".yml",
+        ".toml",
+        ".ini",
+        ".conf",
+        ".cfg",
+        ".env",
+        ".xml",
+        ".properties",
+    ]
+    .iter()
+    .any(|ext| lower.ends_with(ext))
+    {
+        return ("icons/file-cog.svg", text_secondary());
+    }
+    if [".md", ".markdown", ".mdx", ".rst", ".txt", ".log"]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
+    {
+        return ("icons/file-text.svg", text_secondary());
+    }
+    if [".sql", ".db", ".sqlite", ".sqlite3"]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
+    {
+        return ("icons/database.svg", file_folder());
+    }
+    ("icons/file.svg", icon_muted())
+}
+
+pub fn is_archive_name(lower: &str) -> bool {
+    [".zip", ".7z", ".rar", ".tar", ".tgz", ".gz", ".bz2", ".xz"]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
+}
+
+fn clean_remote_dir(raw: &str) -> String {
+    let trimmed = raw.trim_end_matches('/');
+    if trimmed.is_empty() {
+        "/".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn is_ancestor_dir(ancestor: &str, current: &str) -> bool {
+    if ancestor == current {
+        return false;
+    }
+    if ancestor == "/" {
+        return current != "/";
+    }
+    current.starts_with(ancestor) && current.as_bytes().get(ancestor.len()) == Some(&b'/')
+}
+
+fn path_breadcrumbs(dir: &str) -> Vec<(String, String)> {
+    let clean = clean_remote_dir(dir);
+    if clean == "/" {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut acc = String::new();
+    for seg in clean.split('/').filter(|s| !s.is_empty()) {
+        acc.push('/');
+        acc.push_str(seg);
+        out.push((seg.to_owned(), acc.clone()));
+    }
+    out
+}
+
+impl LiteConnectGpuiApp {
+    #[allow(clippy::too_many_lines)]
+    pub(crate) fn render_sftp_sidebar(
+        &self,
+        idx: usize,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let Some(sess) = self.sessions.get(idx) else {
+            return div().size_full().into_any_element();
+        };
+        let sid = sess.session_id.clone();
+        let cur_dir = clean_remote_dir(&sess.sftp_dir);
+        let tab_no = sess.tab_number;
+        let selected_count = sess.sftp_selected_files.len();
+        let active_transfers = self
+            .sftp_transfers
+            .iter()
+            .filter(|t| t.status == TransferItemStatus::Running)
+            .count();
+
+        let toolbar = self.render_sftp_toolbar(idx, &sid, &cur_dir, tab_no, active_transfers, cx);
+
+        if self.sftp_tab == SftpSidebarTab::Transfers {
+            let body = self.render_sftp_transfers_view(cx);
+            return div()
+                .flex()
+                .flex_col()
+                .size_full()
+                .gap(px(6.0))
+                .child(toolbar)
+                .child(body)
+                .into_any_element();
+        }
+
+        let path_bar = self.render_sftp_path_bar(idx, &sid, &cur_dir, cx);
+        let bookmarks_bar = if self.sftp_bookmarks_open {
+            Some(
+                self.render_sftp_bookmarks_panel(idx, &sid, cx)
+                    .into_any_element(),
+            )
+        } else {
+            None
+        };
+        let search_bar = if self.sftp_search_open {
+            Some(self.render_sftp_search_bar(cx).into_any_element())
+        } else {
+            None
+        };
+        let inline_bar = self.render_sftp_inline_bars(cx);
+        let batch_bar = if selected_count > 0 {
+            Some(Self::render_sftp_batch_bar(idx, selected_count, cx).into_any_element())
+        } else {
+            None
+        };
+        let tree_body = self.render_sftp_dir_tree(idx, &cur_dir, cx);
+
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .gap(px(6.0))
+            .child(toolbar)
+            .child(path_bar)
+            .children(bookmarks_bar)
+            .children(search_bar)
+            .children(inline_bar)
+            .children(batch_bar)
+            .child(tree_body)
+            .into_any_element()
+    }
+
+    fn render_sftp_batch_bar(
+        idx: usize,
+        selected_count: usize,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(6.0))
+            .px(px(8.0))
+            .py(px(5.0))
+            .rounded(px(6.0))
+            .bg(Hsla::from(accent()).alpha(0.12))
+            .border_1()
+            .border_color(Hsla::from(accent()).alpha(0.35))
+            .child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(text_primary())
+                    .child(format!("已选 {selected_count} 项")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .id("sftp-batch-download")
+                            .px(px(7.0))
+                            .py(px(2.0))
+                            .rounded(px(4.0))
+                            .bg(bg_tertiary())
+                            .hover(|s| s.bg(bg_hover()))
+                            .cursor_pointer()
+                            .text_size(px(10.5))
+                            .text_color(text_primary())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.sftp_download_selected(idx);
+                                cx.notify();
+                            }))
+                            .child("下载"),
+                    )
+                    .child(
+                        div()
+                            .id("sftp-batch-delete")
+                            .px(px(7.0))
+                            .py(px(2.0))
+                            .rounded(px(4.0))
+                            .bg(Hsla::from(danger()).alpha(0.16))
+                            .hover(|s| s.bg(Hsla::from(danger()).alpha(0.28)))
+                            .cursor_pointer()
+                            .text_size(px(10.5))
+                            .text_color(danger())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.sftp_delete_selected(idx);
+                                cx.notify();
+                            }))
+                            .child("删除"),
+                    )
+                    .child(
+                        div()
+                            .id("sftp-batch-cancel")
+                            .px(px(6.0))
+                            .py(px(2.0))
+                            .rounded(px(4.0))
+                            .hover(|s| s.bg(bg_hover()))
+                            .cursor_pointer()
+                            .text_size(px(10.5))
+                            .text_color(text_secondary())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.sftp_clear_selection(idx);
+                                cx.notify();
+                            }))
+                            .child("取消"),
+                    ),
+            )
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn render_sftp_toolbar(
+        &self,
+        idx: usize,
+        sid: &SessionId,
+        cur_dir: &str,
+        tab_no: usize,
+        active_transfers: usize,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let sid_up = sid.clone();
+        let dir_up = cur_dir.to_owned();
+        let in_transfers = self.sftp_tab == SftpSidebarTab::Transfers;
+        let follow_on = self
+            .sessions
+            .get(idx)
+            .is_some_and(|sess| sess.sftp_follow_cwd);
+
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(2.0))
+            .pb(px(4.0))
+            .border_b_1()
+            .border_color(border_subtle())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.0))
+                    // 1. Locate terminal CWD
+                    .child(
+                        div()
+                            .id("sftp-tb-locate")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(24.0))
+                            .rounded(px(5.0))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(bg_hover()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.sftp_tab = SftpSidebarTab::Files;
+                                this.sftp_locate_terminal_cwd(idx);
+                                cx.notify();
+                            }))
+                            .child(
+                                svg()
+                                    .path("icons/locate.svg")
+                                    .size(px(14.0))
+                                    .text_color(icon_muted()),
+                            ),
+                    )
+                    // 2. Refresh current directory chain + expanded dirs
+                    .child(
+                        div()
+                            .id("sftp-tb-refresh")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(24.0))
+                            .rounded(px(5.0))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(bg_hover()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.sftp_tab = SftpSidebarTab::Files;
+                                this.sftp_refresh_tree(idx);
+                                cx.notify();
+                            }))
+                            .child(
+                                svg()
+                                    .path("icons/refresh.svg")
+                                    .size(px(14.0))
+                                    .text_color(icon_muted()),
+                            ),
+                    )
+                    // 3. Collapse other directories
+                    .child(
+                        div()
+                            .id("sftp-tb-collapse")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(24.0))
+                            .rounded(px(5.0))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(bg_hover()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.sftp_tab = SftpSidebarTab::Files;
+                                this.sftp_collapse_other_dirs(idx);
+                                cx.notify();
+                            }))
+                            .child(
+                                svg()
+                                    .path("icons/list-collapse.svg")
+                                    .size(px(14.0))
+                                    .text_color(icon_muted()),
+                            ),
+                    )
+                    // 4. Search tree filter
+                    .child(
+                        div()
+                            .id("sftp-tb-search")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(24.0))
+                            .rounded(px(5.0))
+                            .cursor_pointer()
+                            .when(self.sftp_search_open, |d| d.bg(bg_active_pill()))
+                            .hover(|s| s.bg(bg_hover()))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.sftp_tab = SftpSidebarTab::Files;
+                                this.sftp_search_open = !this.sftp_search_open;
+                                this.active_field = if this.sftp_search_open {
+                                    ActiveInputField::SftpFilter
+                                } else {
+                                    ActiveInputField::None
+                                };
+                                cx.notify();
+                            }))
+                            .child(
+                                svg()
+                                    .path("icons/search.svg")
+                                    .size(px(14.0))
+                                    .text_color(if self.sftp_search_open {
+                                        accent()
+                                    } else {
+                                        icon_muted()
+                                    }),
+                            ),
+                    )
+                    // 5. Transfer list tab toggle with live badge
+                    .child(
+                        div()
+                            .id("sftp-tb-transfers")
+                            .relative()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(24.0))
+                            .rounded(px(5.0))
+                            .cursor_pointer()
+                            .when(in_transfers || active_transfers > 0, |d| {
+                                d.bg(bg_active_pill())
+                            })
+                            .hover(|s| s.bg(bg_hover()))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.sftp_tab = if this.sftp_tab == SftpSidebarTab::Transfers {
+                                    SftpSidebarTab::Files
+                                } else {
+                                    SftpSidebarTab::Transfers
+                                };
+                                cx.notify();
+                            }))
+                            .child(
+                                svg()
+                                    .path("icons/transfer.svg")
+                                    .size(px(14.0))
+                                    .text_color(if in_transfers || active_transfers > 0 {
+                                        accent()
+                                    } else {
+                                        icon_muted()
+                                    }),
+                            )
+                            .when(active_transfers > 0, |d| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .top(px(-2.0))
+                                        .right(px(-2.0))
+                                        .px(px(3.0))
+                                        .rounded_full()
+                                        .bg(accent())
+                                        .text_size(px(8.5))
+                                        .text_color(accent_text())
+                                        .child(active_transfers.to_string()),
+                                )
+                            }),
+                    )
+                    // 6. Upload files
+                    .child(
+                        div()
+                            .id("sftp-tb-upload")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(24.0))
+                            .rounded(px(5.0))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(bg_hover()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let rx = cx.prompt_for_paths(PathPromptOptions {
+                                    files: true,
+                                    directories: false,
+                                    multiple: true,
+                                    prompt: Some("选择要上传的文件".into()),
+                                });
+                                let backend = Arc::clone(&this.backend);
+                                let sid_cloned = sid_up.clone();
+                                let dir_cloned = dir_up.clone();
+                                cx.spawn(async move |entity, cx| {
+                                    if let Ok(Ok(Some(paths))) = rx.await {
+                                        for p in paths {
+                                            backend.upload_sftp_file(
+                                                sid_cloned.clone(),
+                                                dir_cloned.clone(),
+                                                p,
+                                            );
+                                        }
+                                        let _ = entity.update(cx, |app, cx| {
+                                            "正在上传选定文件…".clone_into(&mut app.status_line);
+                                            cx.notify();
+                                        });
+                                    }
+                                })
+                                .detach();
+                            }))
+                            .child(
+                                svg()
+                                    .path("icons/upload.svg")
+                                    .size(px(14.0))
+                                    .text_color(icon_muted()),
+                            ),
+                    )
+                    // 7. New folder
+                    .child(
+                        div()
+                            .id("sftp-tb-mkdir")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(24.0))
+                            .rounded(px(5.0))
+                            .cursor_pointer()
+                            .when(self.sftp_mkdir_open, |d| d.bg(bg_active_pill()))
+                            .hover(|s| s.bg(bg_hover()))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.sftp_tab = SftpSidebarTab::Files;
+                                this.sftp_mkdir_open = !this.sftp_mkdir_open;
+                                this.active_field = if this.sftp_mkdir_open {
+                                    ActiveInputField::SftpMkdir
+                                } else {
+                                    ActiveInputField::None
+                                };
+                                cx.notify();
+                            }))
+                            .child(
+                                svg()
+                                    .path("icons/folder-plus.svg")
+                                    .size(px(14.0))
+                                    .text_color(if self.sftp_mkdir_open {
+                                        accent()
+                                    } else {
+                                        icon_muted()
+                                    }),
+                            ),
+                    ),
+            )
+            // Right: bound terminal chip + follow-terminal-path toggle
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(3.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(3.0))
+                            .px(px(5.0))
+                            .py(px(2.0))
+                            .rounded(px(4.0))
+                            .bg(bg_secondary())
+                            .text_size(px(10.0))
+                            .text_color(text_secondary())
+                            .child(
+                                svg()
+                                    .path("icons/terminal.svg")
+                                    .size(px(10.0))
+                                    .text_color(text_secondary()),
+                            )
+                            .child(format!("终端 {tab_no}"))
+                            .when(follow_on, |d| {
+                                d.child(div().size(px(5.0)).rounded_full().bg(success()))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id("sftp-tb-follow")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(24.0))
+                            .rounded(px(5.0))
+                            .cursor_pointer()
+                            .when(follow_on, |d| {
+                                d.bg(bg_active_pill()).border_1().border_color(accent())
+                            })
+                            .hover(|s| s.bg(bg_hover()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let toggled = this.sessions.get_mut(idx).map(|sess| {
+                                    sess.sftp_follow_cwd = !sess.sftp_follow_cwd;
+                                    sess.sftp_follow_cwd
+                                });
+                                match toggled {
+                                    Some(true) => {
+                                        this.sftp_tab = SftpSidebarTab::Files;
+                                        "已开启跟随终端目录".clone_into(&mut this.status_line);
+                                        this.sftp_locate_terminal_cwd(idx);
+                                    }
+                                    Some(false) => {
+                                        "已关闭跟随终端目录".clone_into(&mut this.status_line);
+                                    }
+                                    None => {}
+                                }
+                                cx.notify();
+                            }))
+                            .child(
+                                svg()
+                                    .path("icons/folder-sync.svg")
+                                    .size(px(14.0))
+                                    .text_color(if follow_on { accent() } else { icon_muted() }),
+                            ),
+                    ),
+            )
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn render_sftp_path_bar(
+        &self,
+        idx: usize,
+        sid: &SessionId,
+        cur_dir: &str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let is_bookmarked = self
+            .sessions
+            .get(idx)
+            .is_some_and(|sess| sess.sftp_bookmarks.iter().any(|b| b == cur_dir));
+        let dir_for_bm = cur_dir.to_owned();
+        let dir_for_edit = cur_dir.to_owned();
+
+        let path_inner = if self.sftp_path_editing {
+            let focused = self.active_field == ActiveInputField::SftpPathInput;
+            let txt = if focused {
+                format!("{}|", self.sftp_path_draft)
+            } else {
+                self.sftp_path_draft.clone()
+            };
+            div()
+                .id("sftp-path-edit-box")
+                .flex_1()
+                .h(px(24.0))
+                .px(px(6.0))
+                .flex()
+                .items_center()
+                .rounded(px(4.0))
+                .bg(bg_primary())
+                .border_1()
+                .border_color(accent())
+                .cursor_text()
+                .font_family("Cascadia Mono")
+                .text_size(px(11.0))
+                .text_color(text_primary())
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.active_field = ActiveInputField::SftpPathInput;
+                    cx.notify();
+                }))
+                .child(txt)
+                .into_any_element()
+        } else {
+            let crumbs = path_breadcrumbs(cur_dir);
+            let sid_root = sid.clone();
+            let dir_for_click = cur_dir.to_owned();
+            let dir_for_dbl = cur_dir.to_owned();
+            let mut row = div()
+                .id("sftp-crumbs-wrap")
+                .flex()
+                .items_center()
+                .flex_1()
+                .h(px(24.0))
+                .gap(px(2.0))
+                .cursor_text()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.sftp_path_editing = true;
+                    if let Some(sess) = this.sessions.get(idx) {
+                        this.sftp_path_draft.clone_from(&sess.sftp_dir);
+                    } else {
+                        this.sftp_path_draft.clone_from(&dir_for_click);
+                    }
+                    this.active_field = ActiveInputField::SftpPathInput;
+                    cx.notify();
+                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        if ev.click_count >= 2 {
+                            this.sftp_path_editing = true;
+                            if let Some(sess) = this.sessions.get(idx) {
+                                this.sftp_path_draft.clone_from(&sess.sftp_dir);
+                            } else {
+                                this.sftp_path_draft.clone_from(&dir_for_dbl);
+                            }
+                            this.active_field = ActiveInputField::SftpPathInput;
+                            cx.notify();
+                        }
+                    }),
+                )
+                .child(
+                    div()
+                        .id("sftp-crumb-root")
+                        .px(px(4.0))
+                        .py(px(1.0))
+                        .rounded(px(4.0))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(bg_hover()))
+                        .font_family("Cascadia Mono")
+                        .text_size(px(11.0))
+                        .text_color(if cur_dir == "/" {
+                            text_primary()
+                        } else {
+                            text_secondary()
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            if !this.sftp_path_editing {
+                                this.sftp_select_dir(idx, sid_root.clone(), "/");
+                            }
+                            cx.notify();
+                        }))
+                        .child("/"),
+                );
+            let total_crumbs = crumbs.len();
+            let start = total_crumbs.saturating_sub(3);
+            if start > 0 {
+                row = row.child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(text_secondary())
+                        .child("…/"),
+                );
+            }
+            for (ci, (seg, full_path)) in crumbs.into_iter().enumerate().skip(start) {
+                let is_last = ci + 1 == total_crumbs;
+                let sid_nav = sid.clone();
+                if ci > start {
+                    row = row.child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(text_secondary())
+                            .child("/"),
+                    );
+                }
+                row = row.child(
+                    div()
+                        .id(("sftp-crumb", ci))
+                        .px(px(4.0))
+                        .py(px(1.0))
+                        .rounded(px(4.0))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(bg_hover()))
+                        .font_family("Cascadia Mono")
+                        .text_size(px(11.0))
+                        .text_color(if is_last {
+                            text_primary()
+                        } else {
+                            text_secondary()
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            if !this.sftp_path_editing {
+                                this.sftp_select_dir(idx, sid_nav.clone(), &full_path);
+                            }
+                            cx.notify();
+                        }))
+                        .child(seg),
+                );
+            }
+            row.into_any_element()
+        };
+
+        div()
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .w_full()
+            .px(px(6.0))
+            .py(px(3.0))
+            .rounded(px(6.0))
+            .bg(bg_secondary())
+            .border_1()
+            .border_color(border_subtle())
+            .child(path_inner)
+            // Toggle manual path editing
+            .child(
+                div()
+                    .id("sftp-path-toggle-edit")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(20.0))
+                    .rounded(px(4.0))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(bg_hover()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.sftp_path_editing = !this.sftp_path_editing;
+                        if this.sftp_path_editing {
+                            this.sftp_path_draft.clone_from(&dir_for_edit);
+                            this.active_field = ActiveInputField::SftpPathInput;
+                        } else {
+                            this.active_field = ActiveInputField::None;
+                        }
+                        cx.notify();
+                    }))
+                    .child(
+                        svg()
+                            .path("icons/edit.svg")
+                            .size(px(11.0))
+                            .text_color(if self.sftp_path_editing {
+                                accent()
+                            } else {
+                                icon_muted()
+                            }),
+                    ),
+            )
+            // Star bookmark toggle for current path
+            .child(
+                div()
+                    .id("sftp-path-star")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(20.0))
+                    .rounded(px(4.0))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(bg_hover()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_sftp_bookmark(idx, &dir_for_bm);
+                        cx.notify();
+                    }))
+                    .child(
+                        svg()
+                            .path(if is_bookmarked {
+                                "icons/star-fill.svg"
+                            } else {
+                                "icons/star.svg"
+                            })
+                            .size(px(12.0))
+                            .text_color(if is_bookmarked {
+                                warning()
+                            } else {
+                                icon_muted()
+                            }),
+                    ),
+            )
+            // Expand bookmarks menu
+            .child(
+                div()
+                    .id("sftp-bm-menu-toggle")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(18.0))
+                    .rounded(px(4.0))
+                    .cursor_pointer()
+                    .when(self.sftp_bookmarks_open, |d| d.bg(bg_active_pill()))
+                    .hover(|s| s.bg(bg_hover()))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.sftp_bookmarks_open = !this.sftp_bookmarks_open;
+                        cx.notify();
+                    }))
+                    .child(
+                        svg()
+                            .path("icons/chevron-down.svg")
+                            .size(px(11.0))
+                            .text_color(icon_muted()),
+                    ),
+            )
+    }
+
+    fn render_sftp_bookmarks_panel(
+        &self,
+        idx: usize,
+        sid: &SessionId,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let bookmarks: &[String] = self
+            .sessions
+            .get(idx)
+            .map_or(&[], |s| s.sftp_bookmarks.as_slice());
+        let mut box_el = div()
+            .flex()
+            .flex_col()
+            .gap(px(3.0))
+            .p(px(6.0))
+            .rounded(px(6.0))
+            .bg(bg_secondary())
+            .border_1()
+            .border_color(border_color())
+            .child(
+                div()
+                    .text_size(px(10.5))
+                    .text_color(text_secondary())
+                    .child("常用目录书签"),
+            );
+        if bookmarks.is_empty() {
+            box_el = box_el.child(
+                div()
+                    .py(px(6.0))
+                    .text_size(px(11.0))
+                    .text_color(text_secondary())
+                    .child("暂无书签，点击路径栏星标收藏当前目录。"),
+            );
+        } else {
+            for (bi, path) in bookmarks.iter().enumerate() {
+                let p_open = path.clone();
+                let p_del = path.clone();
+                let sid_open = sid.clone();
+                box_el = box_el.child(
+                    div()
+                        .id(("sftp-bm-item", bi))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .px(px(6.0))
+                        .py(px(3.0))
+                        .rounded(px(4.0))
+                        .hover(|s| s.bg(bg_hover()))
+                        .child(
+                            div()
+                                .id(("sftp-bm-go", bi))
+                                .flex_1()
+                                .cursor_pointer()
+                                .font_family("Cascadia Mono")
+                                .text_size(px(11.0))
+                                .text_color(text_primary())
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.sftp_bookmarks_open = false;
+                                    this.backend
+                                        .load_sftp_path_chain(sid_open.clone(), p_open.clone());
+                                    cx.notify();
+                                }))
+                                .child(path.clone()),
+                        )
+                        .child(
+                            div()
+                                .id(("sftp-bm-del", bi))
+                                .px(px(4.0))
+                                .cursor_pointer()
+                                .text_size(px(11.0))
+                                .text_color(text_secondary())
+                                .hover(|s| s.text_color(danger()))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.toggle_sftp_bookmark(idx, &p_del);
+                                    cx.notify();
+                                }))
+                                .child("×"),
+                        ),
+                );
+            }
+        }
+        box_el
+    }
+
+    fn render_sftp_search_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let focused = self.active_field == ActiveInputField::SftpFilter;
+        let txt = if self.sftp_filter_query.is_empty() {
+            if focused {
+                "|".to_owned()
+            } else {
+                "筛选当前目录树文件…".to_owned()
+            }
+        } else if focused {
+            format!("{}|", self.sftp_filter_query)
+        } else {
+            self.sftp_filter_query.clone()
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap(px(5.0))
+            .child(
+                div()
+                    .id("sftp-filter-input")
+                    .flex_1()
+                    .h(px(26.0))
+                    .px(px(7.0))
+                    .flex()
+                    .items_center()
+                    .rounded(px(5.0))
+                    .bg(bg_secondary())
+                    .border_1()
+                    .border_color(if focused { accent() } else { border_subtle() })
+                    .cursor_text()
+                    .text_size(px(11.0))
+                    .text_color(if self.sftp_filter_query.is_empty() && !focused {
+                        text_secondary()
+                    } else {
+                        text_primary()
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.active_field = ActiveInputField::SftpFilter;
+                        cx.notify();
+                    }))
+                    .child(txt),
+            )
+            .when(!self.sftp_filter_query.is_empty(), |d| {
+                d.child(
+                    div()
+                        .id("sftp-filter-clear")
+                        .px(px(6.0))
+                        .py(px(3.0))
+                        .rounded(px(4.0))
+                        .bg(bg_tertiary())
+                        .cursor_pointer()
+                        .text_size(px(10.5))
+                        .text_color(text_secondary())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.sftp_filter_query.clear();
+                            cx.notify();
+                        }))
+                        .child("清空"),
+                )
+            })
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn render_sftp_dir_tree(
+        &self,
+        idx: usize,
+        cur_dir: &str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let Some(sess) = self.sessions.get(idx) else {
+            return div().flex_1().into_any_element();
+        };
+        let filter = self.sftp_filter_query.trim().to_lowercase();
+        let mut flat: Vec<TreeFlatRow> = Vec::new();
+        Self::flatten_sftp_tree(sess, "/", 0, &filter, &mut flat);
+
+        let mut dir_count = 0usize;
+        let mut file_count = 0usize;
+        let mut hidden_count = 0usize;
+        let mut visible_files_vec: Vec<SftpEntry> = Vec::new();
+        for row in &flat {
+            match row {
+                TreeFlatRow::Entry { entry, .. } => {
+                    if entry.is_dir {
+                        dir_count += 1;
+                    } else {
+                        file_count += 1;
+                        visible_files_vec.push(entry.clone());
+                    }
+                }
+                TreeFlatRow::More { shown, total, .. } => {
+                    hidden_count += total.saturating_sub(*shown);
+                }
+            }
+        }
+        let visible_files = Arc::new(visible_files_vec);
+        let has_selection = !sess.sftp_selected_files.is_empty();
+
+        let drop_sid_cur = sess.session_id.clone();
+        let drop_target_cur = cur_dir.to_owned();
+        let mut list = div()
+            .id("sftp-tree-scroll")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .gap(px(1.0))
+            .rounded(px(6.0))
+            .border_1()
+            .border_color(transparent_black())
+            .overflow_y_scroll()
+            .drag_over::<ExternalPaths>(|s, _, _, _| s.border_1().border_color(accent()))
+            .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
+                let mut uploaded = 0usize;
+                for p in paths.paths() {
+                    if p.is_file() {
+                        this.backend.upload_sftp_file(
+                            drop_sid_cur.clone(),
+                            drop_target_cur.clone(),
+                            p.clone(),
+                        );
+                        uploaded += 1;
+                    }
+                }
+                if uploaded > 0 {
+                    this.status_line = format!("正在上传拖入的 {uploaded} 个文件…");
+                    cx.notify();
+                }
+            }));
+
+        if flat.is_empty() {
+            list = list.child(
+                div()
+                    .pt(px(28.0))
+                    .text_center()
+                    .text_size(px(11.5))
+                    .text_color(text_secondary())
+                    .child(if filter.is_empty() {
+                        "此目录为空".to_owned()
+                    } else {
+                        "未匹配到文件或目录".to_owned()
+                    }),
+            );
+        } else {
+            for (i, row) in flat.into_iter().enumerate() {
+                match row {
+                    TreeFlatRow::More {
+                        parent_dir,
+                        depth,
+                        shown,
+                        total,
+                    } => {
+                        let indent =
+                            px(f32::from(u16::try_from(depth).unwrap_or(16)) * 12.0 + 22.0);
+                        let parent_more = parent_dir.clone();
+                        let parent_all = parent_dir;
+                        list = list.child(
+                            div()
+                                .id(("sftp-more-row", i))
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.0))
+                                .pl(indent)
+                                .pr(px(6.0))
+                                .py(px(4.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(4.0))
+                                        .px(px(7.0))
+                                        .py(px(5.0))
+                                        .rounded(px(5.0))
+                                        .bg(bg_secondary())
+                                        .border_1()
+                                        .border_color(border_subtle())
+                                        .child(
+                                            div()
+                                                .text_size(px(10.0))
+                                                .text_color(text_secondary())
+                                                .child(format!("已显示 {shown} / {total} 个文件")),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(6.0))
+                                                .child(
+                                                    div()
+                                                        .id(("sftp-show-more", i))
+                                                        .px(px(6.0))
+                                                        .py(px(2.0))
+                                                        .rounded(px(4.0))
+                                                        .bg(bg_tertiary())
+                                                        .hover(|s| s.bg(bg_hover()))
+                                                        .cursor_pointer()
+                                                        .text_size(px(10.5))
+                                                        .text_color(text_primary())
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                if let Some(s) =
+                                                                    this.sessions.get_mut(idx)
+                                                                {
+                                                                    let cur_lim = s
+                                                                        .sftp_file_limits
+                                                                        .entry(parent_more.clone())
+                                                                        .or_insert(
+                                                                            INITIAL_FILE_LIMIT,
+                                                                        );
+                                                                    *cur_lim += INITIAL_FILE_LIMIT;
+                                                                }
+                                                                cx.notify();
+                                                            },
+                                                        ))
+                                                        .child(format!(
+                                                            "显示更多 (+{INITIAL_FILE_LIMIT})"
+                                                        )),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .id(("sftp-show-all", i))
+                                                        .px(px(6.0))
+                                                        .py(px(2.0))
+                                                        .rounded(px(4.0))
+                                                        .bg(bg_tertiary())
+                                                        .hover(|s| s.bg(bg_hover()))
+                                                        .cursor_pointer()
+                                                        .text_size(px(10.5))
+                                                        .text_color(accent())
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                if let Some(s) =
+                                                                    this.sessions.get_mut(idx)
+                                                                {
+                                                                    s.sftp_file_limits.insert(
+                                                                        parent_all.clone(),
+                                                                        total,
+                                                                    );
+                                                                }
+                                                                cx.notify();
+                                                            },
+                                                        ))
+                                                        .child(format!("显示全部 (共 {total} 个)")),
+                                                ),
+                                        ),
+                                ),
+                        );
+                    }
+                    TreeFlatRow::Entry {
+                        entry,
+                        parent_dir,
+                        depth,
+                        expanded,
+                    } => {
+                        let (icon_path, icon_color) = file_type_icon_and_color(&entry);
+                        let is_dir = entry.is_dir;
+                        let entry_norm = clean_remote_dir(&entry.path);
+                        let is_current = is_dir && entry_norm == cur_dir;
+                        let is_branch =
+                            is_dir && !is_current && is_ancestor_dir(&entry_norm, cur_dir);
+                        let is_selected = !is_dir
+                            && sess
+                                .sftp_selected_files
+                                .iter()
+                                .any(|sel| sel.path == entry.path);
+
+                        let indent = px(f32::from(u16::try_from(depth).unwrap_or(16)) * 12.0 + 6.0);
+                        let sid_toggle = sess.session_id.clone();
+                        let path_toggle = entry_norm.clone();
+                        let sid_open = sess.session_id.clone();
+                        let path_open = entry_norm.clone();
+                        let entry_open = entry.clone();
+                        let visible_files_row = Arc::clone(&visible_files);
+
+                        let sid_ctx = sess.session_id.clone();
+                        let parent_ctx = parent_dir.clone();
+                        let entry_ctx = entry.clone();
+
+                        let sid_btn = sess.session_id.clone();
+                        let parent_btn = parent_dir;
+                        let entry_btn = entry.clone();
+
+                        let size_label = if is_dir {
+                            String::new()
+                        } else {
+                            fmt_bytes(entry.size)
+                        };
+
+                        let mut row_el = div()
+                            .id(("sftp-tree-row", i))
+                            .relative()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .pl(indent)
+                            .pr(px(4.0))
+                            .py(px(3.5))
+                            .rounded(px(5.0))
+                            .border_1()
+                            .border_color(if is_selected {
+                                Hsla::from(accent())
+                            } else {
+                                transparent_black()
+                            })
+                            .when(is_current || is_selected, |d| d.bg(bg_active_pill()))
+                            .when(is_branch, |d| d.bg(Hsla::from(accent()).alpha(0.07)))
+                            .hover(|s| s.bg(bg_hover()))
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    this.sftp_context_menu = Some(SftpContextTarget {
+                                        session_id: sid_ctx.clone(),
+                                        parent_dir: parent_ctx.clone(),
+                                        entry: entry_ctx.clone(),
+                                        pos: ev.position,
+                                    });
+                                    cx.notify();
+                                }),
+                            );
+
+                        if is_dir {
+                            let sid_drop_dir = sess.session_id.clone();
+                            let target_drop_dir = entry_norm;
+                            row_el = row_el
+                                .drag_over::<ExternalPaths>(|s, _, _, _| {
+                                    s.border_1()
+                                        .border_color(accent())
+                                        .bg(Hsla::from(accent()).alpha(0.14))
+                                })
+                                .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
+                                    cx.stop_propagation();
+                                    let mut uploaded = 0usize;
+                                    for p in paths.paths() {
+                                        if p.is_file() {
+                                            this.backend.upload_sftp_file(
+                                                sid_drop_dir.clone(),
+                                                target_drop_dir.clone(),
+                                                p.clone(),
+                                            );
+                                            uploaded += 1;
+                                        }
+                                    }
+                                    if uploaded > 0 {
+                                        this.status_line =
+                                            format!("正在上传拖入的 {uploaded} 个文件…");
+                                        cx.notify();
+                                    }
+                                }));
+                        }
+
+                        if is_current {
+                            row_el = row_el.child(
+                                div()
+                                    .absolute()
+                                    .left(px(2.0))
+                                    .top(px(5.0))
+                                    .bottom(px(5.0))
+                                    .w(px(2.5))
+                                    .rounded_full()
+                                    .bg(accent()),
+                            );
+                        }
+
+                        let lead_slot = if is_dir {
+                            div()
+                                .id(("sftp-exp", i))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .size(px(16.0))
+                                .rounded(px(3.0))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(bg_tertiary()))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.toggle_sftp_tree_dir(
+                                        idx,
+                                        sid_toggle.clone(),
+                                        path_toggle.clone(),
+                                    );
+                                    cx.notify();
+                                }))
+                                .child(
+                                    svg()
+                                        .path(if expanded {
+                                            "icons/chevron-down.svg"
+                                        } else {
+                                            "icons/chevron-right.svg"
+                                        })
+                                        .size(px(11.0))
+                                        .text_color(if is_current || is_branch {
+                                            accent()
+                                        } else {
+                                            text_secondary()
+                                        }),
+                                )
+                                .into_any_element()
+                        } else if is_selected {
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .size(px(16.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .size(px(12.0))
+                                        .rounded(px(3.0))
+                                        .bg(accent())
+                                        .child(
+                                            svg()
+                                                .path("icons/check.svg")
+                                                .size(px(9.0))
+                                                .text_color(accent_text()),
+                                        ),
+                                )
+                                .into_any_element()
+                        } else if has_selection {
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .size(px(16.0))
+                                .child(
+                                    div()
+                                        .size(px(12.0))
+                                        .rounded(px(3.0))
+                                        .border_1()
+                                        .border_color(border_color()),
+                                )
+                                .into_any_element()
+                        } else {
+                            div().w(px(16.0)).into_any_element()
+                        };
+
+                        let mut node_click = div()
+                            .id(("sftp-node-click", i))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .flex_1()
+                            .overflow_hidden()
+                            .cursor_pointer();
+
+                        if is_dir {
+                            node_click = node_click.on_click(cx.listener(move |this, _, _, cx| {
+                                this.sftp_select_dir(idx, sid_open.clone(), &path_open);
+                                cx.notify();
+                            }));
+                        } else {
+                            node_click = node_click.on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                    if ev.click_count >= 2 {
+                                        this.sftp_open_file_default(
+                                            sid_open.clone(),
+                                            entry_open.clone(),
+                                        );
+                                    } else {
+                                        this.sftp_toggle_file_select(
+                                            idx,
+                                            entry_open.clone(),
+                                            ev.modifiers.shift,
+                                            &visible_files_row,
+                                        );
+                                    }
+                                    cx.notify();
+                                }),
+                            );
+                        }
+
+                        let name_color = if is_current { accent() } else { text_primary() };
+
+                        node_click = node_click
+                            .child(svg().path(icon_path).size(px(14.0)).text_color(icon_color))
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(name_color)
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .child(entry.name),
+                            );
+
+                        list = list.child(
+                            row_el
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(4.0))
+                                        .flex_1()
+                                        .overflow_hidden()
+                                        .child(lead_slot)
+                                        .child(node_click),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(4.0))
+                                        .when(!size_label.is_empty(), |d| {
+                                            d.child(
+                                                div()
+                                                    .font_family("Cascadia Mono")
+                                                    .text_size(px(10.0))
+                                                    .text_color(text_secondary())
+                                                    .child(size_label),
+                                            )
+                                        })
+                                        .child(
+                                            div()
+                                                .id(("sftp-more-btn", i))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .w(px(18.0))
+                                                .h(px(18.0))
+                                                .rounded(px(4.0))
+                                                .cursor_pointer()
+                                                .hover(|s| s.bg(bg_tertiary()))
+                                                .text_size(px(11.0))
+                                                .text_color(text_secondary())
+                                                .on_mouse_down(
+                                                    MouseButton::Left,
+                                                    cx.listener(
+                                                        move |this, ev: &MouseDownEvent, _, cx| {
+                                                            cx.stop_propagation();
+                                                            this.sftp_context_menu =
+                                                                Some(SftpContextTarget {
+                                                                    session_id: sid_btn.clone(),
+                                                                    parent_dir: parent_btn.clone(),
+                                                                    entry: entry_btn.clone(),
+                                                                    pos: ev.position,
+                                                                });
+                                                            cx.notify();
+                                                        },
+                                                    ),
+                                                )
+                                                .child("⋯"),
+                                        ),
+                                ),
+                        );
+                    }
+                }
+            }
+        }
+
+        let footer_text = if hidden_count > 0 {
+            format!("{dir_count} 个目录 · {file_count} 个文件 (+{hidden_count}) · 拖入文件可上传")
+        } else {
+            format!("{dir_count} 个目录 · {file_count} 个文件 · 拖入文件可上传")
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .overflow_hidden()
+            .gap(px(4.0))
+            .child(list)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .pt(px(4.0))
+                    .px(px(4.0))
+                    .border_t_1()
+                    .border_color(border_subtle())
+                    .text_size(px(10.0))
+                    .text_color(text_secondary())
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .child(footer_text),
+            )
+            .into_any_element()
+    }
+
+    fn flatten_sftp_tree(
+        sess: &crate::app::OpenSession,
+        dir: &str,
+        depth: usize,
+        filter: &str,
+        out: &mut Vec<TreeFlatRow>,
+    ) {
+        if depth > 16 {
+            return;
+        }
+        let parent_norm = clean_remote_dir(dir);
+        let entries: &[SftpEntry] = if depth == 0 {
+            sess.sftp_tree_cache
+                .get("/")
+                .map_or(sess.sftp_entries.as_slice(), Vec::as_slice)
+        } else if let Some(cached) = sess.sftp_tree_cache.get(&parent_norm) {
+            cached.as_slice()
+        } else {
+            return;
+        };
+
+        let mut dirs: Vec<&SftpEntry> = Vec::new();
+        let mut files: Vec<&SftpEntry> = Vec::new();
+        for entry in entries {
+            if entry.is_dir {
+                dirs.push(entry);
+            } else {
+                files.push(entry);
+            }
+        }
+        dirs.sort_by_cached_key(|e| e.name.to_lowercase());
+        files.sort_by_cached_key(|e| e.name.to_lowercase());
+
+        for d in dirs {
+            let dir_norm = clean_remote_dir(&d.path);
+            let expanded = sess
+                .sftp_expanded
+                .iter()
+                .any(|p| clean_remote_dir(p) == dir_norm);
+            let name_matches = filter.is_empty() || d.name.to_lowercase().contains(filter);
+            if name_matches || expanded {
+                out.push(TreeFlatRow::Entry {
+                    entry: d.clone(),
+                    parent_dir: parent_norm.clone(),
+                    depth,
+                    expanded,
+                });
+            }
+            if expanded {
+                Self::flatten_sftp_tree(sess, &dir_norm, depth + 1, filter, out);
+            }
+        }
+
+        if filter.is_empty() {
+            let limit = sess
+                .sftp_file_limits
+                .get(&parent_norm)
+                .copied()
+                .unwrap_or(INITIAL_FILE_LIMIT);
+            let shown = files.len().min(limit);
+            for f in files.iter().take(shown) {
+                out.push(TreeFlatRow::Entry {
+                    entry: (*f).clone(),
+                    parent_dir: parent_norm.clone(),
+                    depth,
+                    expanded: false,
+                });
+            }
+            if files.len() > shown {
+                out.push(TreeFlatRow::More {
+                    parent_dir: parent_norm,
+                    depth,
+                    shown,
+                    total: files.len(),
+                });
+            }
+        } else {
+            for f in files {
+                if f.name.to_lowercase().contains(filter) {
+                    out.push(TreeFlatRow::Entry {
+                        entry: f.clone(),
+                        parent_dir: parent_norm.clone(),
+                        depth,
+                        expanded: false,
+                    });
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn render_sftp_transfers_view(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let dir_is_upload = self.sftp_transfer_dir == TransferDirFilter::Upload;
+        let status_filter = self.sftp_transfer_status;
+
+        let filtered: Vec<&TransferRecord> = self
+            .sftp_transfers
+            .iter()
+            .rev()
+            .filter(|t| t.is_upload == dir_is_upload)
+            .filter(|t| match status_filter {
+                TransferStatusFilter::All => true,
+                TransferStatusFilter::Active => t.status == TransferItemStatus::Running,
+                TransferStatusFilter::Completed => t.status == TransferItemStatus::Completed,
+                TransferStatusFilter::Error => {
+                    matches!(
+                        t.status,
+                        TransferItemStatus::Error | TransferItemStatus::Cancelled
+                    )
+                }
+            })
+            .collect();
+
+        let dl_count = self.sftp_transfers.iter().filter(|t| !t.is_upload).count();
+        let ul_count = self.sftp_transfers.iter().filter(|t| t.is_upload).count();
+
+        let dir_tabs = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .flex()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .id("tr-dir-dl")
+                            .px(px(8.0))
+                            .py(px(3.0))
+                            .rounded(px(5.0))
+                            .cursor_pointer()
+                            .text_size(px(11.5))
+                            .bg(if dir_is_upload {
+                                bg_tertiary()
+                            } else {
+                                bg_active_pill()
+                            })
+                            .text_color(if dir_is_upload {
+                                text_secondary()
+                            } else {
+                                text_primary()
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.sftp_transfer_dir = TransferDirFilter::Download;
+                                cx.notify();
+                            }))
+                            .child(format!("下载 ({dl_count})")),
+                    )
+                    .child(
+                        div()
+                            .id("tr-dir-ul")
+                            .px(px(8.0))
+                            .py(px(3.0))
+                            .rounded(px(5.0))
+                            .cursor_pointer()
+                            .text_size(px(11.5))
+                            .bg(if dir_is_upload {
+                                bg_active_pill()
+                            } else {
+                                bg_tertiary()
+                            })
+                            .text_color(if dir_is_upload {
+                                text_primary()
+                            } else {
+                                text_secondary()
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.sftp_transfer_dir = TransferDirFilter::Upload;
+                                cx.notify();
+                            }))
+                            .child(format!("上传 ({ul_count})")),
+                    ),
+            )
+            .child(
+                div()
+                    .id("tr-clear-done")
+                    .px(px(6.0))
+                    .py(px(2.0))
+                    .rounded(px(4.0))
+                    .bg(bg_tertiary())
+                    .cursor_pointer()
+                    .text_size(px(10.5))
+                    .text_color(text_secondary())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.sftp_transfers
+                            .retain(|t| t.status == TransferItemStatus::Running);
+                        cx.notify();
+                    }))
+                    .child("清空已完成"),
+            );
+
+        let mut status_row = div().flex().gap(px(4.0));
+        for &(st, label) in &[
+            (TransferStatusFilter::All, "全部"),
+            (TransferStatusFilter::Active, "进行中"),
+            (TransferStatusFilter::Completed, "已完成"),
+            (TransferStatusFilter::Error, "异常"),
+        ] {
+            let active = st == status_filter;
+            status_row = status_row.child(
+                div()
+                    .id(SharedString::from(format!("tr-st-{label}")))
+                    .px(px(6.0))
+                    .py(px(2.0))
+                    .rounded(px(4.0))
+                    .cursor_pointer()
+                    .text_size(px(10.5))
+                    .bg(if active { accent() } else { bg_secondary() })
+                    .text_color(if active {
+                        accent_text()
+                    } else {
+                        text_secondary()
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.sftp_transfer_status = st;
+                        cx.notify();
+                    }))
+                    .child(label),
+            );
+        }
+
+        let mut list = div()
+            .id("sftp-transfers-scroll")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .gap(px(6.0))
+            .overflow_y_scroll();
+
+        if filtered.is_empty() {
+            list = list.child(
+                div()
+                    .pt(px(32.0))
+                    .text_center()
+                    .text_size(px(11.5))
+                    .text_color(text_secondary())
+                    .child(if dir_is_upload {
+                        "暂无上传记录"
+                    } else {
+                        "暂无下载记录"
+                    }),
+            );
+        } else {
+            for (i, item) in filtered.into_iter().enumerate() {
+                let pct = if item.total > 0 {
+                    #[allow(clippy::cast_precision_loss)]
+                    let ratio = (item.transferred as f32 / item.total as f32).clamp(0.0, 1.0);
+                    ratio
+                } else if item.status == TransferItemStatus::Completed {
+                    1.0
+                } else {
+                    0.0
+                };
+                let tid_cancel = item.id.clone();
+                let tid_remove = item.id.clone();
+                let can_reveal = !item.is_upload
+                    && item.status == TransferItemStatus::Completed
+                    && !item.local_path.is_empty();
+                let reveal_path = item.local_path.clone();
+                let status_line = match item.status {
+                    TransferItemStatus::Running => format!(
+                        "{} / {} · {}/s",
+                        fmt_bytes(item.transferred),
+                        fmt_bytes(item.total),
+                        fmt_bytes(item.bytes_per_sec)
+                    ),
+                    TransferItemStatus::Completed => format!("已完成 · {}", item.local_path),
+                    TransferItemStatus::Cancelled => "已取消".to_owned(),
+                    TransferItemStatus::Error => {
+                        item.error.clone().unwrap_or_else(|| "传输失败".to_owned())
+                    }
+                };
+                let (icon_name, icon_col) = match item.status {
+                    TransferItemStatus::Completed => ("icons/check.svg", success()),
+                    TransferItemStatus::Error | TransferItemStatus::Cancelled => {
+                        ("icons/close.svg", danger())
+                    }
+                    TransferItemStatus::Running if item.is_upload => ("icons/upload.svg", accent()),
+                    TransferItemStatus::Running => ("icons/download.svg", accent()),
+                };
+
+                list = list.child(
+                    div()
+                        .id(("tr-item", i))
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .p(px(8.0))
+                        .rounded(px(7.0))
+                        .bg(bg_primary())
+                        .border_1()
+                        .border_color(border_subtle())
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .flex_1()
+                                        .overflow_hidden()
+                                        .child(
+                                            svg()
+                                                .path(icon_name)
+                                                .size(px(12.0))
+                                                .text_color(icon_col),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(12.0))
+                                                .text_color(text_primary())
+                                                .overflow_hidden()
+                                                .whitespace_nowrap()
+                                                .child(item.file_name.clone()),
+                                        ),
+                                )
+                                .child(if item.status == TransferItemStatus::Running {
+                                    div()
+                                        .id(("tr-cancel", i))
+                                        .px(px(5.0))
+                                        .py(px(1.0))
+                                        .rounded(px(4.0))
+                                        .bg(Hsla::from(danger()).alpha(0.16))
+                                        .cursor_pointer()
+                                        .text_size(px(10.0))
+                                        .text_color(danger())
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.backend.cancel_transfer(&tid_cancel);
+                                            cx.notify();
+                                        }))
+                                        .child("取消")
+                                        .into_any_element()
+                                } else {
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(2.0))
+                                        .when(can_reveal, |d| {
+                                            d.child(
+                                                div()
+                                                    .id(("tr-reveal", i))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .size(px(20.0))
+                                                    .rounded(px(4.0))
+                                                    .cursor_pointer()
+                                                    .hover(|s| s.bg(bg_hover()))
+                                                    .on_click(cx.listener(move |_, _, _, _| {
+                                                        crate::backend::GpuiBackend::open_local_in_explorer(
+                                                            &reveal_path,
+                                                        );
+                                                    }))
+                                                    .child(
+                                                        svg()
+                                                            .path("icons/folder.svg")
+                                                            .size(px(12.0))
+                                                            .text_color(icon_muted()),
+                                                    ),
+                                            )
+                                        })
+                                        .child(
+                                            div()
+                                                .id(("tr-rm", i))
+                                                .px(px(4.0))
+                                                .cursor_pointer()
+                                                .text_size(px(11.0))
+                                                .text_color(text_secondary())
+                                                .hover(|s| s.text_color(danger()))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.sftp_transfers
+                                                        .retain(|t| t.id != tid_remove);
+                                                    cx.notify();
+                                                }))
+                                                .child("×"),
+                                        )
+                                        .into_any_element()
+                                }),
+                        )
+                        .child(
+                            div()
+                                .font_family("Cascadia Mono")
+                                .text_size(px(10.5))
+                                .text_color(match item.status {
+                                    TransferItemStatus::Completed => success(),
+                                    TransferItemStatus::Error | TransferItemStatus::Cancelled => {
+                                        danger()
+                                    }
+                                    TransferItemStatus::Running => text_secondary(),
+                                })
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .child(status_line),
+                        )
+                        .when(item.status == TransferItemStatus::Running, |d| {
+                            d.child(
+                                div()
+                                    .w_full()
+                                    .h(px(4.0))
+                                    .rounded_full()
+                                    .bg(bg_tertiary())
+                                    .overflow_hidden()
+                                    .child(
+                                        div()
+                                            .h_full()
+                                            .w(gpui::relative(pct))
+                                            .rounded_full()
+                                            .bg(accent()),
+                                    ),
+                            )
+                        }),
+                );
+            }
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .gap(px(6.0))
+            .overflow_hidden()
+            .child(dir_tabs)
+            .child(status_row)
+            .child(list)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    pub(crate) fn render_sftp_context_menu(
+        &self,
+        target: &SftpContextTarget,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let entry = &target.entry;
+        let is_dir = entry.is_dir;
+        let is_archive = !is_dir && is_archive_name(&entry.name.to_lowercase());
+        let sid = target.session_id.clone();
+        let parent_dir = target.parent_dir.clone();
+        let path = entry.path.clone();
+        let name = entry.name.clone();
+        let entry_for_props = entry.clone();
+        let cur_idx = self.active_session_idx.unwrap_or(0);
+        let is_bookmarked = self
+            .sessions
+            .get(cur_idx)
+            .is_some_and(|s| s.sftp_bookmarks.iter().any(|b| b == &path));
+
+        let menu_left = f32::from(target.pos.x).max(8.0);
+        let menu_top = f32::from(target.pos.y).max(40.0);
+
+        let mut menu = div()
+            .id("sftp-ctx-menu-card")
+            .absolute()
+            .left(px(menu_left))
+            .top(px(menu_top))
+            .flex()
+            .flex_col()
+            .w(px(210.0))
+            .p(px(5.0))
+            .gap(px(2.0))
+            .rounded(px(9.0))
+            .bg(bg_primary())
+            .border_1()
+            .border_color(border_color())
+            .shadow_lg()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .border_b_1()
+                    .border_color(border_subtle())
+                    .child(
+                        div()
+                            .font_family("Cascadia Mono")
+                            .text_size(px(11.0))
+                            .text_color(text_secondary())
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .child(name.clone()),
+                    )
+                    .child(
+                        div()
+                            .id("sftp-ctx-close")
+                            .px(px(4.0))
+                            .cursor_pointer()
+                            .text_size(px(12.0))
+                            .text_color(text_secondary())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.sftp_context_menu = None;
+                                cx.notify();
+                            }))
+                            .child("×"),
+                    ),
+            );
+
+        if is_dir {
+            let sid_open = sid.clone();
+            let path_open = path.clone();
+            let path_bm = path.clone();
+            menu = menu
+                .child(Self::ctx_menu_btn(
+                    "sftp-ctx-open",
+                    "icons/folder.svg",
+                    "进入目录",
+                    false,
+                    cx.listener(move |this, _, _, cx| {
+                        this.sftp_context_menu = None;
+                        this.sftp_select_dir(cur_idx, sid_open.clone(), &path_open);
+                        cx.notify();
+                    }),
+                ))
+                .child(Self::ctx_menu_btn(
+                    "sftp-ctx-bm",
+                    if is_bookmarked {
+                        "icons/star-fill.svg"
+                    } else {
+                        "icons/star.svg"
+                    },
+                    if is_bookmarked {
+                        "取消目录书签"
+                    } else {
+                        "收藏此目录"
+                    },
+                    false,
+                    cx.listener(move |this, _, _, cx| {
+                        this.sftp_context_menu = None;
+                        this.toggle_sftp_bookmark(cur_idx, &path_bm);
+                        cx.notify();
+                    }),
+                ));
+        } else {
+            let sid_dl = sid.clone();
+            let path_dl = path.clone();
+            let sid_dl_to = sid.clone();
+            let path_dl_to = path.clone();
+            let sid_ed = sid.clone();
+            let path_ed = path.clone();
+            menu = menu
+                .child(Self::ctx_menu_btn(
+                    "sftp-ctx-dl",
+                    "icons/download.svg",
+                    "下载到默认目录",
+                    false,
+                    cx.listener(move |this, _, _, cx| {
+                        this.sftp_context_menu = None;
+                        this.backend
+                            .download_sftp_file(sid_dl.clone(), path_dl.clone());
+                        cx.notify();
+                    }),
+                ))
+                .child(Self::ctx_menu_btn(
+                    "sftp-ctx-dl-to",
+                    "icons/folder.svg",
+                    "下载到…",
+                    false,
+                    cx.listener(move |this, _, _, cx| {
+                        this.sftp_context_menu = None;
+                        let rx = cx.prompt_for_paths(PathPromptOptions {
+                            files: false,
+                            directories: true,
+                            multiple: false,
+                            prompt: Some("选择保存目录".into()),
+                        });
+                        let backend = Arc::clone(&this.backend);
+                        let sid_c = sid_dl_to.clone();
+                        let path_c = path_dl_to.clone();
+                        cx.spawn(async move |_entity, _cx| {
+                            if let Ok(Ok(Some(mut dirs))) = rx.await
+                                && let Some(dest) = dirs.pop()
+                            {
+                                backend.download_sftp_file_to(sid_c, path_c, &dest);
+                            }
+                        })
+                        .detach();
+                        cx.notify();
+                    }),
+                ))
+                .child(Self::ctx_menu_btn(
+                    "sftp-ctx-edit",
+                    "icons/file-text.svg",
+                    "在线编辑",
+                    false,
+                    cx.listener(move |this, _, _, cx| {
+                        this.sftp_context_menu = None;
+                        this.backend
+                            .sftp_open_editor(sid_ed.clone(), path_ed.clone());
+                        cx.notify();
+                    }),
+                ));
+            if is_archive {
+                let archive_sid = sid.clone();
+                let path_ex = path.clone();
+                let dir_ex = parent_dir.clone();
+                menu = menu.child(Self::ctx_menu_btn(
+                    "sftp-ctx-extract",
+                    "icons/file-archive.svg",
+                    "解压到当前目录",
+                    false,
+                    cx.listener(move |this, _, _, cx| {
+                        this.sftp_context_menu = None;
+                        "正在解压归档文件…".clone_into(&mut this.status_line);
+                        this.backend.sftp_extract_archive(
+                            archive_sid.clone(),
+                            path_ex.clone(),
+                            dir_ex.clone(),
+                        );
+                        cx.notify();
+                    }),
+                ));
+            }
+        }
+
+        let path_ren = path.clone();
+        let name_ren = name;
+        let sid_props = sid.clone();
+        let dir_props = parent_dir.clone();
+        let delete_sid = sid;
+        let dir_del = parent_dir;
+        let path_del = path;
+
+        menu = menu
+            .child(div().my(px(2.0)).h(px(1.0)).w_full().bg(border_subtle()))
+            .child(Self::ctx_menu_btn(
+                "sftp-ctx-rename",
+                "icons/edit.svg",
+                "重命名",
+                false,
+                cx.listener(move |this, _, _, cx| {
+                    this.sftp_context_menu = None;
+                    this.open_sftp_rename(path_ren.clone(), name_ren.clone());
+                    cx.notify();
+                }),
+            ))
+            .child(Self::ctx_menu_btn(
+                "sftp-ctx-props",
+                "icons/lock.svg",
+                "属性与权限",
+                false,
+                cx.listener(move |this, _, _, cx| {
+                    this.sftp_context_menu = None;
+                    let bits = entry_for_props.permissions.unwrap_or(0o644) & 0o777;
+                    this.sftp_props_modal = Some(SftpPropertiesModal {
+                        session_id: sid_props.clone(),
+                        parent_dir: dir_props.clone(),
+                        entry: entry_for_props.clone(),
+                        mode_bits: bits,
+                    });
+                    cx.notify();
+                }),
+            ))
+            .child(Self::ctx_menu_btn(
+                "sftp-ctx-del",
+                "icons/trash.svg",
+                "删除",
+                true,
+                cx.listener(move |this, _, _, cx| {
+                    this.sftp_context_menu = None;
+                    this.backend.sftp_delete(
+                        delete_sid.clone(),
+                        dir_del.clone(),
+                        path_del.clone(),
+                        is_dir,
+                    );
+                    cx.notify();
+                }),
+            ));
+
+        div()
+            .id("sftp-ctx-backdrop")
+            .absolute()
+            .inset_0()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.sftp_context_menu = None;
+                    cx.notify();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, _, cx| {
+                    this.sftp_context_menu = None;
+                    cx.notify();
+                }),
+            )
+            .child(menu)
+    }
+
+    fn ctx_menu_btn(
+        id: &'static str,
+        icon: &'static str,
+        label: &'static str,
+        is_danger: bool,
+        on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+    ) -> impl IntoElement {
+        div()
+            .id(id)
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .px(px(8.0))
+            .py(px(6.0))
+            .rounded(px(5.0))
+            .cursor_pointer()
+            .hover(move |s| {
+                if is_danger {
+                    s.bg(Hsla::from(danger()).alpha(0.16))
+                } else {
+                    s.bg(bg_hover())
+                }
+            })
+            .on_click(on_click)
+            .child(svg().path(icon).size(px(13.0)).text_color(if is_danger {
+                danger()
+            } else {
+                icon_muted()
+            }))
+            .child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(if is_danger { danger() } else { text_primary() })
+                    .child(label),
+            )
+    }
+
+    #[allow(clippy::too_many_lines)]
+    pub(crate) fn render_sftp_properties_modal(
+        props: &SftpPropertiesModal,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let octal = format!("{:03o}", props.mode_bits & 0o777);
+        let roles: &[(&str, u32)] = &[
+            ("所有者 (Owner)", 6),
+            ("所属组 (Group)", 3),
+            ("其他 (Other)", 0),
+        ];
+        let perms: &[(&str, u32)] = &[("读 (r)", 4), ("写 (w)", 2), ("执行 (x)", 1)];
+
+        let mut matrix = div().flex().flex_col().gap(px(6.0));
+        for (ri, &(role_label, shift)) in roles.iter().enumerate() {
+            let mut row = div().flex().items_center().justify_between().child(
+                div()
+                    .w(px(120.0))
+                    .text_size(px(12.0))
+                    .text_color(text_secondary())
+                    .child(role_label),
+            );
+            let mut btns = div().flex().gap(px(6.0));
+            for (pi, &(p_label, mask)) in perms.iter().enumerate() {
+                let bit = mask << shift;
+                let checked = (props.mode_bits & bit) != 0;
+                btns = btns.child(
+                    div()
+                        .id(("perm-bit", ri * 4 + pi))
+                        .px(px(10.0))
+                        .py(px(4.0))
+                        .rounded(px(5.0))
+                        .cursor_pointer()
+                        .text_size(px(11.5))
+                        .bg(if checked { accent() } else { bg_tertiary() })
+                        .text_color(if checked {
+                            accent_text()
+                        } else {
+                            text_secondary()
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(m) = &mut this.sftp_props_modal {
+                                m.mode_bits ^= bit;
+                            }
+                            cx.notify();
+                        }))
+                        .child(p_label),
+                );
+            }
+            row = row.child(btns);
+            matrix = matrix.child(row);
+        }
+
+        let sid_apply = props.session_id.clone();
+        let dir_apply = props.parent_dir.clone();
+        let path_apply = props.entry.path.clone();
+        let octal_apply = octal.clone();
+
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(gpui::rgba(0x0c0a_08b0))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .w(px(430.0))
+                    .p(px(18.0))
+                    .gap(px(12.0))
+                    .rounded(px(12.0))
+                    .bg(bg_primary())
+                    .border_1()
+                    .border_color(border_color())
+                    .shadow_lg()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(15.0))
+                                    .text_color(text_primary())
+                                    .child(format!("文件属性 · {}", props.entry.name)),
+                            )
+                            .child(
+                                div()
+                                    .id("props-close")
+                                    .px(px(6.0))
+                                    .cursor_pointer()
+                                    .text_color(text_secondary())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.sftp_props_modal = None;
+                                        cx.notify();
+                                    }))
+                                    .child("×"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .p(px(10.0))
+                            .rounded(px(8.0))
+                            .bg(bg_secondary())
+                            .child(
+                                div()
+                                    .font_family("Cascadia Mono")
+                                    .text_size(px(11.0))
+                                    .text_color(text_secondary())
+                                    .child(format!("路径: {}", props.entry.path)),
+                            )
+                            .child(
+                                div()
+                                    .font_family("Cascadia Mono")
+                                    .text_size(px(11.0))
+                                    .text_color(text_secondary())
+                                    .child(format!(
+                                        "类型: {} · 大小: {}",
+                                        if props.entry.is_dir {
+                                            "目录"
+                                        } else {
+                                            "文件"
+                                        },
+                                        fmt_bytes(props.entry.size)
+                                    )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .text_color(text_primary())
+                                    .child("权限位设置"),
+                            )
+                            .child(
+                                div()
+                                    .px(px(8.0))
+                                    .py(px(2.0))
+                                    .rounded(px(5.0))
+                                    .bg(bg_tertiary())
+                                    .font_family("Cascadia Mono")
+                                    .text_size(px(12.5))
+                                    .text_color(accent())
+                                    .child(format!("0{octal}")),
+                            ),
+                    )
+                    .child(matrix)
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(8.0))
+                            .pt(px(6.0))
+                            .child(
+                                div()
+                                    .id("props-cancel")
+                                    .px(px(12.0))
+                                    .py(px(6.0))
+                                    .rounded(px(6.0))
+                                    .bg(bg_tertiary())
+                                    .cursor_pointer()
+                                    .text_size(px(12.0))
+                                    .text_color(text_primary())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.sftp_props_modal = None;
+                                        cx.notify();
+                                    }))
+                                    .child("取消"),
+                            )
+                            .child(
+                                div()
+                                    .id("props-apply")
+                                    .px(px(14.0))
+                                    .py(px(6.0))
+                                    .rounded(px(6.0))
+                                    .bg(accent())
+                                    .hover(|s| s.bg(accent_hover()))
+                                    .cursor_pointer()
+                                    .text_size(px(12.0))
+                                    .text_color(accent_text())
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.backend.sftp_chmod(
+                                            sid_apply.clone(),
+                                            dir_apply.clone(),
+                                            path_apply.clone(),
+                                            octal_apply.clone(),
+                                        );
+                                        this.sftp_props_modal = None;
+                                        cx.notify();
+                                    }))
+                                    .child("应用权限"),
+                            ),
+                    ),
+            )
+    }
+}

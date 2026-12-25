@@ -1,8 +1,9 @@
 use crate::app::{ActiveInputField, LiteConnectGpuiApp};
 use crate::theme::{
-    accent, accent_hover, accent_text, bg_active_pill, bg_hover, bg_primary, bg_tertiary,
-    border_color, border_subtle, danger, icon_muted, text_primary, text_secondary,
+    accent, bg_hover, bg_primary, bg_tertiary, border_color, border_subtle, danger, icon_muted,
+    text_primary, text_secondary,
 };
+use crate::ui::{icon_btn, pill_btn};
 use bytes::Bytes;
 use gpui::{Context, div, prelude::*, px, rgb, svg};
 
@@ -15,7 +16,10 @@ pub struct SnippetEntry {
 
 impl LiteConnectGpuiApp {
     #[allow(clippy::too_many_lines)]
-    pub(crate) fn render_snippets_drawer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_snippets_drawer(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let header = div()
             .flex()
             .items_center()
@@ -42,31 +46,23 @@ impl LiteConnectGpuiApp {
                     ),
             )
             .child(
-                div()
-                    .id("snippet-toggle-add")
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(22.0))
-                    .rounded(px(5.0))
-                    .cursor_pointer()
-                    .when(self.snippet_add_open, |d| d.bg(bg_active_pill()))
-                    .hover(|s| s.bg(bg_hover()))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.snippet_add_open = !this.snippet_add_open;
-                        this.active_field = if this.snippet_add_open {
-                            ActiveInputField::SnippetName
-                        } else {
-                            ActiveInputField::None
-                        };
-                        cx.notify();
-                    }))
-                    .child(
-                        svg()
-                            .path("icons/plus.svg")
-                            .size(px(13.0))
-                            .text_color(icon_muted()),
-                    ),
+                icon_btn(
+                    "snippet-toggle-add",
+                    "icons/plus.svg",
+                    22.0,
+                    13.0,
+                    self.snippet_add_open,
+                    icon_muted(),
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.snippet_add_open = !this.snippet_add_open;
+                    this.active_field = if this.snippet_add_open {
+                        ActiveInputField::SnippetName
+                    } else {
+                        ActiveInputField::None
+                    };
+                    cx.notify();
+                })),
             );
 
         let add_card = if self.snippet_add_open {
@@ -95,25 +91,14 @@ impl LiteConnectGpuiApp {
                         ActiveInputField::SnippetCmd,
                         cx,
                     ))
-                    .child(
-                        div().flex().justify_end().child(
-                            div()
-                                .id("snippet-save-btn")
-                                .px(px(10.0))
-                                .py(px(4.0))
-                                .rounded(px(5.0))
-                                .bg(accent())
-                                .hover(|s| s.bg(accent_hover()))
-                                .cursor_pointer()
-                                .text_size(px(11.5))
-                                .text_color(accent_text())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.submit_new_snippet();
-                                    cx.notify();
-                                }))
-                                .child("保存"),
-                        ),
-                    )
+                    .child(div().flex().justify_end().child(
+                        pill_btn("snippet-save-btn", "保存", true).on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.submit_new_snippet();
+                                cx.notify();
+                            },
+                        )),
+                    ))
                     .into_any_element(),
             )
         } else {
@@ -170,24 +155,18 @@ impl LiteConnectGpuiApp {
                                         .items_center()
                                         .gap(px(4.0))
                                         .child(
-                                            div()
-                                                .id(("snip-run", i))
+                                            pill_btn(("snip-run", i), "发送", true)
                                                 .px(px(7.0))
                                                 .py(px(2.0))
                                                 .rounded(px(4.0))
-                                                .bg(accent())
-                                                .hover(|s| s.bg(accent_hover()))
-                                                .cursor_pointer()
                                                 .text_size(px(10.5))
-                                                .text_color(accent_text())
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     let payload = format!("{cmd_send}\n");
                                                     this.send_bytes_to_focused_terminal(
                                                         Bytes::from(payload.into_bytes()),
                                                     );
                                                     cx.notify();
-                                                }))
-                                                .child("发送"),
+                                                })),
                                         )
                                         .child(
                                             div()

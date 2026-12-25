@@ -35,6 +35,7 @@
     "tauri:build": "node scripts/tauri-build.mjs",
     "tauri:measure": "node scripts/tauri-measure.mjs",
     "native:run": "cargo run --manifest-path rust/Cargo.toml --release -p liteconnect-native",
+    "gpui:dev": "cargo run --manifest-path rust/apps/gpui-app/Cargo.toml",
     "gpui:run": "cargo run --manifest-path rust/apps/gpui-app/Cargo.toml --release"
   },
   "dependencies": {

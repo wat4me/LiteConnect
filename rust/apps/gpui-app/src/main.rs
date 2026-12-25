@@ -3,12 +3,18 @@
 mod app;
 mod assets;
 mod backend;
+mod pwd_tracker;
 mod terminal;
 mod theme;
+mod ui;
 mod views_ai;
 mod views_batch_mcp;
+mod views_connections;
 mod views_db;
+mod views_docker_monitor;
+mod views_modals;
 mod views_settings;
+mod views_sftp;
 mod views_snippets;
 
 use crate::app::LiteConnectGpuiApp;
