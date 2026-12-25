@@ -1,0 +1,678 @@
+use crate::theme::{
+    accent, bg_active_pill, bg_secondary, border_subtle, text_primary, text_secondary,
+};
+use crate::ui::tooltip::make_tooltip;
+use gpui::{
+    Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, EventEmitter,
+    FocusHandle, Focusable, Hsla, KeyDownEvent, MouseButton, Pixels, Point, Render, SharedString,
+    UTF16Selection, Window, canvas, div, prelude::*, px, svg,
+};
+use std::ops::Range;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TextInputEvent {
+    Change(String),
+    Submit(String),
+    Escape,
+}
+
+/// Reusable GPUI text input with native IME (`EntityInputHandler`), cursor movement,
+/// selection, copy/cut/paste, optional leading icon, and clear button.
+#[allow(clippy::struct_excessive_bools)]
+pub struct TextInput {
+    focus_handle: FocusHandle,
+    value: String,
+    placeholder: SharedString,
+    masked: bool,
+    selected_range: Range<usize>,
+    marked_range: Option<Range<usize>>,
+    leading_icon: Option<&'static str>,
+    clearable: bool,
+    monospace: bool,
+    compact: bool,
+    last_bounds: Bounds<Pixels>,
+}
+
+impl TextInput {
+    pub fn new(cx: &mut Context<Self>, placeholder: impl Into<SharedString>) -> Self {
+        Self {
+            focus_handle: cx.focus_handle(),
+            value: String::new(),
+            placeholder: placeholder.into(),
+            masked: false,
+            selected_range: 0..0,
+            marked_range: None,
+            leading_icon: None,
+            clearable: true,
+            monospace: false,
+            compact: false,
+            last_bounds: Bounds::default(),
+        }
+    }
+
+    pub fn with_icon(mut self, icon: &'static str) -> Self {
+        self.leading_icon = Some(icon);
+        self
+    }
+
+    pub fn with_masked(mut self, masked: bool) -> Self {
+        self.masked = masked;
+        self
+    }
+
+    pub fn with_clearable(mut self, clearable: bool) -> Self {
+        self.clearable = clearable;
+        self
+    }
+
+    pub fn with_monospace(mut self, mono: bool) -> Self {
+        self.monospace = mono;
+        self
+    }
+
+    pub fn with_compact(mut self, compact: bool) -> Self {
+        self.compact = compact;
+        self
+    }
+
+    pub fn value(&self) -> &str {
+        &self.value
+    }
+
+    pub fn set_value(&mut self, value: impl Into<String>, cx: &mut Context<Self>) {
+        self.value = value.into();
+        let end = self.value.len();
+        self.selected_range = end..end;
+        self.marked_range = None;
+        cx.notify();
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_handle.focus(window, cx);
+    }
+
+    fn clear_text(&mut self, cx: &mut Context<Self>) {
+        if self.value.is_empty() {
+            return;
+        }
+        self.value.clear();
+        self.selected_range = 0..0;
+        self.marked_range = None;
+        cx.emit(TextInputEvent::Change(String::new()));
+        cx.notify();
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn handle_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ks = &event.keystroke;
+        if ks.key == "escape" {
+            cx.emit(TextInputEvent::Escape);
+            cx.stop_propagation();
+            return;
+        }
+        if ks.key == "enter" {
+            cx.emit(TextInputEvent::Submit(self.value.clone()));
+            cx.stop_propagation();
+            return;
+        }
+        if ks.modifiers.control && !ks.modifiers.alt {
+            if ks.key.eq_ignore_ascii_case("a") {
+                self.selected_range = 0..self.value.len();
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            if ks.key.eq_ignore_ascii_case("c") {
+                if !self.masked && !self.selected_range.is_empty() {
+                    let s = self.selected_range.start.min(self.value.len());
+                    let e = self.selected_range.end.min(self.value.len());
+                    if s < e {
+                        cx.write_to_clipboard(ClipboardItem::new_string(
+                            self.value[s..e].to_owned(),
+                        ));
+                    }
+                }
+                cx.stop_propagation();
+                return;
+            }
+            if ks.key.eq_ignore_ascii_case("x") {
+                if !self.masked && !self.selected_range.is_empty() {
+                    let s = self.selected_range.start.min(self.value.len());
+                    let e = self.selected_range.end.min(self.value.len());
+                    if s < e {
+                        cx.write_to_clipboard(ClipboardItem::new_string(
+                            self.value[s..e].to_owned(),
+                        ));
+                        self.apply_replace(Some(s..e), "", false);
+                        cx.emit(TextInputEvent::Change(self.value.clone()));
+                    }
+                }
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+            if ks.key.eq_ignore_ascii_case("v") {
+                if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
+                    let cleaned = text.replace(['\r', '\n'], "");
+                    self.replace_text_in_range(None, &cleaned, window, cx);
+                }
+                cx.stop_propagation();
+                return;
+            }
+        }
+
+        match ks.key.as_str() {
+            "backspace" => {
+                self.delete_backward();
+                cx.emit(TextInputEvent::Change(self.value.clone()));
+                cx.stop_propagation();
+                cx.notify();
+            }
+            "delete" => {
+                self.delete_forward();
+                cx.emit(TextInputEvent::Change(self.value.clone()));
+                cx.stop_propagation();
+                cx.notify();
+            }
+            "left" => {
+                self.move_left(ks.modifiers.shift);
+                cx.stop_propagation();
+                cx.notify();
+            }
+            "right" => {
+                self.move_right(ks.modifiers.shift);
+                cx.stop_propagation();
+                cx.notify();
+            }
+            "home" => {
+                self.selected_range = if ks.modifiers.shift {
+                    0..self.selected_range.end
+                } else {
+                    0..0
+                };
+                cx.stop_propagation();
+                cx.notify();
+            }
+            "end" => {
+                let end = self.value.len();
+                self.selected_range = if ks.modifiers.shift {
+                    self.selected_range.start..end
+                } else {
+                    end..end
+                };
+                cx.stop_propagation();
+                cx.notify();
+            }
+            _ => {
+                // Only stop propagation for plain printable characters that IME doesn't handle
+                // if `key_char` is present; let GPUI IME pipeline deliver text via `EntityInputHandler`.
+                if !ks.modifiers.control
+                    && !ks.modifiers.platform
+                    && !ks.modifiers.alt
+                    && ks.key_char.is_some()
+                {
+                    cx.stop_propagation();
+                }
+            }
+        }
+    }
+
+    fn apply_replace(&mut self, range: Option<Range<usize>>, new_text: &str, mark: bool) {
+        let target = range
+            .or_else(|| self.marked_range.clone())
+            .unwrap_or_else(|| self.selected_range.clone());
+        let start = clamp_char_boundary(&self.value, target.start);
+        let end = clamp_char_boundary(&self.value, target.end.max(start));
+        self.value.replace_range(start..end, new_text);
+        let new_end = start + new_text.len();
+        if mark && !new_text.is_empty() {
+            self.marked_range = Some(start..new_end);
+        } else {
+            self.marked_range = None;
+        }
+        self.selected_range = new_end..new_end;
+    }
+
+    fn delete_backward(&mut self) {
+        if self.selected_range.start != self.selected_range.end {
+            self.apply_replace(Some(self.selected_range.clone()), "", false);
+            return;
+        }
+        let cursor = clamp_char_boundary(&self.value, self.selected_range.start);
+        if cursor == 0 {
+            return;
+        }
+        let prev = prev_char_boundary(&self.value, cursor);
+        self.apply_replace(Some(prev..cursor), "", false);
+    }
+
+    fn delete_forward(&mut self) {
+        if self.selected_range.start != self.selected_range.end {
+            self.apply_replace(Some(self.selected_range.clone()), "", false);
+            return;
+        }
+        let cursor = clamp_char_boundary(&self.value, self.selected_range.end);
+        if cursor >= self.value.len() {
+            return;
+        }
+        let next = next_char_boundary(&self.value, cursor);
+        self.apply_replace(Some(cursor..next), "", false);
+    }
+
+    fn move_left(&mut self, extend: bool) {
+        let pos = clamp_char_boundary(&self.value, self.selected_range.start);
+        let prev = prev_char_boundary(&self.value, pos);
+        self.selected_range = if extend {
+            prev..self.selected_range.end
+        } else {
+            prev..prev
+        };
+    }
+
+    fn move_right(&mut self, extend: bool) {
+        let pos = clamp_char_boundary(&self.value, self.selected_range.end);
+        let next = next_char_boundary(&self.value, pos);
+        self.selected_range = if extend {
+            self.selected_range.start..next
+        } else {
+            next..next
+        };
+    }
+
+    fn display_text(&self) -> String {
+        if self.masked {
+            "•".repeat(self.value.chars().count())
+        } else {
+            self.value.clone()
+        }
+    }
+}
+
+impl EventEmitter<TextInputEvent> for TextInput {}
+
+impl Focusable for TextInput {
+    fn focus_handle(&self, _cx: &gpui::App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl EntityInputHandler for TextInput {
+    fn text_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        adjusted_range: &mut Option<Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let range = range_from_utf16(&self.value, &range_utf16);
+        *adjusted_range = Some(range_to_utf16(&self.value, &range));
+        Some(self.value[range].to_owned())
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        Some(UTF16Selection {
+            range: range_to_utf16(&self.value, &self.selected_range),
+            reversed: false,
+        })
+    }
+
+    fn marked_text_range(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
+        self.marked_range
+            .as_ref()
+            .map(|r| range_to_utf16(&self.value, r))
+    }
+
+    fn unmark_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
+        self.marked_range = None;
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        range_utf16: Option<Range<usize>>,
+        new_text: &str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let byte_range = range_utf16.map(|r| range_from_utf16(&self.value, &r));
+        let cleaned = new_text.replace(['\r', '\n'], "");
+        self.apply_replace(byte_range, &cleaned, false);
+        cx.emit(TextInputEvent::Change(self.value.clone()));
+        cx.notify();
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range_utf16: Option<Range<usize>>,
+        new_text: &str,
+        new_selected_range_utf16: Option<Range<usize>>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let byte_range = range_utf16.map(|r| range_from_utf16(&self.value, &r));
+        self.apply_replace(byte_range, new_text, true);
+        if let Some(sel_u16) = new_selected_range_utf16 {
+            let start = self.marked_range.as_ref().map_or(0, |r| r.start);
+            let local_start = offset_from_utf16(&self.value[start..], sel_u16.start);
+            let local_end = offset_from_utf16(&self.value[start..], sel_u16.end);
+            self.selected_range = (start + local_start)..(start + local_end);
+        }
+        cx.emit(TextInputEvent::Change(self.value.clone()));
+        cx.notify();
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _range_utf16: Range<usize>,
+        element_bounds: Bounds<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let approx_x = element_bounds.left()
+            + px(f32::from(
+                u16::try_from(self.value[..self.selected_range.start.min(self.value.len())].chars().count())
+                    .unwrap_or(40),
+            ) * 7.5);
+        Some(Bounds::new(
+            Point::new(
+                approx_x.min(element_bounds.right() - px(4.0)),
+                element_bounds.top(),
+            ),
+            gpui::Size::new(px(2.0), element_bounds.size.height),
+        ))
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _point: Point<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        Some(offset_to_utf16(&self.value, self.selected_range.end))
+    }
+
+    fn text_length_utf16(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        Some(self.value.encode_utf16().count())
+    }
+}
+
+impl Render for TextInput {
+    #[allow(clippy::too_many_lines)]
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let focused = self.focus_handle.is_focused(window);
+        let has_value = !self.value.is_empty();
+        let display = self.display_text();
+        let show_placeholder = display.is_empty();
+        let height = if self.compact { 26.0 } else { 30.0 };
+        let font_sz = if self.compact { 11.5 } else { 12.0 };
+        let view_entity = cx.entity();
+        let focus_handle = self.focus_handle.clone();
+
+        let text_content = if show_placeholder {
+            div()
+                .flex()
+                .items_center()
+                .when(focused, |d| {
+                    d.child(div().w(px(1.5)).h(px(14.0)).bg(accent()).mr(px(1.0)))
+                })
+                .child(
+                    div()
+                        .text_color(text_secondary())
+                        .child(self.placeholder.clone()),
+                )
+                .into_any_element()
+        } else if !self.masked {
+            let sel_start = clamp_char_boundary(&display, self.selected_range.start);
+            let sel_end = clamp_char_boundary(&display, self.selected_range.end.max(sel_start));
+            let has_sel = sel_start < sel_end;
+            let before = display[..sel_start].to_owned();
+            let mid = display[sel_start..sel_end].to_owned();
+            let after = display[sel_end..].to_owned();
+            let marked = self.marked_range.is_some();
+
+            div()
+                .flex()
+                .items_center()
+                .text_color(text_primary())
+                .when(!before.is_empty(), |d| d.child(before))
+                .when(has_sel, |d| {
+                    d.child(
+                        div()
+                            .bg(Hsla::from(accent()).alpha(0.30))
+                            .when(marked, |m| m.border_b_1().border_color(accent()))
+                            .child(mid),
+                    )
+                })
+                .when(focused && !has_sel, |d| {
+                    d.child(div().w(px(1.5)).h(px(14.0)).bg(accent()))
+                })
+                .when(!after.is_empty(), |d| d.child(after))
+                .into_any_element()
+        } else {
+            div()
+                .flex()
+                .items_center()
+                .text_color(text_primary())
+                .child(display)
+                .when(focused, |d| {
+                    d.child(div().w(px(1.5)).h(px(14.0)).bg(accent()).ml(px(1.0)))
+                })
+                .into_any_element()
+        };
+
+        let ime_layer = canvas(
+            |bounds, _, _| bounds,
+            move |bounds, _, window, cx| {
+                view_entity.update(cx, |this, _| {
+                    this.last_bounds = bounds;
+                });
+                window.handle_input(
+                    &focus_handle,
+                    ElementInputHandler::new(bounds, view_entity.clone()),
+                    cx,
+                );
+            },
+        )
+        .absolute()
+        .inset_0();
+
+        div()
+            .relative()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .w_full()
+            .h(px(height))
+            .px(px(if self.compact { 7.0 } else { 9.0 }))
+            .rounded(px(if self.compact { 6.0 } else { 7.0 }))
+            .bg(bg_secondary())
+            .border_1()
+            .border_color(if focused { accent() } else { border_subtle() })
+            .cursor_text()
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(Self::handle_key_down))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.focus_handle.focus(window, cx);
+                    cx.notify();
+                }),
+            )
+            .child(ime_layer)
+            .when_some(self.leading_icon, |d, icon| {
+                d.child(
+                    svg()
+                        .path(icon)
+                        .size(px(if self.compact { 11.5 } else { 13.0 }))
+                        .text_color(text_secondary()),
+                )
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .when(self.monospace, |d| d.font_family("Cascadia Mono"))
+                    .text_size(px(font_sz))
+                    .child(text_content),
+            )
+            .when(self.clearable && has_value, |d| {
+                d.child(
+                    div()
+                        .id("ui-input-clear")
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(16.0))
+                        .rounded(px(4.0))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(bg_active_pill()))
+                        .tooltip(make_tooltip("清空"))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.clear_text(cx);
+                        }))
+                        .child(
+                            svg()
+                                .path("icons/close.svg")
+                                .size(px(9.5))
+                                .text_color(text_secondary()),
+                        ),
+                )
+            })
+    }
+}
+
+fn clamp_char_boundary(s: &str, idx: usize) -> usize {
+    let mut out = idx.min(s.len());
+    while out > 0 && !s.is_char_boundary(out) {
+        out -= 1;
+    }
+    out
+}
+
+fn prev_char_boundary(s: &str, idx: usize) -> usize {
+    let cur = clamp_char_boundary(s, idx);
+    s[..cur].char_indices().next_back().map_or(0, |(i, _)| i)
+}
+
+fn next_char_boundary(s: &str, idx: usize) -> usize {
+    let cur = clamp_char_boundary(s, idx);
+    s[cur..]
+        .char_indices()
+        .nth(1)
+        .map_or(s.len(), |(i, _)| cur + i)
+}
+
+fn offset_from_utf16(text: &str, utf16_offset: usize) -> usize {
+    let mut u16_count = 0usize;
+    for (byte_idx, ch) in text.char_indices() {
+        if u16_count >= utf16_offset {
+            return byte_idx;
+        }
+        u16_count += ch.len_utf16();
+    }
+    text.len()
+}
+
+fn offset_to_utf16(text: &str, byte_offset: usize) -> usize {
+    let clamped = clamp_char_boundary(text, byte_offset);
+    text[..clamped].encode_utf16().count()
+}
+
+fn range_from_utf16(text: &str, range: &Range<usize>) -> Range<usize> {
+    offset_from_utf16(text, range.start)..offset_from_utf16(text, range.end)
+}
+
+fn range_to_utf16(text: &str, range: &Range<usize>) -> Range<usize> {
+    offset_to_utf16(text, range.start)..offset_to_utf16(text, range.end)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn converts_utf16_and_utf8_offsets_with_cjk() {
+        let s = "hi中文!";
+        // 'h'(1), 'i'(1), '中'(1 utf16 / 3 utf8), '文'(1 utf16 / 3 utf8), '!'(1)
+        assert_eq!(offset_from_utf16(s, 0), 0);
+        assert_eq!(offset_from_utf16(s, 2), 2);
+        assert_eq!(offset_from_utf16(s, 3), 5);
+        assert_eq!(offset_from_utf16(s, 4), 8);
+        assert_eq!(offset_from_utf16(s, 5), 9);
+
+        assert_eq!(offset_to_utf16(s, 5), 3);
+        assert_eq!(offset_to_utf16(s, 8), 4);
+        assert_eq!(range_to_utf16(s, &(2..8)), 2..4);
+        assert_eq!(range_from_utf16(s, &(2..4)), 2..8);
+    }
+
+    #[test]
+    fn clamps_char_boundaries_safely() {
+        let s = "中文测试";
+        assert_eq!(clamp_char_boundary(s, 1), 0);
+        assert_eq!(clamp_char_boundary(s, 4), 3);
+        assert_eq!(prev_char_boundary(s, 6), 3);
+        assert_eq!(next_char_boundary(s, 3), 6);
+        assert_eq!(next_char_boundary(s, s.len()), s.len());
+    }
+
+    #[test]
+    fn supports_ime_mark_commit_and_edit_helpers() {
+        // Pure buffer edit simulation reusing the exact helpers from TextInput.
+        let mut buf = "hello".to_owned();
+        let mut sel: Range<usize> = 5..5;
+
+        // Simulate IME mark "ni"
+        let s = clamp_char_boundary(&buf, sel.start);
+        let e = clamp_char_boundary(&buf, sel.end);
+        buf.replace_range(s..e, "ni");
+        let mut marked: Option<Range<usize>> = Some(s..(s + 2));
+        sel = (s + 2)..(s + 2);
+        assert_eq!(buf, "helloni");
+        assert_eq!(marked, Some(5..7));
+
+        // Simulate IME commit "你" replacing marked range
+        let r = marked.take().unwrap_or(sel);
+        let cs = clamp_char_boundary(&buf, r.start);
+        let ce = clamp_char_boundary(&buf, r.end);
+        buf.replace_range(cs..ce, "你");
+        sel = (cs + "你".len())..(cs + "你".len());
+        assert_eq!(buf, "hello你");
+        assert_eq!(sel, 8..8);
+
+        // Simulate backspace over multi-byte CJK character
+        let prev = prev_char_boundary(&buf, sel.start);
+        buf.replace_range(prev..sel.start, "");
+        sel = prev..prev;
+        assert_eq!(buf, "hello");
+        assert_eq!(sel, 5..5);
+
+        // Simulate cursor left + forward delete
+        let left = prev_char_boundary(&buf, sel.start);
+        let next = next_char_boundary(&buf, left);
+        buf.replace_range(left..next, "");
+        assert_eq!(buf, "hell");
+    }
+}

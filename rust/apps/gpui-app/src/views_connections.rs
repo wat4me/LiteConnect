@@ -367,85 +367,8 @@ impl LiteConnectGpuiApp {
                     .text_color(text_secondary()),
             );
 
-        // Group search box.
-        let gq_focused = self.active_field == ActiveInputField::GroupSearch;
-        let gq_has = !self.group_search_query.is_empty();
-        let gq_display = if self.group_search_query.is_empty() {
-            if gq_focused {
-                "|".to_owned()
-            } else {
-                "搜索分组或连接…".to_owned()
-            }
-        } else if gq_focused {
-            format!("{}|", self.group_search_query)
-        } else {
-            self.group_search_query.clone()
-        };
-        let group_search_box = div()
-            .id("group-search-box")
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .h(px(27.0))
-            .px(px(8.0))
-            .mb(px(6.0))
-            .rounded(px(6.0))
-            .bg(bg_secondary())
-            .border_1()
-            .border_color(if gq_focused {
-                accent()
-            } else {
-                border_subtle()
-            })
-            .cursor_text()
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.active_field = ActiveInputField::GroupSearch;
-                cx.notify();
-            }))
-            .child(
-                svg()
-                    .path("icons/search.svg")
-                    .size(px(11.5))
-                    .text_color(text_secondary()),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_size(px(11.5))
-                    .text_color(if gq_has || gq_focused {
-                        text_primary()
-                    } else {
-                        text_secondary()
-                    })
-                    .child(gq_display),
-            )
-            .when(gq_has, |d| {
-                d.child(
-                    div()
-                        .id("group-search-clear")
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(px(16.0))
-                        .rounded(px(4.0))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(bg_active_pill()))
-                        .tooltip(make_tooltip("清空搜索"))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.group_search_query.clear();
-                            cx.notify();
-                        }))
-                        .child(
-                            svg()
-                                .path("icons/close.svg")
-                                .size(px(9.5))
-                                .text_color(text_secondary()),
-                        ),
-                )
-            });
+        // Native IME Group search box (`ui::TextInput`).
+        let group_search_box = div().mb(px(6.0)).child(self.group_search_input.clone());
 
         let mut scroll_col = div()
             .id("conn-group-panel-scroll")
@@ -997,6 +920,7 @@ impl LiteConnectGpuiApp {
                                 .text_color(accent())
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.search_query.clear();
+                                    this.conn_search_input.update(cx, |i, cx| i.set_value("", cx));
                                     this.conn_color_filter = None;
                                     cx.notify();
                                 }))
@@ -1206,89 +1130,12 @@ impl LiteConnectGpuiApp {
                     ),
             );
 
-        // Row 2: Search box + Sort pills + Color tag dots + Density toggle.
-        let search_focused = self.active_field == ActiveInputField::Search;
-        let search_has_text = !self.search_query.is_empty();
-        let search_display = if self.search_query.is_empty() {
-            if search_focused {
-                "|".to_owned()
-            } else {
-                "搜索名称、主机、用户名、备注…".to_owned()
-            }
-        } else if search_focused {
-            format!("{}|", self.search_query)
-        } else {
-            self.search_query.clone()
-        };
-
+        // Row 2: Native IME Search box (`ui::TextInput`) + Sort pills + Color tag dots + Density toggle.
         let search_box = div()
-            .id("conn-search-box")
-            .flex()
-            .items_center()
-            .gap(px(7.0))
             .flex_1()
             .min_w(px(190.0))
             .max_w(px(340.0))
-            .h(px(30.0))
-            .px(px(10.0))
-            .rounded(px(7.0))
-            .bg(bg_secondary())
-            .border_1()
-            .border_color(if search_focused {
-                accent()
-            } else {
-                border_subtle()
-            })
-            .cursor_text()
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.active_field = ActiveInputField::Search;
-                cx.notify();
-            }))
-            .child(
-                svg()
-                    .path("icons/search.svg")
-                    .size(px(13.5))
-                    .text_color(text_secondary()),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_size(px(12.0))
-                    .text_color(if search_has_text || search_focused {
-                        text_primary()
-                    } else {
-                        text_secondary()
-                    })
-                    .child(search_display),
-            )
-            .when(search_has_text, |d| {
-                d.child(
-                    div()
-                        .id("conn-search-clear-btn")
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(px(18.0))
-                        .rounded(px(4.0))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(bg_hover()))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                            cx.stop_propagation();
-                        })
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.search_query.clear();
-                            cx.notify();
-                        }))
-                        .child(
-                            svg()
-                                .path("icons/close.svg")
-                                .size(px(10.5))
-                                .text_color(text_secondary()),
-                        ),
-                )
-            });
+            .child(self.conn_search_input.clone());
 
         let mut sort_pills = div()
             .flex()
@@ -2463,34 +2310,7 @@ impl LiteConnectGpuiApp {
         is_danger: bool,
         on_click: impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static,
     ) -> impl IntoElement {
-        div()
-            .id(id)
-            .flex()
-            .items_center()
-            .gap(px(8.0))
-            .px(px(8.0))
-            .py(px(6.0))
-            .rounded(px(5.0))
-            .cursor_pointer()
-            .hover(move |s| {
-                if is_danger {
-                    s.bg(Hsla::from(danger()).alpha(0.16))
-                } else {
-                    s.bg(bg_hover())
-                }
-            })
-            .on_click(on_click)
-            .child(svg().path(icon).size(px(13.0)).text_color(if is_danger {
-                danger()
-            } else {
-                icon_muted()
-            }))
-            .child(
-                div()
-                    .text_size(px(12.0))
-                    .text_color(if is_danger { danger() } else { text_primary() })
-                    .child(label),
-            )
+        crate::ui::menu_item(id, icon, label, is_danger, on_click)
     }
 
     fn conn_ctx_group_item(

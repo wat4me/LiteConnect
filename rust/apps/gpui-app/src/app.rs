@@ -8,7 +8,7 @@ use crate::theme::{
     border_color, border_subtle, danger, icon_muted, set_theme_by_id, success, text_primary,
     text_secondary,
 };
-use crate::ui::make_tooltip;
+use crate::ui::{TextInput, TextInputEvent, make_tooltip};
 use crate::views_ai::{AiChatBubble, AiThreadSummary};
 use crate::views_batch_mcp::{BatchExecOutput, McpClientTab};
 use crate::views_connections::{ConnContextMenu, ConnSortMode, GroupContextMenu};
@@ -23,8 +23,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use bytes::Bytes;
 use gpui::{
-    App, Context, FocusHandle, Focusable, KeyDownEvent, ScrollDelta, ScrollEvent, SharedString,
-    Window, WindowControlArea, canvas, div, prelude::*, px, rgb, svg,
+    App, Context, Entity, FocusHandle, Focusable, KeyDownEvent, ScrollDelta, ScrollEvent,
+    SharedString, Subscription, Window, WindowControlArea, canvas, div, prelude::*, px, rgb, svg,
 };
 use lc_ai::{AiMessage, AiRole, AiStreamEvent};
 use lc_db::{DbConnectionConfig, DbQueryReply};
@@ -68,8 +68,6 @@ enum DockPanel {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ActiveInputField {
     None,
-    Search,
-    GroupSearch,
     GroupRename,
     JumpSearch,
     NewGroup,
@@ -206,6 +204,10 @@ pub struct LiteConnectGpuiApp {
     pub(crate) group_filter: GroupFilter,
     pub(crate) search_query: String,
     pub(crate) group_search_query: String,
+    pub(crate) conn_search_input: Entity<TextInput>,
+    pub(crate) group_search_input: Entity<TextInput>,
+    pub(crate) sftp_filter_input: Entity<TextInput>,
+    _input_subs: Vec<Subscription>,
     pub(crate) collapsed_group_ids: HashSet<String>,
     pub(crate) group_rename_id: Option<String>,
     pub(crate) group_rename_draft: String,
@@ -345,6 +347,64 @@ impl LiteConnectGpuiApp {
         let db_connections = backend.list_db_connections();
         let self_mem_bytes = backend.sample_self_memory_bytes();
 
+        let conn_search_input = cx.new(|cx| {
+            TextInput::new(cx, "搜索名称、主机、用户名、备注…")
+                .with_icon("icons/search.svg")
+        });
+        let group_search_input = cx.new(|cx| {
+            TextInput::new(cx, "搜索分组或连接…")
+                .with_icon("icons/search.svg")
+                .with_compact(true)
+        });
+        let sftp_filter_input = cx.new(|cx| {
+            TextInput::new(cx, "筛选当前目录树文件…")
+                .with_icon("icons/search.svg")
+                .with_compact(true)
+        });
+        let sub_conn = cx.subscribe_in(
+            &conn_search_input,
+            window,
+            |this, _, ev: &TextInputEvent, window, cx| match ev {
+                TextInputEvent::Change(val) => {
+                    this.search_query.clone_from(val);
+                    cx.notify();
+                }
+                TextInputEvent::Submit(_) | TextInputEvent::Escape => {
+                    this.focus_handle.focus(window, cx);
+                    cx.notify();
+                }
+            },
+        );
+        let sub_group = cx.subscribe_in(
+            &group_search_input,
+            window,
+            |this, _, ev: &TextInputEvent, window, cx| match ev {
+                TextInputEvent::Change(val) => {
+                    this.group_search_query.clone_from(val);
+                    cx.notify();
+                }
+                TextInputEvent::Submit(_) | TextInputEvent::Escape => {
+                    this.focus_handle.focus(window, cx);
+                    cx.notify();
+                }
+            },
+        );
+        let sub_sftp = cx.subscribe_in(
+            &sftp_filter_input,
+            window,
+            |this, _, ev: &TextInputEvent, window, cx| match ev {
+                TextInputEvent::Change(val) => {
+                    this.sftp_filter_query.clone_from(val);
+                    cx.notify();
+                }
+                TextInputEvent::Submit(_) | TextInputEvent::Escape => {
+                    this.focus_handle.focus(window, cx);
+                    cx.notify();
+                }
+            },
+        );
+        let input_subs = vec![sub_conn, sub_group, sub_sftp];
+
         // Event-driven background receiver: zero polling, wakes GPUI immediately on every SSH/SFTP/Docker event.
         cx.spawn(async move |this, cx| {
             while let Ok(first) = ui_rx.recv().await {
@@ -403,6 +463,10 @@ impl LiteConnectGpuiApp {
             group_filter: GroupFilter::All,
             search_query: String::new(),
             group_search_query: String::new(),
+            conn_search_input,
+            group_search_input,
+            sftp_filter_input,
+            _input_subs: input_subs,
             collapsed_group_ids: HashSet::new(),
             group_rename_id: None,
             group_rename_draft: String::new(),
@@ -1402,8 +1466,6 @@ impl LiteConnectGpuiApp {
 
     fn active_field_buf_mut(&mut self) -> Option<&mut String> {
         match self.active_field {
-            ActiveInputField::Search => Some(&mut self.search_query),
-            ActiveInputField::GroupSearch => Some(&mut self.group_search_query),
             ActiveInputField::GroupRename => Some(&mut self.group_rename_draft),
             ActiveInputField::JumpSearch => Some(&mut self.jump_query),
             ActiveInputField::NewGroup => Some(&mut self.new_group_name),

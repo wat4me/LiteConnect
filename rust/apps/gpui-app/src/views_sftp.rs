@@ -1,8 +1,8 @@
 use crate::app::{ActiveInputField, LiteConnectGpuiApp, fmt_bytes};
 use crate::theme::{
-    accent, accent_hover, accent_text, bg_active_pill, bg_hover, bg_panel, bg_primary,
-    bg_secondary, bg_tertiary, border_color, border_subtle, danger, file_code, file_folder,
-    icon_muted, success, text_primary, text_secondary, warning,
+    accent, accent_hover, accent_text, bg_active_pill, bg_hover, bg_primary, bg_secondary,
+    bg_tertiary, border_color, border_subtle, danger, file_code, file_folder, icon_muted, success,
+    text_primary, text_secondary, warning,
 };
 use crate::ui::make_tooltip;
 use gpui::{
@@ -1288,66 +1288,8 @@ impl LiteConnectGpuiApp {
         box_el
     }
 
-    fn render_sftp_search_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let focused = self.active_field == ActiveInputField::SftpFilter;
-        let txt = if self.sftp_filter_query.is_empty() {
-            if focused {
-                "|".to_owned()
-            } else {
-                "筛选当前目录树文件…".to_owned()
-            }
-        } else if focused {
-            format!("{}|", self.sftp_filter_query)
-        } else {
-            self.sftp_filter_query.clone()
-        };
-        div()
-            .flex()
-            .items_center()
-            .gap(px(5.0))
-            .child(
-                div()
-                    .id("sftp-filter-input")
-                    .flex_1()
-                    .h(px(26.0))
-                    .px(px(7.0))
-                    .flex()
-                    .items_center()
-                    .rounded(px(5.0))
-                    .bg(bg_secondary())
-                    .border_1()
-                    .border_color(if focused { accent() } else { border_subtle() })
-                    .cursor_text()
-                    .text_size(px(11.0))
-                    .text_color(if self.sftp_filter_query.is_empty() && !focused {
-                        text_secondary()
-                    } else {
-                        text_primary()
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.active_field = ActiveInputField::SftpFilter;
-                        cx.notify();
-                    }))
-                    .child(txt),
-            )
-            .when(!self.sftp_filter_query.is_empty(), |d| {
-                d.child(
-                    div()
-                        .id("sftp-filter-clear")
-                        .px(px(6.0))
-                        .py(px(3.0))
-                        .rounded(px(4.0))
-                        .bg(bg_tertiary())
-                        .cursor_pointer()
-                        .text_size(px(10.5))
-                        .text_color(text_secondary())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.sftp_filter_query.clear();
-                            cx.notify();
-                        }))
-                        .child("清空"),
-                )
-            })
+    fn render_sftp_search_bar(&self, _cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        div().w_full().child(self.sftp_filter_input.clone())
     }
 
     #[allow(clippy::too_many_lines)]
@@ -2690,34 +2632,7 @@ impl LiteConnectGpuiApp {
         is_danger: bool,
         on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
     ) -> impl IntoElement {
-        div()
-            .id(id)
-            .flex()
-            .items_center()
-            .gap(px(8.0))
-            .px(px(8.0))
-            .py(px(6.0))
-            .rounded(px(5.0))
-            .cursor_pointer()
-            .hover(move |s| {
-                if is_danger {
-                    s.bg(Hsla::from(danger()).alpha(0.16))
-                } else {
-                    s.bg(bg_hover())
-                }
-            })
-            .on_click(on_click)
-            .child(svg().path(icon).size(px(13.0)).text_color(if is_danger {
-                danger()
-            } else {
-                icon_muted()
-            }))
-            .child(
-                div()
-                    .text_size(px(12.0))
-                    .text_color(if is_danger { danger() } else { text_primary() })
-                    .child(label),
-            )
+        crate::ui::menu_item(id, icon, label, is_danger, on_click)
     }
 
     #[allow(clippy::too_many_lines)]
@@ -2949,46 +2864,16 @@ impl LiteConnectGpuiApp {
                 }),
             )
             .child(
-                div()
-                    .id("sftp-dir-sync-card")
-                    .flex()
-                    .flex_col()
-                    .w(px(420.0))
-                    .p(px(18.0))
-                    .gap(px(12.0))
-                    .rounded(px(12.0))
-                    .bg(bg_panel())
-                    .border_1()
-                    .border_color(border_color())
-                    .shadow_lg()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_size(px(14.5))
-                                    .text_color(text_primary())
-                                    .child("目录同步"),
-                            )
-                            .child(
-                                div()
-                                    .id("dir-sync-x")
-                                    .px(px(6.0))
-                                    .py(px(2.0))
-                                    .rounded(px(4.0))
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(bg_active_pill()))
-                                    .text_color(text_secondary())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.sftp_dir_sync_modal = None;
-                                        cx.notify();
-                                    }))
-                                    .child("×"),
-                            ),
-                    )
+                crate::ui::modal_card(
+                    "sftp-dir-sync-card",
+                    "dir-sync-x",
+                    420.0,
+                    "目录同步",
+                    cx.listener(|this, _, _, cx| {
+                        this.sftp_dir_sync_modal = None;
+                        cx.notify();
+                    }),
+                )
                     .child(
                         div()
                             .flex()
