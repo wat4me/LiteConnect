@@ -1,0 +1,88 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod app;
+mod assets;
+mod backend;
+mod host_tabs;
+mod inputs;
+mod pwd_tracker;
+mod quick_connect;
+mod terminal;
+mod theme;
+mod ui;
+mod views_ai;
+mod views_batch_mcp;
+mod views_connections;
+mod views_db;
+mod views_docker_monitor;
+mod views_modals;
+mod views_settings;
+mod views_sftp;
+mod views_snippets;
+
+use crate::app::LiteConnectGpuiApp;
+use crate::assets::EmbeddedAssets;
+use crate::backend::GpuiBackend;
+use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
+use gpui_platform::application;
+use std::sync::Arc;
+use tracing_subscriber::EnvFilter;
+
+fn init_tracing() {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+        EnvFilter::new("info,lc_store=debug,lc_ssh=debug,lc_docker=debug,liteconnect_gpui=debug")
+    });
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_target(true)
+        .try_init();
+}
+
+fn main() {
+    init_tracing();
+
+    let (backend, ui_rx) = match GpuiBackend::new() {
+        Ok(pair) => pair,
+        Err(err) => {
+            eprintln!("Failed to initialize LiteConnect: {err}");
+            std::process::exit(1);
+        }
+    };
+
+    let shutdown_backend = Arc::clone(&backend);
+
+    application()
+        .with_assets(EmbeddedAssets)
+        .run(move |cx: &mut App| {
+            let bounds = Bounds::centered(None, size(px(1200.0), px(800.0)), cx);
+            let backend_for_win = Arc::clone(&backend);
+            let rx_for_win = ui_rx.clone();
+
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    titlebar: Some(TitlebarOptions {
+                        title: Some("LiteConnect".into()),
+                        appears_transparent: true,
+                        traffic_light_position: None,
+                    }),
+                    ..WindowOptions::default()
+                },
+                move |window, cx| {
+                    cx.new(|cx| LiteConnectGpuiApp::new(backend_for_win, rx_for_win, window, cx))
+                },
+            )
+            .detach_and_log_err(cx);
+
+            cx.on_window_closed(|cx, _window_id| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
+
+            cx.activate(true);
+        });
+
+    shutdown_backend.shutdown();
+}

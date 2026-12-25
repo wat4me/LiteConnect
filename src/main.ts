@@ -1,3 +1,6 @@
+import { installTauriBridgeIfNeeded } from './runtime/tauriBridge'
+installTauriBridgeIfNeeded()
+
 import { createApp } from 'vue'
 import { ElMessage } from 'element-plus/es/components/message/index'
 import { ElTooltip } from 'element-plus/es/components/tooltip/index'

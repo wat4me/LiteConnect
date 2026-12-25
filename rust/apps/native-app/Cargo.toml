@@ -1,0 +1,27 @@
+[package]
+name = "liteconnect-native"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+base64.workspace = true
+bytes.workspace = true
+dirs.workspace = true
+eframe.workspace = true
+lc-docker.workspace = true
+lc-mcp.workspace = true
+lc-protocol.workspace = true
+lc-ssh.workspace = true
+lc-store.workspace = true
+sysinfo.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+vt100.workspace = true
+
+[lints]
+workspace = true

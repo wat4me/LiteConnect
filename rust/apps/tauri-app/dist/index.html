@@ -1,0 +1,759 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LiteConnect — Rust + Tauri v2 (Phase 2 SSH + DPAPI + SFTP)</title>
+  <link rel="stylesheet" href="./vendor/xterm.css" />
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b1120;
+      --sidebar: #111827;
+      --panel: #1e293b;
+      --border: #293548;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --ok: #34d399;
+      --warn: #fbbf24;
+      --danger: #f87171;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+      overflow: hidden;
+    }
+    .layout { display: grid; grid-template-columns: 330px 1fr; height: 100vh; }
+    .sidebar {
+      background: var(--sidebar);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      overflow-y: auto;
+      padding: 14px;
+      gap: 12px;
+    }
+    .brand { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+    .brand h1 { margin: 0; font-size: 16px; }
+    .badge {
+      font-size: 11px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: rgba(56, 189, 248, 0.14);
+      color: var(--accent);
+      border: 1px solid rgba(56, 189, 248, 0.35);
+    }
+    .section {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 11px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .section-title {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .row { display: grid; grid-template-columns: 1fr 78px; gap: 8px; }
+    input, textarea {
+      width: 100%;
+      background: #0f172a;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      padding: 7px 9px;
+      font-size: 13px;
+      font-family: inherit;
+    }
+    textarea {
+      resize: vertical;
+      min-height: 48px;
+      font-family: ui-monospace, Consolas, monospace;
+      font-size: 11px;
+    }
+    input:focus, textarea:focus { outline: 1px solid var(--accent); border-color: var(--accent); }
+    .actions { display: flex; gap: 6px; align-items: center; }
+    button {
+      background: var(--accent);
+      color: #082f49;
+      border: none;
+      border-radius: 7px;
+      padding: 7px 11px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    button.secondary { background: #0f172a; color: var(--text); border: 1px solid var(--border); }
+    button.danger {
+      background: rgba(248, 113, 113, 0.14);
+      color: var(--danger);
+      border: 1px solid rgba(248, 113, 113, 0.35);
+    }
+    button.xs { padding: 3px 8px; font-size: 11px; }
+    .list { display: flex; flex-direction: column; gap: 6px; max-height: 165px; overflow-y: auto; }
+    .list-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 6px 8px;
+      background: #0f172a;
+      border: 1px solid var(--border);
+      border-radius: 7px;
+      font-size: 12px;
+    }
+    .list-item-main { min-width: 0; cursor: pointer; flex: 1; }
+    .list-item-name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .list-item-sub { color: var(--muted); font-size: 11px; font-family: ui-monospace, Consolas, monospace; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .main { display: flex; flex-direction: column; height: 100vh; min-width: 0; }
+    .topbar {
+      height: 44px;
+      padding: 0 14px;
+      border-bottom: 1px solid var(--border);
+      background: var(--sidebar);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 12px;
+    }
+    .tabs { display: flex; gap: 4px; }
+    .tab {
+      background: transparent;
+      color: var(--muted);
+      border: 1px solid transparent;
+      padding: 5px 10px;
+      border-radius: 6px;
+      font-size: 12px;
+    }
+    .tab.active {
+      background: var(--panel);
+      color: var(--text);
+      border-color: var(--border);
+    }
+    .status-line { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex-shrink: 0; }
+    .dot.ok { background: var(--ok); }
+    .dot.warn { background: var(--warn); }
+    .dot.err { background: var(--danger); }
+    .status-text { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .pane { flex: 1; min-height: 0; display: none; flex-direction: column; }
+    .pane.active { display: flex; }
+    .term-wrap { flex: 1; padding: 8px 10px; background: #090e1a; min-height: 0; }
+    #terminal { width: 100%; height: 100%; }
+    .sftp-bar {
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border);
+      background: #0f172a;
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+    .transfer-banner {
+      display: none;
+      padding: 8px 14px;
+      background: rgba(56, 189, 248, 0.1);
+      border-bottom: 1px solid rgba(56, 189, 248, 0.3);
+      font-size: 12px;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .transfer-banner.active { display: flex; }
+    .sftp-table-wrap { flex: 1; overflow-y: auto; padding: 0 14px 14px; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); position: sticky; top: 0; background: var(--bg); }
+    tr:hover td { background: rgba(30, 41, 59, 0.55); }
+    .dir-link { color: var(--accent); cursor: pointer; font-weight: 600; }
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(2, 6, 23, 0.72);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 50;
+      padding: 16px;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      width: 480px;
+      max-width: 100%;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .modal h2 { margin: 0; font-size: 16px; }
+    .modal.danger { border-color: rgba(248, 113, 113, 0.65); }
+    .fp-box {
+      background: #0f172a;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px;
+      font-family: ui-monospace, Consolas, monospace;
+      font-size: 12px;
+      word-break: break-all;
+      line-height: 1.5;
+    }
+    .meta-footer { font-size: 11px; color: var(--muted); word-break: break-all; line-height: 1.45; white-space: pre-line; }
+  </style>
+</head>
+<body>
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <h1>LiteConnect Rust</h1>
+        <span id="runtimeBadge" class="badge">Phase 2</span>
+      </div>
+
+      <form id="connectForm" class="section">
+        <div class="section-title">
+          <span>SSH 连接</span>
+          <span id="cryptoBadge" style="color: var(--ok);">DPAPI</span>
+        </div>
+        <div class="row">
+          <input id="host" placeholder="Host / IP" required />
+          <input id="port" type="number" value="22" min="1" max="65535" required />
+        </div>
+        <input id="username" placeholder="Username" value="root" required />
+        <input id="password" type="password" placeholder="Password (DPAPI 加密保存)" />
+        <textarea id="privateKey" placeholder="OpenSSH / PEM 私钥内容 (可选)"></textarea>
+        <input id="passphrase" type="password" placeholder="私钥口令 Passphrase (可选)" />
+        <div class="actions">
+          <button id="connectBtn" type="submit" style="flex:1;">连接终端</button>
+          <button id="saveConnBtn" type="button" class="secondary">加密保存</button>
+        </div>
+      </form>
+
+      <div class="section">
+        <div class="section-title"><span>已保存连接 (<span id="connCount">0</span>)</span></div>
+        <div id="connList" class="list"></div>
+      </div>
+
+      <div class="section">
+        <div class="section-title"><span>已信任主机 Known Hosts (<span id="khCount">0</span>)</span></div>
+        <div id="khList" class="list"></div>
+      </div>
+
+      <div id="dbMeta" class="meta-footer">正在初始化 Rust 后端...</div>
+    </aside>
+
+    <main class="main">
+      <div class="topbar">
+        <div class="tabs">
+          <button id="tabTerminal" type="button" class="tab active">终端 PTY</button>
+          <button id="tabSftp" type="button" class="tab">SFTP 文件</button>
+        </div>
+        <div class="status-line">
+          <span id="statusDot" class="dot"></span>
+          <span id="statusText" class="status-text">就绪 — 输入主机或点击已保存连接一键直连</span>
+        </div>
+        <div class="actions">
+          <button id="clearBtn" type="button" class="secondary xs">清屏</button>
+          <button id="disconnectBtn" type="button" class="danger xs" disabled>断开</button>
+        </div>
+      </div>
+
+      <section id="paneTerminal" class="pane active">
+        <div class="term-wrap"><div id="terminal"></div></div>
+      </section>
+
+      <section id="paneSftp" class="pane">
+        <div class="sftp-bar">
+          <button id="sftpUpBtn" type="button" class="secondary xs">上级</button>
+          <input id="sftpPath" value="" placeholder="远端目录路径 (留空自动定位 $HOME)" />
+          <button id="sftpGoBtn" type="button" class="xs">进入 / 刷新</button>
+        </div>
+        <div id="transferBanner" class="transfer-banner">
+          <span id="transferText">传输中...</span>
+          <button id="transferCancelBtn" type="button" class="danger xs">取消传输</button>
+        </div>
+        <div class="sftp-table-wrap">
+          <table>
+            <thead>
+              <tr><th>名称</th><th>大小</th><th>类型</th><th>操作</th></tr>
+            </thead>
+            <tbody id="sftpRows">
+              <tr><td colspan="4" style="color: var(--muted);">请先建立 SSH 连接，再切换到此面板浏览 SFTP 文件。</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="hostKeyModal" class="modal-backdrop">
+    <div id="hostKeyCard" class="modal">
+      <h2 id="hkTitle">验证主机指纹</h2>
+      <div id="hkDesc" style="font-size:13px; color: var(--muted);"></div>
+      <div id="hkBox" class="fp-box"></div>
+      <div class="actions" style="justify-content: flex-end;">
+        <button id="hkCancelBtn" type="button" class="secondary">拒绝连接</button>
+        <button id="hkTrustBtn" type="button">信任并继续连接</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="./vendor/xterm.js"></script>
+  <script src="./vendor/addon-fit.js"></script>
+  <script>
+    const tauriCore = window.__TAURI__?.core;
+    const invoke = tauriCore?.invoke;
+    const Channel = tauriCore?.Channel;
+
+    const term = new window.Terminal({
+      cursorBlink: true,
+      fontSize: 14,
+      fontFamily: 'Consolas, "Cascadia Mono", "JetBrains Mono", monospace',
+      scrollback: 5000,
+      theme: { background: '#090e1a', foreground: '#e2e8f0', cursor: '#38bdf8' },
+    });
+    const fitAddon = new window.FitAddon.FitAddon();
+    term.loadAddon(fitAddon);
+    term.open(document.getElementById('terminal'));
+    fitAddon.fit();
+    term.writeln('\x1b[36mLiteConnect Rust + Tauri v2 (russh + DPAPI + pipelined russh-sftp)\x1b[0m');
+    term.writeln('\x1b[90m支持 Windows DPAPI 加密保存密码/私钥，以及 32 路并发流水线 SFTP 下载。\x1b[0m\r\n');
+
+    let activeSessionId = null;
+    let activeTransferId = null;
+    let pendingRetryAction = null;
+    let pendingHostKey = null;
+    let currentSftpDir = '';
+
+    const textEncoder = new TextEncoder();
+
+    function bytesToBase64(bytes) {
+      let binary = '';
+      for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+      return btoa(binary);
+    }
+
+    function base64ToBytes(b64) {
+      const binary = atob(b64);
+      const out = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
+      return out;
+    }
+
+    function formatBytes(bytes) {
+      if (bytes < 1024) return `${bytes} B`;
+      if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+      if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+      return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+    }
+
+    function setStatus(text, tone = 'idle') {
+      document.getElementById('statusText').textContent = text;
+      const dot = document.getElementById('statusDot');
+      dot.className = tone === 'ok' ? 'dot ok' : tone === 'warn' ? 'dot warn' : tone === 'err' ? 'dot err' : 'dot';
+    }
+
+    function escapeHtml(str) {
+      return String(str).replace(/[&<>"']/g, (ch) => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+      }[ch]));
+    }
+
+    function switchTab(tab) {
+      const isTerm = tab === 'terminal';
+      document.getElementById('tabTerminal').classList.toggle('active', isTerm);
+      document.getElementById('tabSftp').classList.toggle('active', !isTerm);
+      document.getElementById('paneTerminal').classList.toggle('active', isTerm);
+      document.getElementById('paneSftp').classList.toggle('active', !isTerm);
+      if (isTerm) {
+        fitAddon.fit();
+        term.focus();
+      } else if (activeSessionId) {
+        loadSftpDir(currentSftpDir);
+      }
+    }
+
+    document.getElementById('tabTerminal').addEventListener('click', () => switchTab('terminal'));
+    document.getElementById('tabSftp').addEventListener('click', () => switchTab('sftp'));
+
+    term.onData((data) => {
+      if (!activeSessionId || !invoke) return;
+      invoke('ssh_write', {
+        sessionId: activeSessionId,
+        dataB64: bytesToBase64(textEncoder.encode(data)),
+      }).catch((err) => setStatus(`写入失败: ${err?.message || JSON.stringify(err)}`, 'err'));
+    });
+
+    new ResizeObserver(() => {
+      fitAddon.fit();
+      if (activeSessionId && invoke) {
+        invoke('ssh_resize', { sessionId: activeSessionId, cols: term.cols, rows: term.rows }).catch(() => {});
+      }
+    }).observe(document.getElementById('terminal'));
+
+    async function refreshSidebar() {
+      if (!invoke) return;
+      const [health, connections, knownHosts] = await Promise.all([
+        invoke('app_health'),
+        invoke('list_connections'),
+        invoke('list_known_hosts'),
+      ]);
+      document.getElementById('runtimeBadge').textContent = `${health.runtime} v${health.appVersion}`;
+      document.getElementById('cryptoBadge').textContent = health.encryptionAvailable ? 'DPAPI 就绪' : '加密不可用';
+      document.getElementById('cryptoBadge').style.color = health.encryptionAvailable ? 'var(--ok)' : 'var(--danger)';
+      document.getElementById('dbMeta').textContent =
+        `SQLite v${health.schemaVersion} (STRICT+WAL) · 活跃会话: ${health.activeSessionCount}\n${health.dbPath}`;
+      document.getElementById('connCount').textContent = String(connections.length);
+      document.getElementById('khCount').textContent = String(knownHosts.length);
+
+      const connList = document.getElementById('connList');
+      connList.innerHTML = '';
+      for (const conn of connections) {
+        const div = document.createElement('div');
+        div.className = 'list-item';
+        const lockIcon = conn.encrypted || conn.hasPrivateKey ? '🔒 ' : '';
+        div.innerHTML = `
+          <div class="list-item-main" title="点击回填主机信息">
+            <div class="list-item-name">${lockIcon}${escapeHtml(conn.name)}</div>
+            <div class="list-item-sub">${escapeHtml(conn.username)}@${escapeHtml(conn.host)}:${conn.port}</div>
+          </div>
+          <div class="actions">
+            <button class="xs connect-saved" type="button">直连</button>
+            <button class="danger xs delete-saved" type="button">删</button>
+          </div>
+        `;
+        div.querySelector('.list-item-main').addEventListener('click', () => {
+          document.getElementById('host').value = conn.host;
+          document.getElementById('port').value = String(conn.port);
+          document.getElementById('username').value = conn.username;
+          setStatus(`已回填 ${conn.name}；或直接点“直连”用 DPAPI 解密登录`);
+        });
+        div.querySelector('.connect-saved').addEventListener('click', () => connectSaved(conn));
+        div.querySelector('.delete-saved').addEventListener('click', async () => {
+          await invoke('delete_connection', { id: conn.id });
+          await refreshSidebar();
+        });
+        connList.appendChild(div);
+      }
+
+      const khList = document.getElementById('khList');
+      khList.innerHTML = '';
+      for (const kh of knownHosts) {
+        const div = document.createElement('div');
+        div.className = 'list-item';
+        div.innerHTML = `
+          <div class="list-item-main">
+            <div class="list-item-name">${escapeHtml(kh.host)}:${kh.port}</div>
+            <div class="list-item-sub" title="${escapeHtml(kh.fingerprint)}">${escapeHtml(kh.fingerprint)}</div>
+          </div>
+          <button class="danger xs" type="button">移除</button>
+        `;
+        div.querySelector('button').addEventListener('click', async () => {
+          await invoke('remove_known_host', { host: kh.host, port: kh.port });
+          await refreshSidebar();
+        });
+        khList.appendChild(div);
+      }
+    }
+
+    function createTerminalChannel() {
+      const onEvent = new Channel();
+      onEvent.onmessage = (event) => {
+        if (!event || !event.kind) return;
+        if (event.kind === 'data') {
+          term.write(base64ToBytes(event.dataB64));
+        } else if (event.kind === 'exitStatus') {
+          term.writeln(`\r\n\x1b[90m[process exited with code ${event.code}]\x1b[0m`);
+        } else if (event.kind === 'closed') {
+          if (activeSessionId === event.sessionId) {
+            activeSessionId = null;
+            document.getElementById('disconnectBtn').disabled = true;
+            setStatus(`会话已断开 (${event.reason || 'closed'})`, 'idle');
+            refreshSidebar().catch(() => {});
+          }
+          term.writeln(`\r\n\x1b[33m[SSH disconnected: ${event.reason || 'closed'}]\x1b[0m`);
+        }
+      };
+      return onEvent;
+    }
+
+    async function runConnectFlow(label, invokeFn, retryFn) {
+      if (!invoke || !Channel) return;
+      if (activeSessionId) {
+        await invoke('ssh_close', { sessionId: activeSessionId }).catch(() => {});
+        activeSessionId = null;
+      }
+      fitAddon.fit();
+      document.getElementById('connectBtn').disabled = true;
+      setStatus(`正在连接 ${label} ...`, 'warn');
+
+      try {
+        const snapshot = await invokeFn(createTerminalChannel());
+        activeSessionId = snapshot.sessionId;
+        currentSftpDir = '';
+        document.getElementById('disconnectBtn').disabled = false;
+        setStatus(`已连接 ${snapshot.username}@${snapshot.host}:${snapshot.port} (gen #${snapshot.generation})`, 'ok');
+        switchTab('terminal');
+        term.clear();
+        term.focus();
+        await refreshSidebar();
+      } catch (err) {
+        if (err && (err.code === 'HOST_KEY_UNKNOWN' || err.code === 'HOST_KEY_MISMATCH') && err.details) {
+          setStatus(`等待确认主机指纹: ${err.details.host}:${err.details.port}`, 'warn');
+          openHostKeyModal(err.details, retryFn);
+        } else {
+          const msg = err?.message || JSON.stringify(err);
+          setStatus(`连接失败: ${msg}`, 'err');
+          term.writeln(`\r\n\x1b[31m[Connect Error] ${msg}\x1b[0m`);
+        }
+      } finally {
+        document.getElementById('connectBtn').disabled = false;
+      }
+    }
+
+    function connectSaved(conn) {
+      return runConnectFlow(
+        `${conn.username}@${conn.host}:${conn.port} (DPAPI 解密)`,
+        (onEvent) => invoke('connect_saved_connection', {
+          connectionId: conn.id,
+          cols: term.cols,
+          rows: term.rows,
+          onEvent,
+        }),
+        () => connectSaved(conn),
+      );
+    }
+
+    function connectAdhoc(request) {
+      return runConnectFlow(
+        `${request.username}@${request.host}:${request.port}`,
+        (onEvent) => invoke('ssh_connect', {
+          request: { ...request, cols: term.cols, rows: term.rows },
+          onEvent,
+        }),
+        () => connectAdhoc(request),
+      );
+    }
+
+    async function loadSftpDir(path) {
+      if (!activeSessionId || !invoke) return;
+      const tbody = document.getElementById('sftpRows');
+      tbody.innerHTML = '<tr><td colspan="4" style="color: var(--muted);">正在复用 SSH 会话加载 SFTP 目录...</td></tr>';
+      try {
+        const entries = await invoke('sftp_list_dir', { sessionId: activeSessionId, path });
+        if (entries.length > 0) {
+          const first = entries[0].path;
+          const idx = first.lastIndexOf('/');
+          currentSftpDir = idx > 0 ? first.slice(0, idx) : '/';
+        } else if (path) {
+          currentSftpDir = path;
+        }
+        document.getElementById('sftpPath').value = currentSftpDir;
+
+        tbody.innerHTML = '';
+        if (entries.length === 0) {
+          tbody.innerHTML = '<tr><td colspan="4" style="color: var(--muted);">(空目录)</td></tr>';
+          return;
+        }
+        for (const entry of entries) {
+          const tr = document.createElement('tr');
+          const nameCell = entry.isDir
+            ? `<span class="dir-link">📁 ${escapeHtml(entry.name)}</span>`
+            : `📄 ${escapeHtml(entry.name)}`;
+          const actionCell = entry.isDir
+            ? ''
+            : `<button class="xs dl-btn" type="button">流水线下载</button>`;
+          tr.innerHTML = `
+            <td>${nameCell}</td>
+            <td>${entry.isDir ? '-' : formatBytes(entry.size)}</td>
+            <td>${entry.isDir ? '目录' : entry.isSymlink ? '符号链接' : '文件'}</td>
+            <td>${actionCell}</td>
+          `;
+          if (entry.isDir) {
+            tr.querySelector('.dir-link').addEventListener('click', () => loadSftpDir(entry.path));
+          } else {
+            tr.querySelector('.dl-btn').addEventListener('click', () => startSftpDownload(entry));
+          }
+          tbody.appendChild(tr);
+        }
+        await refreshSidebar();
+      } catch (err) {
+        tbody.innerHTML = `<tr><td colspan="4" style="color: var(--danger);">加载失败: ${escapeHtml(err?.message || JSON.stringify(err))}</td></tr>`;
+      }
+    }
+
+    async function startSftpDownload(entry) {
+      if (!activeSessionId || !invoke || !Channel) return;
+      const transferId = `dl-${Date.now()}`;
+      activeTransferId = transferId;
+      const banner = document.getElementById('transferBanner');
+      const text = document.getElementById('transferText');
+      banner.classList.add('active');
+      text.textContent = `准备下载 ${entry.name} (${formatBytes(entry.size)})...`;
+
+      const onEvent = new Channel();
+      onEvent.onmessage = (ev) => {
+        if (!ev) return;
+        if (ev.kind === 'progress') {
+          const pct = ev.totalBytes > 0 ? Math.min(100, (ev.transferredBytes / ev.totalBytes) * 100).toFixed(1) : '100';
+          text.textContent = `下载 ${entry.name}: ${pct}% (${formatBytes(ev.transferredBytes)} / ${formatBytes(ev.totalBytes)}) · ${formatBytes(ev.bytesPerSec)}/s`;
+        } else if (ev.kind === 'completed') {
+          const secs = Math.max(ev.elapsedMs / 1000, 0.001);
+          text.textContent = `下载完成 ${entry.name} (${formatBytes(ev.totalBytes)}，耗时 ${ev.elapsedMs}ms，均速 ${formatBytes(Math.round(ev.totalBytes / secs))}/s)`;
+        } else if (ev.kind === 'cancelled') {
+          text.textContent = `已取消下载 ${entry.name}`;
+        } else if (ev.kind === 'failed') {
+          text.textContent = `下载失败: ${ev.message}`;
+        }
+      };
+
+      try {
+        await invoke('sftp_download', {
+          sessionId: activeSessionId,
+          transferId,
+          remotePath: entry.path,
+          localPath: null,
+          onEvent,
+        });
+        setStatus(`SFTP 下载完成：已保存到系统下载目录 (${entry.name})`, 'ok');
+      } catch (err) {
+        setStatus(`SFTP 传输结束: ${err?.message || JSON.stringify(err)}`, 'warn');
+      } finally {
+        if (activeTransferId === transferId) activeTransferId = null;
+      }
+    }
+
+    document.getElementById('sftpGoBtn').addEventListener('click', () => {
+      loadSftpDir(document.getElementById('sftpPath').value.trim());
+    });
+    document.getElementById('sftpPath').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') loadSftpDir(document.getElementById('sftpPath').value.trim());
+    });
+    document.getElementById('sftpUpBtn').addEventListener('click', () => {
+      if (!currentSftpDir || currentSftpDir === '/') return loadSftpDir('/');
+      const idx = currentSftpDir.lastIndexOf('/');
+      loadSftpDir(idx > 0 ? currentSftpDir.slice(0, idx) : '/');
+    });
+    document.getElementById('transferCancelBtn').addEventListener('click', () => {
+      if (activeTransferId && invoke) {
+        invoke('sftp_cancel_transfer', { transferId: activeTransferId }).catch(() => {});
+      }
+    });
+
+    function openHostKeyModal(details, retryFn) {
+      pendingHostKey = details;
+      pendingRetryAction = retryFn;
+      const isMismatch = details.unknown === false;
+      document.getElementById('hostKeyCard').className = isMismatch ? 'modal danger' : 'modal';
+      document.getElementById('hkTitle').textContent = isMismatch
+        ? '警告：远程主机指纹已变更！'
+        : '首次连接：确认主机指纹';
+      document.getElementById('hkDesc').textContent = isMismatch
+        ? `主机 ${details.host}:${details.port} 返回的公钥指纹与本地记录不一致，可能存在中间人攻击或服务器重装。`
+        : `主机 ${details.host}:${details.port} 尚未在本地记录。请核对以下 SHA-256 指纹后再决定是否信任。`;
+      document.getElementById('hkBox').textContent = isMismatch
+        ? `当前指纹: ${details.fingerprint}\n本地记录: ${details.existingFingerprint}`
+        : `SHA-256 指纹:\n${details.fingerprint}`;
+      document.getElementById('hostKeyModal').classList.add('open');
+    }
+
+    function closeHostKeyModal() {
+      document.getElementById('hostKeyModal').classList.remove('open');
+      pendingHostKey = null;
+      pendingRetryAction = null;
+    }
+
+    document.getElementById('connectForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      await connectAdhoc({
+        host: document.getElementById('host').value.trim(),
+        port: Number(document.getElementById('port').value) || 22,
+        username: document.getElementById('username').value.trim(),
+        password: document.getElementById('password').value || null,
+        privateKey: document.getElementById('privateKey').value.trim() || null,
+        passphrase: document.getElementById('passphrase').value || null,
+      });
+    });
+
+    document.getElementById('saveConnBtn').addEventListener('click', async () => {
+      if (!invoke) return;
+      const host = document.getElementById('host').value.trim();
+      const port = Number(document.getElementById('port').value) || 22;
+      const username = document.getElementById('username').value.trim();
+      const password = document.getElementById('password').value || '';
+      const privateKey = document.getElementById('privateKey').value.trim() || null;
+      if (!host || !username) {
+        setStatus('保存前请先填写 Host 和 Username', 'warn');
+        return;
+      }
+      const now = Date.now();
+      try {
+        await invoke('save_connection', {
+          connection: {
+            id: `conn-${now}`,
+            name: `${username}@${host}`,
+            host,
+            port,
+            username,
+            password,
+            privateKey,
+            createdAt: now,
+            updatedAt: now,
+          },
+        });
+        await refreshSidebar();
+        setStatus(`已使用 Windows DPAPI 加密保存 ${username}@${host}:${port}`, 'ok');
+      } catch (err) {
+        setStatus(`加密保存失败: ${err?.message || JSON.stringify(err)}`, 'err');
+      }
+    });
+
+    document.getElementById('disconnectBtn').addEventListener('click', async () => {
+      if (!activeSessionId || !invoke) return;
+      await invoke('ssh_close', { sessionId: activeSessionId });
+      activeSessionId = null;
+      document.getElementById('disconnectBtn').disabled = true;
+      setStatus('已主动断开连接');
+      await refreshSidebar();
+    });
+
+    document.getElementById('clearBtn').addEventListener('click', () => term.clear());
+    document.getElementById('hkCancelBtn').addEventListener('click', () => {
+      closeHostKeyModal();
+      setStatus('已拒绝未信任的主机指纹', 'err');
+    });
+    document.getElementById('hkTrustBtn').addEventListener('click', async () => {
+      if (!pendingHostKey || !pendingRetryAction || !invoke) return;
+      const details = pendingHostKey;
+      const retry = pendingRetryAction;
+      closeHostKeyModal();
+      await invoke('trust_host_key', {
+        host: details.host,
+        port: details.port,
+        fingerprint: details.fingerprint,
+      });
+      await refreshSidebar();
+      await retry();
+    });
+
+    refreshSidebar().catch((err) => {
+      setStatus(`初始化失败: ${err?.message || JSON.stringify(err)}`, 'err');
+    });
+  </script>
+</body>
+</html>

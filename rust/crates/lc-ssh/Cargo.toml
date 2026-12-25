@@ -1,0 +1,30 @@
+[package]
+name = "lc-ssh"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+base64.workspace = true
+bytes.workspace = true
+lc-protocol.workspace = true
+russh.workspace = true
+russh-sftp.workspace = true
+serde.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+rand = "0.10"
+tempfile.workspace = true
+
+[[bench]]
+name = "sftp_pipeline"
+harness = false
+
+[lints]
+workspace = true

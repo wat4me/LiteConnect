@@ -58,3 +58,12 @@ install.ps1
 # Isolated LiteConnect development profile
 .liteconnect-dev-data/
 
+# Rust workspace build artifacts
+rust/target/
+rust/apps/gpui-app/target/
+rust/apps/tauri-app/dist-vue/
+.vite-tauri-cache/
+*.rs.bk
+!rust/apps/tauri-app/dist/
+!rust/apps/tauri-app/dist/**
+

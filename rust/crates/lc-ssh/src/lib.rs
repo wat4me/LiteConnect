@@ -1,0 +1,17 @@
+pub mod client;
+pub mod host_key;
+pub mod monitor;
+pub mod registry;
+pub mod session_actor;
+pub mod sftp;
+
+pub use client::{SshDiagnoseResult, diagnose_connection};
+pub use host_key::{HostKeyReject, HostKeyStore, InMemoryHostKeyStore, verify_host_key};
+pub use monitor::{MonitorData, MonitorEventSink, MonitorService, measure_ssh_latency};
+pub use registry::{ExecOutput, RegisterSessionRequest, SessionHandle, SessionRegistry};
+pub use russh::{Channel as SshChannel, ChannelMsg as SshChannelMsg, client::Msg as SshClientMsg};
+pub use session_actor::{ActiveSession, SessionInput, TerminalEventSink};
+pub use sftp::{
+    NoopTransferSink, SftpClient, SftpEditorSaveResult, SftpEditorSnapshot, SftpFileStat,
+    TransferEventSink, TransferGuard, TransferTracker,
+};

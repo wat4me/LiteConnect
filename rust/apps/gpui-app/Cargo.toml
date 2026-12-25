@@ -1,0 +1,56 @@
+[workspace]
+
+[package]
+name = "liteconnect-gpui"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+rust-version = "1.95"
+
+[dependencies]
+anyhow = "1"
+async-channel = "2"
+base64 = "0.22"
+bytes = "1"
+dirs = "6"
+gpui = "0.3"
+gpui_platform = "0.3"
+lc-ai = { path = "../../crates/lc-ai" }
+lc-db = { path = "../../crates/lc-db" }
+lc-docker = { path = "../../crates/lc-docker" }
+lc-mcp = { path = "../../crates/lc-mcp" }
+lc-protocol = { path = "../../crates/lc-protocol" }
+lc-ssh = { path = "../../crates/lc-ssh" }
+lc-store = { path = "../../crates/lc-store" }
+serde_json = "1"
+sysinfo = { version = "0.33", default-features = false, features = ["system"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "fs"] }
+tokio-util = "0.7"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+vt100 = "0.18"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+
+[lints.rust]
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+must_use_candidate = "allow"

@@ -30,7 +30,13 @@
     "build": "npm run check:dependencies && npm run typecheck && npm run clean:electron && vite build && node scripts/copy-bash-wasm.mjs",
     "preview": "vite preview",
     "electron:dev": "vite",
-    "electron:build": "npm run build && node scripts/package-desktop.cjs"
+    "electron:build": "npm run build && node scripts/package-desktop.cjs",
+    "tauri:dev": "node scripts/tauri-dev.mjs",
+    "tauri:build": "node scripts/tauri-build.mjs",
+    "tauri:measure": "node scripts/tauri-measure.mjs",
+    "native:run": "cargo run --manifest-path rust/Cargo.toml --release -p liteconnect-native",
+    "gpui:dev": "cargo run --manifest-path rust/apps/gpui-app/Cargo.toml",
+    "gpui:run": "cargo run --manifest-path rust/apps/gpui-app/Cargo.toml --release"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.3",

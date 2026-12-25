@@ -1,0 +1,115 @@
+[workspace]
+resolver = "3"
+members = [
+  "crates/lc-protocol",
+  "crates/lc-store",
+  "crates/lc-ssh",
+  "crates/lc-docker",
+  "crates/lc-db",
+  "crates/lc-ai",
+  "crates/lc-mcp",
+  "apps/tauri-app",
+  "apps/native-app",
+]
+# Isolated lockfile so `gpui_platform 0.3` (`unicode-properties =0.1.3`) does not conflict with `eframe 0.38` (`^0.1.5`).
+exclude = ["apps/gpui-app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+authors = ["LiteConnect"]
+rust-version = "1.95"
+
+[workspace.dependencies]
+lc-protocol = { path = "crates/lc-protocol" }
+lc-store = { path = "crates/lc-store" }
+lc-ssh = { path = "crates/lc-ssh" }
+lc-docker = { path = "crates/lc-docker" }
+lc-db = { path = "crates/lc-db" }
+lc-ai = { path = "crates/lc-ai" }
+lc-mcp = { path = "crates/lc-mcp" }
+
+aes-gcm = "0.10"
+anyhow = "1"
+async-channel = "2"
+axum = "0.8"
+base64 = "0.22"
+bytes = "1"
+criterion = { version = "0.5", features = ["async_tokio"] }
+dirs = "6"
+eframe = { version = "0.38", default-features = false, features = [
+  "glow",
+  "default_fonts",
+  "clipboard",
+  "links",
+  "x11",
+  "wayland",
+] }
+futures-util = "0.3"
+gpui = "0.3"
+gpui_platform = "0.3"
+reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "native-tls"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+russh = { version = "0.66", default-features = false, features = [
+  "ring",
+  "flate2",
+  "cipher-aes-cbc",
+  "cipher-aes-ctr",
+  "cipher-aes-gcm",
+  "kex-dh",
+  "kex-ecdh",
+  "key-ecdsa",
+  "key-rsa",
+  "key-encryption",
+  "hash-sha1",
+] }
+russh-sftp = "4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+sqlx = { version = "0.8", default-features = false, features = [
+  "runtime-tokio",
+  "mysql",
+  "postgres",
+  "tls-rustls-ring-webpki",
+  "chrono",
+  "json",
+] }
+subtle = "2"
+sysinfo = { version = "0.33", default-features = false, features = ["system"] }
+tauri = { version = "2", features = [] }
+tauri-build = { version = "2", features = [] }
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "fs"] }
+tokio-util = "0.7"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+tree-sitter = "0.27"
+tree-sitter-bash = "0.25"
+uuid = { version = "1", features = ["v4", "serde"] }
+vt100 = "0.18"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+# Pragmatic allows for pedantic noise
+module_name_repetitions = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+must_use_candidate = "allow"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
