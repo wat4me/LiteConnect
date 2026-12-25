@@ -270,17 +270,9 @@ impl TextInput {
                 cx.stop_propagation();
                 cx.notify();
             }
-            _ => {
-                // Only stop propagation for plain printable characters that IME doesn't handle
-                // if `key_char` is present; let GPUI IME pipeline deliver text via `EntityInputHandler`.
-                if !ks.modifiers.control
-                    && !ks.modifiers.platform
-                    && !ks.modifiers.alt
-                    && ks.key_char.is_some()
-                {
-                    cx.stop_propagation();
-                }
-            }
+            // Leave printable keys unhandled. On Windows, consuming keydown prevents
+            // TranslateMessage from delivering text to EntityInputHandler.
+            _ => {}
         }
     }
 
