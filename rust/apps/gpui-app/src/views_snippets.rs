@@ -54,6 +54,7 @@ impl LiteConnectGpuiApp {
                     self.snippet_add_open,
                     icon_muted(),
                 )
+                .tooltip(crate::ui::make_tooltip("新建命令片段"))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.snippet_add_open = !this.snippet_add_open;
                     this.active_field = if this.snippet_add_open {

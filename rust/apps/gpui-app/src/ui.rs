@@ -1,10 +1,44 @@
 #![allow(dead_code)]
 
 use crate::theme::{
-    accent, accent_hover, accent_text, bg_active_pill, bg_hover, bg_panel, bg_tertiary,
+    accent, accent_hover, accent_text, bg_active_pill, bg_panel, bg_tertiary, border_color,
     border_subtle, text_primary, text_secondary,
 };
-use gpui::{Div, ElementId, Rgba, SharedString, Stateful, div, prelude::*, px, rgba, svg};
+use gpui::{
+    AnyView, App, Context, Div, ElementId, Render, Rgba, SharedString, Stateful, Window, div,
+    prelude::*, px, rgba, svg,
+};
+
+struct TooltipView {
+    text: SharedString,
+}
+
+impl Render for TooltipView {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(8.0))
+            .py(px(4.0))
+            .rounded(px(6.0))
+            .bg(bg_tertiary())
+            .border_1()
+            .border_color(border_color())
+            .shadow_md()
+            .text_size(px(11.0))
+            .text_color(text_primary())
+            .whitespace_nowrap()
+            .child(self.text.clone())
+    }
+}
+
+pub fn make_tooltip(
+    text: impl Into<SharedString>,
+) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let text: SharedString = text.into();
+    move |_window: &mut Window, cx: &mut App| {
+        let label = text.clone();
+        cx.new(move |_| TooltipView { text: label }).into()
+    }
+}
 
 pub fn icon_btn(
     id: impl Into<ElementId>,
@@ -23,8 +57,20 @@ pub fn icon_btn(
         .rounded(px(5.0))
         .cursor_pointer()
         .when(active, |d| d.bg(bg_active_pill()))
-        .hover(|s| s.bg(bg_hover()))
+        .hover(|s| s.bg(bg_active_pill()).text_color(text_primary()))
         .child(svg().path(icon_path).size(px(icon_size)).text_color(color))
+}
+
+pub fn icon_btn_tip(
+    id: impl Into<ElementId>,
+    icon_path: &'static str,
+    btn_size: f32,
+    icon_size: f32,
+    active: bool,
+    color: Rgba,
+    tooltip: impl Into<SharedString>,
+) -> Stateful<Div> {
+    icon_btn(id, icon_path, btn_size, icon_size, active, color).tooltip(make_tooltip(tooltip))
 }
 
 pub fn pill_btn(

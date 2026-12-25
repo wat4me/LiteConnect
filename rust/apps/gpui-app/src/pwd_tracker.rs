@@ -1,11 +1,28 @@
 use std::borrow::Cow;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 const MAX_OSC_BUF_LEN: usize = 4096;
 const MAX_LINE_BUF_LEN: usize = 4096;
 const MAX_PROMPT_LINE_LEN: usize = 512;
+const MAX_PROMPT_TAIL_LEN: usize = 1024;
+const PWD_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+const PWD_DRAIN_DURATION: Duration = Duration::from_millis(40);
+static PWD_PROBE_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug, Clone)]
+struct PwdProbe {
+    start_marker: String,
+    end_marker: String,
+    buffer: String,
+    started: bool,
+    expires_at: Instant,
+    suppress_only: bool,
+}
 
 /// Tracks a terminal session's current working directory from PTY output
-/// (OSC 7, OSC 0/2 titles, classic shell prompts) and user-typed `cd` commands.
+/// (OSC 7, OSC 0/2 titles, classic shell prompts), user-typed `cd` commands,
+/// and optional hidden interactive `pwd` probes.
 #[derive(Debug, Clone, Default)]
 pub struct TerminalPwdTracker {
     home_path: Option<String>,
@@ -13,7 +30,10 @@ pub struct TerminalPwdTracker {
     previous_pwd: Option<String>,
     shell_reports_pwd: bool,
     osc_buf: String,
+    prompt_tail: String,
     line_buf: String,
+    probe: Option<PwdProbe>,
+    drain_until: Option<Instant>,
 }
 
 impl TerminalPwdTracker {
@@ -27,11 +47,104 @@ impl TerminalPwdTracker {
             return;
         }
         let normalized = normalize_posix_path(trimmed);
-        self.home_path = Some(normalized.clone());
+        if self.home_path.is_none() {
+            self.home_path = Some(normalized.clone());
+        }
         if self.pwd.is_none() {
             self.pwd = Some(normalized.clone());
             self.previous_pwd = Some(normalized);
         }
+    }
+
+    pub fn home_path(&self) -> Option<&str> {
+        self.home_path.as_deref()
+    }
+
+    pub fn start_pwd_probe(&mut self) -> String {
+        let seq = PWD_PROBE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let token = format!("{seq:x}");
+        let start_marker = format!("__LITECONNECT_PWD_{token}_START__");
+        let end_marker = format!("__LITECONNECT_PWD_{token}_END__");
+        self.probe = Some(PwdProbe {
+            start_marker,
+            end_marker,
+            buffer: String::new(),
+            started: false,
+            expires_at: Instant::now() + PWD_PROBE_TIMEOUT,
+            suppress_only: false,
+        });
+        self.drain_until = None;
+        self.line_buf.clear();
+        format!(
+            "\x15_lssh_a=__LITECONNECT_; _lssh_b=PWD_{token}_; printf '\\n%s%sSTART__\\n' \"$_lssh_a\" \"$_lssh_b\"; pwd; printf '\\n%s%sEND__\\n' \"$_lssh_a\" \"$_lssh_b\"; unset _lssh_a _lssh_b\r"
+        )
+    }
+
+    /// Filters PTY output through any active hidden `pwd` probe state machine.
+    /// Returns `(visible_bytes_for_terminal, detected_pwd)`.
+    pub fn filter_pty_output(&mut self, bytes: &[u8]) -> (Vec<u8>, Option<String>) {
+        if let Some(until) = self.drain_until {
+            if Instant::now() < until {
+                return (Vec::new(), None);
+            }
+            self.drain_until = None;
+        }
+
+        let Some(mut probe) = self.probe.take() else {
+            return (bytes.to_vec(), None);
+        };
+
+        if Instant::now() >= probe.expires_at {
+            if !probe.suppress_only {
+                probe.suppress_only = true;
+                probe.expires_at = Instant::now() + PWD_PROBE_TIMEOUT;
+                // Keep suppressing late probe output if we already started seeing it,
+                // otherwise release timeout cleanly.
+                if probe.started {
+                    self.probe = Some(probe);
+                }
+            }
+            return (bytes.to_vec(), None);
+        }
+
+        let chunk = String::from_utf8_lossy(bytes);
+        probe.buffer.push_str(&chunk);
+
+        if !probe.started {
+            if let Some(start_idx) = probe.buffer.find(&probe.start_marker) {
+                probe.started = true;
+                let after_start = start_idx + probe.start_marker.len();
+                probe.buffer.drain(..after_start);
+            } else {
+                let hold = marker_prefix_holdback(&probe.buffer, &probe.start_marker);
+                if hold > 0 {
+                    let cut = probe.buffer.len() - hold;
+                    probe.buffer.drain(..cut);
+                } else {
+                    probe.buffer.clear();
+                }
+                self.probe = Some(probe);
+                return (Vec::new(), None);
+            }
+        }
+
+        if let Some(end_idx) = probe.buffer.find(&probe.end_marker) {
+            let inner = probe.buffer[..end_idx].to_owned();
+            let after = probe.buffer[end_idx + probe.end_marker.len()..].to_owned();
+            self.drain_until = Some(Instant::now() + PWD_DRAIN_DURATION);
+            let extracted = if probe.suppress_only {
+                None
+            } else {
+                extract_pwd_from_probe_output(&inner)
+            };
+            if let Some(ref pwd) = extracted {
+                let _ = self.apply_pwd(pwd.clone());
+            }
+            return (after.into_bytes(), extracted);
+        }
+
+        self.probe = Some(probe);
+        (Vec::new(), None)
     }
 
     pub fn current_pwd(&self) -> Option<&str> {
@@ -96,7 +209,16 @@ impl TerminalPwdTracker {
 
         if !self.shell_reports_pwd && !saw_osc_pwd {
             let stripped = strip_ansi_sequences(&chunk);
-            if let Some(path) = self.parse_prompt_pwd(&stripped)
+            self.prompt_tail.push_str(&stripped);
+            if self.prompt_tail.len() > MAX_PROMPT_TAIL_LEN {
+                let mut cut = self.prompt_tail.len() - MAX_PROMPT_TAIL_LEN;
+                while cut < self.prompt_tail.len() && !self.prompt_tail.is_char_boundary(cut) {
+                    cut += 1;
+                }
+                self.prompt_tail.drain(..cut);
+            }
+            let tail_snapshot = self.prompt_tail.clone();
+            if let Some(path) = self.parse_prompt_pwd(&tail_snapshot)
                 && self.apply_pwd(path.clone())
             {
                 changed_pwd = Some(path);
@@ -220,7 +342,18 @@ impl TerminalPwdTracker {
             let bracketed = user_start > 0 && before_at[..user_start].ends_with('[');
 
             let after_at = &body[at_idx + 1..];
-            let Some((host, raw_path)) = after_at.split_once(':') else {
+            let (host, raw_path) = if let Some((h, p)) = after_at.split_once(':') {
+                (h, p)
+            } else if let Some((h, p)) = after_at.split_once(' ') {
+                let p_trim = p.trim_start();
+                if p_trim.starts_with('/') || p_trim == "~" || p_trim.starts_with("~/")
+                    || (bracketed && (p_trim.starts_with("~]") || p_trim.starts_with("~/")))
+                {
+                    (h, p_trim)
+                } else {
+                    continue;
+                }
+            } else {
                 continue;
             };
             if host.is_empty()
@@ -457,6 +590,27 @@ fn skip_input_escape_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_
     } else if next == 'O' {
         let _ = chars.next();
     }
+}
+
+fn marker_prefix_holdback(text: &str, marker: &str) -> usize {
+    let max = text.len().min(marker.len().saturating_sub(1));
+    for n in (1..=max).rev() {
+        if text.is_char_boundary(text.len() - n) && marker.starts_with(&text[text.len() - n..]) {
+            return n;
+        }
+    }
+    0
+}
+
+fn extract_pwd_from_probe_output(output: &str) -> Option<String> {
+    let stripped = strip_ansi_sequences(output).replace('\r', "\n");
+    for line in stripped.lines().rev() {
+        let trimmed = line.trim();
+        if is_absolute_posix(trimmed) {
+            return Some(normalize_posix_path(trimmed));
+        }
+    }
+    None
 }
 
 fn resolve_cd_target(
@@ -741,5 +895,62 @@ mod tests {
                 .as_deref(),
             Some("/etc/nginx")
         );
+    }
+
+    #[test]
+    fn init_home_does_not_overwrite_existing_home() {
+        let mut tracker = TerminalPwdTracker::new();
+        tracker.init_home("/home/ubuntu");
+        tracker.init_home("/var/log");
+        assert_eq!(tracker.home_path(), Some("/home/ubuntu"));
+        assert_eq!(
+            tracker.feed_user_input(b"cd ~\r").as_deref(),
+            Some("/home/ubuntu")
+        );
+    }
+
+    #[test]
+    fn tracks_split_chunk_and_bracketed_space_prompts() {
+        let mut tracker = TerminalPwdTracker::new();
+        tracker.init_home("/home/ops");
+
+        assert!(tracker.feed_pty_output(b"[root@ecs-01 ").is_none());
+        assert_eq!(
+            tracker.feed_pty_output(b"/opt/app]# ").as_deref(),
+            Some("/opt/app")
+        );
+
+        assert!(tracker.feed_pty_output(b"ops@host:").is_none());
+        assert_eq!(
+            tracker.feed_pty_output(b"~/logs$ ").as_deref(),
+            Some("/home/ops/logs")
+        );
+    }
+
+    #[test]
+    fn filters_hidden_pwd_probe_and_extracts_path() {
+        let mut tracker = TerminalPwdTracker::new();
+        let cmd = tracker.start_pwd_probe();
+        assert!(cmd.contains("pwd;"));
+        let token = cmd
+            .split("PWD_")
+            .nth(1)
+            .and_then(|s| s.split('_').next())
+            .unwrap_or("");
+        let start = format!("__LITECONNECT_PWD_{token}_START__");
+        let end = format!("__LITECONNECT_PWD_{token}_END__");
+
+        let (vis1, pwd1) = tracker.filter_pty_output(format!("echo {start}").as_bytes());
+        assert_eq!(vis1, [] as [u8; 0]);
+        assert!(pwd1.is_none());
+
+        let (vis2, pwd2) = tracker.filter_pty_output(b"\r\n/srv/www/app\r\n");
+        assert_eq!(vis2, [] as [u8; 0]);
+        assert!(pwd2.is_none());
+
+        let (vis3, pwd3) = tracker.filter_pty_output(format!("{end}\r\nroot@host:/# ").as_bytes());
+        assert_eq!(pwd3.as_deref(), Some("/srv/www/app"));
+        assert_eq!(tracker.current_pwd(), Some("/srv/www/app"));
+        assert_eq!(String::from_utf8_lossy(&vis3), "\r\nroot@host:/# ");
     }
 }

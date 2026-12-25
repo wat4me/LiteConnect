@@ -384,6 +384,7 @@ impl LiteConnectGpuiApp {
                         false,
                         text_secondary(),
                     )
+                    .tooltip(crate::ui::make_tooltip("清空搜索"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         cx.stop_propagation();
                         this.db_ui.nav_search.clear();
@@ -572,6 +573,7 @@ impl LiteConnectGpuiApp {
                                 false,
                                 warning(),
                             )
+                            .tooltip(crate::ui::make_tooltip("断开连接"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.disconnect_active_db();
@@ -588,6 +590,7 @@ impl LiteConnectGpuiApp {
                             false,
                             icon_muted(),
                         )
+                        .tooltip(crate::ui::make_tooltip("编辑连接"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.db_ui.modal = DbConnectionModal {
@@ -760,6 +763,7 @@ impl LiteConnectGpuiApp {
                                 false,
                                 icon_muted(),
                             )
+                            .tooltip(crate::ui::make_tooltip("刷新表列表"))
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
                                     cx.stop_propagation();
@@ -1283,6 +1287,7 @@ impl LiteConnectGpuiApp {
                                         false,
                                         text_secondary(),
                                     )
+                                    .tooltip(crate::ui::make_tooltip("清空筛选"))
                                     .on_click(cx.listener(
                                         |this, _, _, cx| {
                                             cx.stop_propagation();

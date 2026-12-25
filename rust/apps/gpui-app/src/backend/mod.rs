@@ -67,6 +67,13 @@ impl Default for AiProviderProfile {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SftpLoadSource {
+    Initial,
+    Manual,
+    Follow,
+}
+
 #[derive(Debug)]
 pub enum UiEvent {
     SshConnected {
@@ -101,6 +108,7 @@ pub enum UiEvent {
         session_id: SessionId,
         target_dir: String,
         listings: Vec<(String, Vec<SftpEntry>)>,
+        source: SftpLoadSource,
     },
     TransferStarted {
         id: String,

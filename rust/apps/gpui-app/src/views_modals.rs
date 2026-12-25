@@ -285,7 +285,7 @@ impl LiteConnectGpuiApp {
                     })
                     .child({
                         let mut swatch_row = div().flex().items_center().gap(px(7.0));
-                        for (ci, &(tag_id, _label, hex)) in COLOR_TAG_SWATCHES.iter().enumerate() {
+                        for (ci, &(tag_id, tag_label, hex)) in COLOR_TAG_SWATCHES.iter().enumerate() {
                             let is_sel = self.conn_modal.color_tag == tag_id;
                             swatch_row = swatch_row.child(
                                 div()
@@ -300,6 +300,7 @@ impl LiteConnectGpuiApp {
                                         border_subtle()
                                     })
                                     .cursor_pointer()
+                                    .tooltip(crate::ui::make_tooltip(tag_label))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         tag_id.clone_into(&mut this.conn_modal.color_tag);
                                         cx.notify();

@@ -1,5 +1,6 @@
 use super::{
-    GpuiBackend, GpuiMonitorSink, GpuiTerminalSink, GpuiTransferSink, PendingHostKey, UiEvent,
+    GpuiBackend, GpuiMonitorSink, GpuiTerminalSink, GpuiTransferSink, PendingHostKey,
+    SftpLoadSource, UiEvent,
 };
 use bytes::Bytes;
 use lc_protocol::{
@@ -275,10 +276,11 @@ impl GpuiBackend {
     pub fn load_sftp_path_chain(&self, session_id: SessionId, path: String) {
         let ssh = self.ssh.clone();
         let tx = self.ui_tx.clone();
+        let is_initial = path.trim().is_empty();
         self.rt.spawn(async move {
             match ssh.open_sftp(session_id.clone()).await {
                 Ok(sftp) => {
-                    let raw = if path.trim().is_empty() {
+                    let raw = if is_initial {
                         sftp.realpath(".").await.unwrap_or_else(|_| "/".to_owned())
                     } else {
                         path
@@ -290,6 +292,11 @@ impl GpuiBackend {
                                 session_id,
                                 target_dir: resolved,
                                 listings,
+                                source: if is_initial {
+                                    SftpLoadSource::Initial
+                                } else {
+                                    SftpLoadSource::Manual
+                                },
                             });
                         }
                         Err(message) => {
@@ -328,6 +335,7 @@ impl GpuiBackend {
                                 session_id,
                                 target_dir: resolved.clone(),
                                 listings,
+                                source: SftpLoadSource::Follow,
                             });
                             let _ = tx.try_send(UiEvent::StatusNotice(format!(
                                 "已定位到终端目录：{resolved}"
@@ -359,14 +367,20 @@ impl GpuiBackend {
             let Ok(sftp) = ssh.open_sftp(session_id.clone()).await else {
                 return;
             };
-            if sftp.list_dir(&normalized).await.is_err() {
+            let target = sftp
+                .realpath(&normalized)
+                .await
+                .map(|p| normalize_sftp_path(&p))
+                .unwrap_or(normalized);
+            if sftp.list_dir(&target).await.is_err() {
                 return;
             }
-            if let Ok((resolved, listings)) = load_sftp_chain_listings(&sftp, &normalized).await {
+            if let Ok((resolved, listings)) = load_sftp_chain_listings(&sftp, &target).await {
                 let _ = tx.try_send(UiEvent::SftpPathChainLoaded {
                     session_id,
                     target_dir: resolved,
                     listings,
+                    source: SftpLoadSource::Follow,
                 });
             }
         });
@@ -410,6 +424,7 @@ impl GpuiBackend {
                                 session_id,
                                 target_dir: resolved,
                                 listings,
+                                source: SftpLoadSource::Manual,
                             });
                             let _ = tx.try_send(UiEvent::StatusNotice("已刷新目录".to_owned()));
                         }
@@ -833,6 +848,159 @@ impl GpuiBackend {
                     });
                 }
             }
+        });
+    }
+
+    pub fn upload_sftp_folder(
+        &self,
+        session_id: SessionId,
+        remote_parent: String,
+        local_dir: PathBuf,
+    ) {
+        let ssh = self.ssh.clone();
+        let transfers = self.transfers.clone();
+        let tx = self.ui_tx.clone();
+        let root_name = local_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("folder")
+            .to_owned();
+        let remote_root = format!("{}/{}", remote_parent.trim_end_matches('/'), root_name);
+
+        self.rt.spawn(async move {
+            let Ok(sftp) = ssh.open_sftp(session_id.clone()).await else {
+                let _ = tx.try_send(UiEvent::SftpError {
+                    message: "无法打开 SFTP 通道".to_owned(),
+                });
+                return;
+            };
+            let _ = sftp.mkdir(&remote_root).await;
+            let mut dirs_to_walk = vec![(local_dir, remote_root.clone())];
+            let mut uploaded_files = 0usize;
+            while let Some((cur_local, cur_remote)) = dirs_to_walk.pop() {
+                let Ok(read_dir) = std::fs::read_dir(&cur_local) else {
+                    continue;
+                };
+                for item in read_dir.flatten() {
+                    let path = item.path();
+                    let Some(name) = path.file_name().and_then(|n| n.to_str()).map(str::to_owned)
+                    else {
+                        continue;
+                    };
+                    let remote_target = format!("{}/{}", cur_remote.trim_end_matches('/'), name);
+                    if path.is_dir() {
+                        let _ = sftp.mkdir(&remote_target).await;
+                        dirs_to_walk.push((path, remote_target));
+                    } else if path.is_file() {
+                        let transfer_id = format!("ul-{}", uuid::Uuid::new_v4());
+                        let _ = tx.try_send(UiEvent::TransferStarted {
+                            id: transfer_id.clone(),
+                            is_upload: true,
+                            file_name: format!("{root_name}/{name}"),
+                            local_path: path.display().to_string(),
+                        });
+                        let (cancel, _guard) = transfers.register(transfer_id.clone());
+                        let sink: Arc<dyn TransferEventSink> =
+                            Arc::new(GpuiTransferSink { tx: tx.clone() });
+                        if sftp
+                            .pipelined_upload(
+                                &transfer_id,
+                                &path,
+                                &remote_target,
+                                TransferOptions::default(),
+                                cancel,
+                                sink,
+                            )
+                            .await
+                            .is_ok()
+                        {
+                            uploaded_files += 1;
+                        }
+                    }
+                }
+            }
+            let _ = tx.try_send(UiEvent::StatusNotice(format!(
+                "文件夹 {root_name} 上传完成（共 {uploaded_files} 个文件）"
+            )));
+            if let Ok(entries) = sftp.list_dir(&remote_parent).await {
+                let _ = tx.try_send(UiEvent::SftpEntries {
+                    session_id,
+                    dir: remote_parent,
+                    entries,
+                });
+            }
+        });
+    }
+
+    pub fn download_sftp_folder(
+        &self,
+        session_id: SessionId,
+        remote_dir: String,
+        local_parent_dir: &std::path::Path,
+    ) {
+        let ssh = self.ssh.clone();
+        let transfers = self.transfers.clone();
+        let tx = self.ui_tx.clone();
+        let root_name = remote_dir
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("folder")
+            .to_owned();
+        let local_root = local_parent_dir.join(&root_name);
+
+        self.rt.spawn(async move {
+            let Ok(sftp) = ssh.open_sftp(session_id).await else {
+                let _ = tx.try_send(UiEvent::SftpError {
+                    message: "无法打开 SFTP 通道".to_owned(),
+                });
+                return;
+            };
+            let _ = std::fs::create_dir_all(&local_root);
+            let mut dirs_to_walk = vec![(remote_dir, local_root.clone())];
+            let mut downloaded_files = 0usize;
+            while let Some((cur_remote, cur_local)) = dirs_to_walk.pop() {
+                let Ok(entries) = sftp.list_dir(&cur_remote).await else {
+                    continue;
+                };
+                for entry in entries {
+                    let child_local = cur_local.join(&entry.name);
+                    if entry.is_dir {
+                        let _ = std::fs::create_dir_all(&child_local);
+                        dirs_to_walk.push((entry.path, child_local));
+                    } else {
+                        let transfer_id = format!("dl-{}", uuid::Uuid::new_v4());
+                        let _ = tx.try_send(UiEvent::TransferStarted {
+                            id: transfer_id.clone(),
+                            is_upload: false,
+                            file_name: format!("{root_name}/{}", entry.name),
+                            local_path: child_local.display().to_string(),
+                        });
+                        let (cancel, _guard) = transfers.register(transfer_id.clone());
+                        let sink: Arc<dyn TransferEventSink> =
+                            Arc::new(GpuiTransferSink { tx: tx.clone() });
+                        if sftp
+                            .pipelined_download(
+                                &transfer_id,
+                                &entry.path,
+                                &child_local,
+                                TransferOptions::default(),
+                                cancel,
+                                sink,
+                            )
+                            .await
+                            .is_ok()
+                        {
+                            downloaded_files += 1;
+                        }
+                    }
+                }
+            }
+            let _ = tx.try_send(UiEvent::StatusNotice(format!(
+                "文件夹 {root_name} 下载完成（共 {downloaded_files} 个文件）"
+            )));
         });
     }
 

@@ -99,6 +99,14 @@ impl GpuiBackend {
         }
     }
 
+    pub fn load_sftp_global_bookmarks(&self) -> Vec<String> {
+        self.load_sftp_bookmarks("__global__")
+    }
+
+    pub fn save_sftp_global_bookmarks(&self, paths: &[String]) {
+        self.save_sftp_bookmarks("__global__", paths);
+    }
+
     // --- Preferences, Known Hosts & Snippets persistence ---
 
     pub fn load_preferences(&self) -> AppPreferences {

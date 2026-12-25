@@ -1,9 +1,10 @@
 use crate::app::{ActiveInputField, LiteConnectGpuiApp, fmt_bytes};
 use crate::theme::{
-    accent, accent_hover, accent_text, bg_active_pill, bg_hover, bg_primary, bg_secondary,
-    bg_tertiary, border_color, border_subtle, danger, file_code, file_folder, icon_muted, success,
-    text_primary, text_secondary, warning,
+    accent, accent_hover, accent_text, bg_active_pill, bg_hover, bg_panel, bg_primary,
+    bg_secondary, bg_tertiary, border_color, border_subtle, danger, file_code, file_folder,
+    icon_muted, success, text_primary, text_secondary, warning,
 };
+use crate::ui::make_tooltip;
 use gpui::{
     Context, ExternalPaths, Hsla, MouseButton, MouseDownEvent, PathPromptOptions, Pixels, Point,
     SharedString, div, prelude::*, px, rgb, svg, transparent_black,
@@ -68,6 +69,14 @@ pub struct SftpPropertiesModal {
     pub parent_dir: String,
     pub entry: SftpEntry,
     pub mode_bits: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct SftpDirSyncModal {
+    pub session_id: SessionId,
+    pub remote_dir: String,
+    pub local_dir: String,
+    pub upload: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -220,10 +229,18 @@ impl LiteConnectGpuiApp {
                 .into_any_element();
         }
 
+        let more_menu = if self.sftp_more_menu_open {
+            Some(
+                Self::render_sftp_more_menu(idx, &sid, &cur_dir, cx)
+                    .into_any_element(),
+            )
+        } else {
+            None
+        };
         let path_bar = self.render_sftp_path_bar(idx, &sid, &cur_dir, cx);
         let bookmarks_bar = if self.sftp_bookmarks_open {
             Some(
-                self.render_sftp_bookmarks_panel(idx, &sid, cx)
+                self.render_sftp_bookmarks_panel(idx, &sid, &cur_dir, cx)
                     .into_any_element(),
             )
         } else {
@@ -248,6 +265,7 @@ impl LiteConnectGpuiApp {
             .size_full()
             .gap(px(6.0))
             .child(toolbar)
+            .children(more_menu)
             .child(path_bar)
             .children(bookmarks_bar)
             .children(search_bar)
@@ -378,7 +396,8 @@ impl LiteConnectGpuiApp {
                             .size(px(24.0))
                             .rounded(px(5.0))
                             .cursor_pointer()
-                            .hover(|s| s.bg(bg_hover()))
+                            .hover(|s| s.bg(bg_active_pill()))
+                            .tooltip(make_tooltip("定位到终端当前目录"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.sftp_tab = SftpSidebarTab::Files;
                                 this.sftp_locate_terminal_cwd(idx);
@@ -401,7 +420,8 @@ impl LiteConnectGpuiApp {
                             .size(px(24.0))
                             .rounded(px(5.0))
                             .cursor_pointer()
-                            .hover(|s| s.bg(bg_hover()))
+                            .hover(|s| s.bg(bg_active_pill()))
+                            .tooltip(make_tooltip("刷新目录"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.sftp_tab = SftpSidebarTab::Files;
                                 this.sftp_refresh_tree(idx);
@@ -424,7 +444,8 @@ impl LiteConnectGpuiApp {
                             .size(px(24.0))
                             .rounded(px(5.0))
                             .cursor_pointer()
-                            .hover(|s| s.bg(bg_hover()))
+                            .hover(|s| s.bg(bg_active_pill()))
+                            .tooltip(make_tooltip("折叠其他目录"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.sftp_tab = SftpSidebarTab::Files;
                                 this.sftp_collapse_other_dirs(idx);
@@ -448,7 +469,8 @@ impl LiteConnectGpuiApp {
                             .rounded(px(5.0))
                             .cursor_pointer()
                             .when(self.sftp_search_open, |d| d.bg(bg_active_pill()))
-                            .hover(|s| s.bg(bg_hover()))
+                            .hover(|s| s.bg(bg_active_pill()))
+                            .tooltip(make_tooltip("筛选文件"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.sftp_tab = SftpSidebarTab::Files;
                                 this.sftp_search_open = !this.sftp_search_open;
@@ -484,7 +506,8 @@ impl LiteConnectGpuiApp {
                             .when(in_transfers || active_transfers > 0, |d| {
                                 d.bg(bg_active_pill())
                             })
-                            .hover(|s| s.bg(bg_hover()))
+                            .hover(|s| s.bg(bg_active_pill()))
+                            .tooltip(make_tooltip("传输列表"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.sftp_tab = if this.sftp_tab == SftpSidebarTab::Transfers {
                                     SftpSidebarTab::Files
@@ -528,7 +551,8 @@ impl LiteConnectGpuiApp {
                             .size(px(24.0))
                             .rounded(px(5.0))
                             .cursor_pointer()
-                            .hover(|s| s.bg(bg_hover()))
+                            .hover(|s| s.bg(bg_active_pill()))
+                            .tooltip(make_tooltip("上传文件"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let rx = cx.prompt_for_paths(PathPromptOptions {
                                     files: true,
@@ -574,7 +598,8 @@ impl LiteConnectGpuiApp {
                             .rounded(px(5.0))
                             .cursor_pointer()
                             .when(self.sftp_mkdir_open, |d| d.bg(bg_active_pill()))
-                            .hover(|s| s.bg(bg_hover()))
+                            .hover(|s| s.bg(bg_active_pill()))
+                            .tooltip(make_tooltip("新建文件夹"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.sftp_tab = SftpSidebarTab::Files;
                                 this.sftp_mkdir_open = !this.sftp_mkdir_open;
@@ -637,7 +662,12 @@ impl LiteConnectGpuiApp {
                             .when(follow_on, |d| {
                                 d.bg(bg_active_pill()).border_1().border_color(accent())
                             })
-                            .hover(|s| s.bg(bg_hover()))
+                            .hover(|s| s.bg(bg_active_pill()))
+                            .tooltip(make_tooltip(if follow_on {
+                                "自动跟随终端目录（已开启）"
+                            } else {
+                                "自动跟随终端目录（已关闭）"
+                            }))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let toggled = this.sessions.get_mut(idx).map(|sess| {
                                     sess.sftp_follow_cwd = !sess.sftp_follow_cwd;
@@ -662,8 +692,151 @@ impl LiteConnectGpuiApp {
                                     .size(px(14.0))
                                     .text_color(if follow_on { accent() } else { icon_muted() }),
                             ),
+                    )
+                    .child(
+                        div()
+                            .id("sftp-tb-more")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(24.0))
+                            .rounded(px(5.0))
+                            .cursor_pointer()
+                            .when(self.sftp_more_menu_open, |d| d.bg(bg_active_pill()))
+                            .hover(|s| s.bg(bg_active_pill()))
+                            .tooltip(make_tooltip("更多操作"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.sftp_more_menu_open = !this.sftp_more_menu_open;
+                                cx.notify();
+                            }))
+                            .child(
+                                svg()
+                                    .path("icons/more.svg")
+                                    .size(px(14.0))
+                                    .text_color(if self.sftp_more_menu_open {
+                                        accent()
+                                    } else {
+                                        icon_muted()
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("sftp-tb-close")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(22.0))
+                            .rounded(px(5.0))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(bg_active_pill()))
+                            .tooltip(make_tooltip("关闭侧边栏"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.sftp_more_menu_open = false;
+                                this.close_dock_panel();
+                                cx.notify();
+                            }))
+                            .child(
+                                svg()
+                                    .path("icons/close.svg")
+                                    .size(px(12.0))
+                                    .text_color(icon_muted()),
+                            ),
                     ),
             )
+    }
+
+    fn render_sftp_more_menu(
+        idx: usize,
+        sid: &SessionId,
+        cur_dir: &str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let sid_up = sid.clone();
+        let dir_up = cur_dir.to_owned();
+        let sid_sync = sid.clone();
+        let dir_sync = cur_dir.to_owned();
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .p(px(4.0))
+            .rounded(px(7.0))
+            .bg(bg_secondary())
+            .border_1()
+            .border_color(border_color())
+            .child(Self::ctx_menu_btn(
+                "sftp-more-collapse",
+                "icons/list-collapse.svg",
+                "折叠其他目录",
+                false,
+                cx.listener(move |this, _, _, cx| {
+                    this.sftp_more_menu_open = false;
+                    this.sftp_collapse_other_dirs(idx);
+                    cx.notify();
+                }),
+            ))
+            .child(Self::ctx_menu_btn(
+                "sftp-more-upload-folder",
+                "icons/folder-up.svg",
+                "上传文件夹…",
+                false,
+                cx.listener(move |this, _, _, cx| {
+                    this.sftp_more_menu_open = false;
+                    let rx = cx.prompt_for_paths(PathPromptOptions {
+                        files: false,
+                        directories: true,
+                        multiple: false,
+                        prompt: Some("选择要上传的本地文件夹".into()),
+                    });
+                    let backend = Arc::clone(&this.backend);
+                    let sid_c = sid_up.clone();
+                    let dir_c = dir_up.clone();
+                    cx.spawn(async move |entity, cx| {
+                        if let Ok(Ok(Some(mut dirs))) = rx.await
+                            && let Some(local_dir) = dirs.pop()
+                        {
+                            backend.upload_sftp_folder(sid_c, dir_c, local_dir);
+                            let _ = entity.update(cx, |app, cx| {
+                                app.sftp_tab = SftpSidebarTab::Transfers;
+                                app.sftp_transfer_dir = TransferDirFilter::Upload;
+                                "正在上传文件夹…".clone_into(&mut app.status_line);
+                                cx.notify();
+                            });
+                        }
+                    })
+                    .detach();
+                    cx.notify();
+                }),
+            ))
+            .child(Self::ctx_menu_btn(
+                "sftp-more-dir-sync",
+                "icons/folder-sync.svg",
+                "目录同步…",
+                false,
+                cx.listener(move |this, _, _, cx| {
+                    this.sftp_more_menu_open = false;
+                    this.sftp_dir_sync_modal = Some(SftpDirSyncModal {
+                        session_id: sid_sync.clone(),
+                        remote_dir: dir_sync.clone(),
+                        local_dir: String::new(),
+                        upload: true,
+                    });
+                    cx.notify();
+                }),
+            ))
+            .child(Self::ctx_menu_btn(
+                "sftp-more-query-cwd",
+                "icons/terminal.svg",
+                "查询终端当前目录",
+                false,
+                cx.listener(move |this, _, _, cx| {
+                    this.sftp_more_menu_open = false;
+                    this.sftp_query_terminal_cwd(idx);
+                    cx.notify();
+                }),
+            ))
     }
 
     #[allow(clippy::too_many_lines)]
@@ -846,7 +1019,8 @@ impl LiteConnectGpuiApp {
                     .size(px(20.0))
                     .rounded(px(4.0))
                     .cursor_pointer()
-                    .hover(|s| s.bg(bg_hover()))
+                    .hover(|s| s.bg(bg_active_pill()))
+                    .tooltip(make_tooltip("编辑路径"))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.sftp_path_editing = !this.sftp_path_editing;
                         if this.sftp_path_editing {
@@ -878,7 +1052,12 @@ impl LiteConnectGpuiApp {
                     .size(px(20.0))
                     .rounded(px(4.0))
                     .cursor_pointer()
-                    .hover(|s| s.bg(bg_hover()))
+                    .hover(|s| s.bg(bg_active_pill()))
+                    .tooltip(make_tooltip(if is_bookmarked {
+                        "取消收藏当前目录"
+                    } else {
+                        "收藏当前目录"
+                    }))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.toggle_sftp_bookmark(idx, &dir_for_bm);
                         cx.notify();
@@ -909,7 +1088,8 @@ impl LiteConnectGpuiApp {
                     .rounded(px(4.0))
                     .cursor_pointer()
                     .when(self.sftp_bookmarks_open, |d| d.bg(bg_active_pill()))
-                    .hover(|s| s.bg(bg_hover()))
+                    .hover(|s| s.bg(bg_active_pill()))
+                    .tooltip(make_tooltip("目录书签"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.sftp_bookmarks_open = !this.sftp_bookmarks_open;
                         cx.notify();
@@ -923,20 +1103,26 @@ impl LiteConnectGpuiApp {
             )
     }
 
+    #[allow(clippy::too_many_lines)]
     fn render_sftp_bookmarks_panel(
         &self,
         idx: usize,
         sid: &SessionId,
+        cur_dir: &str,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let bookmarks: &[String] = self
             .sessions
             .get(idx)
             .map_or(&[], |s| s.sftp_bookmarks.as_slice());
+        let global_bookmarks = &self.sftp_global_bookmarks;
+        let cur_in_global = global_bookmarks.iter().any(|b| b == cur_dir);
+        let dir_for_global = cur_dir.to_owned();
+
         let mut box_el = div()
             .flex()
             .flex_col()
-            .gap(px(3.0))
+            .gap(px(4.0))
             .p(px(6.0))
             .rounded(px(6.0))
             .bg(bg_secondary())
@@ -944,17 +1130,50 @@ impl LiteConnectGpuiApp {
             .border_color(border_color())
             .child(
                 div()
-                    .text_size(px(10.5))
-                    .text_color(text_secondary())
-                    .child("常用目录书签"),
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(text_secondary())
+                            .child("当前连接书签"),
+                    )
+                    .child(
+                        div()
+                            .id("sftp-bm-add-global")
+                            .px(px(5.0))
+                            .py(px(1.0))
+                            .rounded(px(4.0))
+                            .bg(bg_tertiary())
+                            .hover(|s| s.bg(bg_active_pill()))
+                            .cursor_pointer()
+                            .text_size(px(10.0))
+                            .text_color(accent())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if this.sftp_global_bookmarks.iter().any(|b| b == &dir_for_global) {
+                                    this.sftp_global_bookmarks.retain(|b| b != &dir_for_global);
+                                } else {
+                                    this.sftp_global_bookmarks.push(dir_for_global.clone());
+                                }
+                                this.backend
+                                    .save_sftp_global_bookmarks(&this.sftp_global_bookmarks);
+                                cx.notify();
+                            }))
+                            .child(if cur_in_global {
+                                "移出全局"
+                            } else {
+                                "+ 全局收藏"
+                            }),
+                    ),
             );
         if bookmarks.is_empty() {
             box_el = box_el.child(
                 div()
-                    .py(px(6.0))
+                    .py(px(3.0))
                     .text_size(px(11.0))
                     .text_color(text_secondary())
-                    .child("暂无书签，点击路径栏星标收藏当前目录。"),
+                    .child("暂无当前连接书签，点击路径栏星标收藏。"),
             );
         } else {
             for (bi, path) in bookmarks.iter().enumerate() {
@@ -999,6 +1218,66 @@ impl LiteConnectGpuiApp {
                                 .hover(|s| s.text_color(danger()))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.toggle_sftp_bookmark(idx, &p_del);
+                                    cx.notify();
+                                }))
+                                .child("×"),
+                        ),
+                );
+            }
+        }
+        if !global_bookmarks.is_empty() {
+            box_el = box_el
+                .child(div().my(px(2.0)).h(px(1.0)).w_full().bg(border_subtle()))
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(text_secondary())
+                        .child("全局书签"),
+                );
+            for (gi, path) in global_bookmarks.iter().enumerate() {
+                let p_open = path.clone();
+                let p_del = path.clone();
+                let sid_open = sid.clone();
+                box_el = box_el.child(
+                    div()
+                        .id(("sftp-gbm-item", gi))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .px(px(6.0))
+                        .py(px(3.0))
+                        .rounded(px(4.0))
+                        .hover(|s| s.bg(bg_hover()))
+                        .child(
+                            div()
+                                .id(("sftp-gbm-go", gi))
+                                .flex_1()
+                                .cursor_pointer()
+                                .font_family("Cascadia Mono")
+                                .text_size(px(11.0))
+                                .text_color(accent())
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.sftp_bookmarks_open = false;
+                                    this.backend
+                                        .load_sftp_path_chain(sid_open.clone(), p_open.clone());
+                                    cx.notify();
+                                }))
+                                .child(path.clone()),
+                        )
+                        .child(
+                            div()
+                                .id(("sftp-gbm-del", gi))
+                                .px(px(4.0))
+                                .cursor_pointer()
+                                .text_size(px(11.0))
+                                .text_color(text_secondary())
+                                .hover(|s| s.text_color(danger()))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.sftp_global_bookmarks.retain(|b| b != &p_del);
+                                    this.backend
+                                        .save_sftp_global_bookmarks(&this.sftp_global_bookmarks);
                                     cx.notify();
                                 }))
                                 .child("×"),
@@ -1123,7 +1402,14 @@ impl LiteConnectGpuiApp {
             .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
                 let mut uploaded = 0usize;
                 for p in paths.paths() {
-                    if p.is_file() {
+                    if p.is_dir() {
+                        this.backend.upload_sftp_folder(
+                            drop_sid_cur.clone(),
+                            drop_target_cur.clone(),
+                            p.clone(),
+                        );
+                        uploaded += 1;
+                    } else if p.is_file() {
                         this.backend.upload_sftp_file(
                             drop_sid_cur.clone(),
                             drop_target_cur.clone(),
@@ -1133,7 +1419,7 @@ impl LiteConnectGpuiApp {
                     }
                 }
                 if uploaded > 0 {
-                    this.status_line = format!("正在上传拖入的 {uploaded} 个文件…");
+                    this.status_line = format!("正在上传拖入的 {uploaded} 个项目…");
                     cx.notify();
                 }
             }));
@@ -1342,7 +1628,14 @@ impl LiteConnectGpuiApp {
                                     cx.stop_propagation();
                                     let mut uploaded = 0usize;
                                     for p in paths.paths() {
-                                        if p.is_file() {
+                                        if p.is_dir() {
+                                            this.backend.upload_sftp_folder(
+                                                sid_drop_dir.clone(),
+                                                target_drop_dir.clone(),
+                                                p.clone(),
+                                            );
+                                            uploaded += 1;
+                                        } else if p.is_file() {
                                             this.backend.upload_sftp_file(
                                                 sid_drop_dir.clone(),
                                                 target_drop_dir.clone(),
@@ -1353,7 +1646,7 @@ impl LiteConnectGpuiApp {
                                     }
                                     if uploaded > 0 {
                                         this.status_line =
-                                            format!("正在上传拖入的 {uploaded} 个文件…");
+                                            format!("正在上传拖入的 {uploaded} 个项目…");
                                         cx.notify();
                                     }
                                 }));
@@ -1940,7 +2233,8 @@ impl LiteConnectGpuiApp {
                                                     .size(px(20.0))
                                                     .rounded(px(4.0))
                                                     .cursor_pointer()
-                                                    .hover(|s| s.bg(bg_hover()))
+                                                    .hover(|s| s.bg(bg_active_pill()))
+                                                    .tooltip(make_tooltip("在文件夹中显示"))
                                                     .on_click(cx.listener(move |_, _, _, _| {
                                                         crate::backend::GpuiBackend::open_local_in_explorer(
                                                             &reveal_path,
@@ -2008,12 +2302,77 @@ impl LiteConnectGpuiApp {
             }
         }
 
+        let header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .pb(px(4.0))
+            .border_b_1()
+            .border_color(border_subtle())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.0))
+                    .child(
+                        div()
+                            .id("tr-back-files")
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(22.0))
+                            .rounded(px(4.0))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(bg_active_pill()))
+                            .tooltip(make_tooltip("返回文件列表"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.sftp_tab = SftpSidebarTab::Files;
+                                cx.notify();
+                            }))
+                            .child(
+                                svg()
+                                    .path("icons/chevron-left.svg")
+                                    .size(px(13.0))
+                                    .text_color(icon_muted()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(text_primary())
+                            .child("传输列表"),
+                    ),
+            )
+            .child(
+                div()
+                    .id("tr-close-sidebar")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(22.0))
+                    .rounded(px(4.0))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(bg_active_pill()))
+                    .tooltip(make_tooltip("关闭侧边栏"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.close_dock_panel();
+                        cx.notify();
+                    }))
+                    .child(
+                        svg()
+                            .path("icons/close.svg")
+                            .size(px(12.0))
+                            .text_color(icon_muted()),
+                    ),
+            );
+
         div()
             .flex()
             .flex_col()
             .flex_1()
             .gap(px(6.0))
             .overflow_hidden()
+            .child(header)
             .child(dir_tabs)
             .child(status_row)
             .child(list)
@@ -2099,6 +2458,8 @@ impl LiteConnectGpuiApp {
         if is_dir {
             let sid_open = sid.clone();
             let path_open = path.clone();
+            let sid_dl_dir = sid.clone();
+            let path_dl_dir = path.clone();
             let path_bm = path.clone();
             menu = menu
                 .child(Self::ctx_menu_btn(
@@ -2109,6 +2470,39 @@ impl LiteConnectGpuiApp {
                     cx.listener(move |this, _, _, cx| {
                         this.sftp_context_menu = None;
                         this.sftp_select_dir(cur_idx, sid_open.clone(), &path_open);
+                        cx.notify();
+                    }),
+                ))
+                .child(Self::ctx_menu_btn(
+                    "sftp-ctx-dl-folder",
+                    "icons/download.svg",
+                    "下载文件夹…",
+                    false,
+                    cx.listener(move |this, _, _, cx| {
+                        this.sftp_context_menu = None;
+                        let rx = cx.prompt_for_paths(PathPromptOptions {
+                            files: false,
+                            directories: true,
+                            multiple: false,
+                            prompt: Some("选择保存文件夹的本地目录".into()),
+                        });
+                        let backend = Arc::clone(&this.backend);
+                        let sid_c = sid_dl_dir.clone();
+                        let path_c = path_dl_dir.clone();
+                        cx.spawn(async move |entity, cx| {
+                            if let Ok(Ok(Some(mut dirs))) = rx.await
+                                && let Some(dest) = dirs.pop()
+                            {
+                                backend.download_sftp_folder(sid_c, path_c, &dest);
+                                let _ = entity.update(cx, |app, cx| {
+                                    app.sftp_tab = SftpSidebarTab::Transfers;
+                                    app.sftp_transfer_dir = TransferDirFilter::Download;
+                                    "正在下载文件夹…".clone_into(&mut app.status_line);
+                                    cx.notify();
+                                });
+                            }
+                        })
+                        .detach();
                         cx.notify();
                     }),
                 ))
@@ -2526,6 +2920,291 @@ impl LiteConnectGpuiApp {
                                         cx.notify();
                                     }))
                                     .child("应用权限"),
+                            ),
+                    ),
+            )
+    }
+
+    #[allow(clippy::too_many_lines)]
+    pub(crate) fn render_sftp_dir_sync_modal(
+        modal: &SftpDirSyncModal,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let is_upload = modal.upload;
+        let local_label = if modal.local_dir.is_empty() {
+            "未选择本地文件夹…".to_owned()
+        } else {
+            modal.local_dir.clone()
+        };
+        let remote_dir = modal.remote_dir.clone();
+        let local_dir_go = modal.local_dir.clone();
+        let sid_go = modal.session_id.clone();
+
+        crate::ui::modal_backdrop("sftp-dir-sync-backdrop")
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.sftp_dir_sync_modal = None;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .id("sftp-dir-sync-card")
+                    .flex()
+                    .flex_col()
+                    .w(px(420.0))
+                    .p(px(18.0))
+                    .gap(px(12.0))
+                    .rounded(px(12.0))
+                    .bg(bg_panel())
+                    .border_1()
+                    .border_color(border_color())
+                    .shadow_lg()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(14.5))
+                                    .text_color(text_primary())
+                                    .child("目录同步"),
+                            )
+                            .child(
+                                div()
+                                    .id("dir-sync-x")
+                                    .px(px(6.0))
+                                    .py(px(2.0))
+                                    .rounded(px(4.0))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(bg_active_pill()))
+                                    .text_color(text_secondary())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.sftp_dir_sync_modal = None;
+                                        cx.notify();
+                                    }))
+                                    .child("×"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .id("dir-sync-mode-up")
+                                    .flex_1()
+                                    .py(px(6.0))
+                                    .text_center()
+                                    .rounded(px(6.0))
+                                    .cursor_pointer()
+                                    .bg(if is_upload { accent() } else { bg_tertiary() })
+                                    .text_size(px(12.0))
+                                    .text_color(if is_upload {
+                                        accent_text()
+                                    } else {
+                                        text_primary()
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(m) = &mut this.sftp_dir_sync_modal {
+                                            m.upload = true;
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child("本地 → 远程（上传）"),
+                            )
+                            .child(
+                                div()
+                                    .id("dir-sync-mode-down")
+                                    .flex_1()
+                                    .py(px(6.0))
+                                    .text_center()
+                                    .rounded(px(6.0))
+                                    .cursor_pointer()
+                                    .bg(if is_upload { bg_tertiary() } else { accent() })
+                                    .text_size(px(12.0))
+                                    .text_color(if is_upload {
+                                        text_primary()
+                                    } else {
+                                        accent_text()
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(m) = &mut this.sftp_dir_sync_modal {
+                                            m.upload = false;
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child("远程 → 本地（下载）"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(text_secondary())
+                                    .child("远程目录"),
+                            )
+                            .child(
+                                div()
+                                    .px(px(10.0))
+                                    .py(px(6.0))
+                                    .rounded(px(6.0))
+                                    .bg(bg_secondary())
+                                    .border_1()
+                                    .border_color(border_subtle())
+                                    .font_family("Cascadia Mono")
+                                    .text_size(px(12.0))
+                                    .text_color(text_primary())
+                                    .child(remote_dir.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(text_secondary())
+                                    .child("本地目录"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .px(px(10.0))
+                                            .py(px(6.0))
+                                            .rounded(px(6.0))
+                                            .bg(bg_secondary())
+                                            .border_1()
+                                            .border_color(border_subtle())
+                                            .font_family("Cascadia Mono")
+                                            .text_size(px(11.5))
+                                            .text_color(if modal.local_dir.is_empty() {
+                                                text_secondary()
+                                            } else {
+                                                text_primary()
+                                            })
+                                            .overflow_hidden()
+                                            .whitespace_nowrap()
+                                            .child(local_label),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("dir-sync-pick")
+                                            .px(px(10.0))
+                                            .py(px(6.0))
+                                            .rounded(px(6.0))
+                                            .bg(bg_tertiary())
+                                            .hover(|s| s.bg(bg_active_pill()))
+                                            .cursor_pointer()
+                                            .text_size(px(11.5))
+                                            .text_color(text_primary())
+                                            .on_click(cx.listener(|_this, _, _, cx| {
+                                                let rx = cx.prompt_for_paths(PathPromptOptions {
+                                                    files: false,
+                                                    directories: true,
+                                                    multiple: false,
+                                                    prompt: Some("选择本地同步目录".into()),
+                                                });
+                                                cx.spawn(async move |entity, cx| {
+                                                    if let Ok(Ok(Some(mut dirs))) = rx.await
+                                                        && let Some(dir) = dirs.pop()
+                                                    {
+                                                        let path_s = dir.display().to_string();
+                                                        let _ = entity.update(cx, |app, cx| {
+                                                            if let Some(m) =
+                                                                &mut app.sftp_dir_sync_modal
+                                                            {
+                                                                m.local_dir = path_s;
+                                                            }
+                                                            cx.notify();
+                                                        });
+                                                    }
+                                                })
+                                                .detach();
+                                            }))
+                                            .child("选择…"),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap(px(8.0))
+                            .pt(px(6.0))
+                            .child(
+                                div()
+                                    .id("dir-sync-cancel")
+                                    .px(px(12.0))
+                                    .py(px(6.0))
+                                    .rounded(px(6.0))
+                                    .bg(bg_tertiary())
+                                    .hover(|s| s.bg(bg_active_pill()))
+                                    .cursor_pointer()
+                                    .text_size(px(12.0))
+                                    .text_color(text_primary())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.sftp_dir_sync_modal = None;
+                                        cx.notify();
+                                    }))
+                                    .child("取消"),
+                            )
+                            .child(
+                                div()
+                                    .id("dir-sync-start")
+                                    .px(px(14.0))
+                                    .py(px(6.0))
+                                    .rounded(px(6.0))
+                                    .bg(accent())
+                                    .hover(|s| s.bg(accent_hover()))
+                                    .cursor_pointer()
+                                    .text_size(px(12.0))
+                                    .text_color(accent_text())
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if local_dir_go.trim().is_empty() {
+                                            "请先选择本地目录".clone_into(&mut this.status_line);
+                                            cx.notify();
+                                            return;
+                                        }
+                                        let local_path = std::path::PathBuf::from(&local_dir_go);
+                                        if is_upload {
+                                            this.backend.upload_sftp_folder(
+                                                sid_go.clone(),
+                                                remote_dir.clone(),
+                                                local_path,
+                                            );
+                                            this.sftp_transfer_dir = TransferDirFilter::Upload;
+                                            "正在执行目录上传同步…"
+                                                .clone_into(&mut this.status_line);
+                                        } else {
+                                            this.backend.download_sftp_folder(
+                                                sid_go.clone(),
+                                                remote_dir.clone(),
+                                                &local_path,
+                                            );
+                                            this.sftp_transfer_dir = TransferDirFilter::Download;
+                                            "正在执行目录下载同步…"
+                                                .clone_into(&mut this.status_line);
+                                        }
+                                        this.sftp_dir_sync_modal = None;
+                                        this.sftp_tab = SftpSidebarTab::Transfers;
+                                        cx.notify();
+                                    }))
+                                    .child("开始同步"),
                             ),
                     ),
             )

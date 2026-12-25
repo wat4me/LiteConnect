@@ -390,6 +390,7 @@ impl LiteConnectGpuiApp {
                         icon_muted()
                     },
                 )
+                .tooltip(crate::ui::make_tooltip("AI 模型设置"))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.ai_show_config = !this.ai_show_config;
                     if this.ai_show_config {
@@ -408,6 +409,7 @@ impl LiteConnectGpuiApp {
                     false,
                     icon_muted(),
                 )
+                .tooltip(crate::ui::make_tooltip("清空当前对话"))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.ai_messages.clear();
                     this.ai_confirm_exec_key = None;
