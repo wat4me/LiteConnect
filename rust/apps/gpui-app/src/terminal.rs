@@ -249,6 +249,15 @@ impl GpuiTerminal {
         }
     }
 
+    pub fn scrollback_metrics(&self) -> (usize, usize, usize) {
+        let max_scrollback = self.parser.screen().scrollback_len();
+        (
+            self.scroll_offset.min(max_scrollback),
+            max_scrollback,
+            usize::from(self.rows),
+        )
+    }
+
     pub fn scroll_page(&mut self, up: bool) {
         let rows = isize::try_from(self.rows - 1).unwrap_or(1);
         self.scroll_lines(if up { rows } else { -rows });
@@ -427,21 +436,6 @@ impl GpuiTerminal {
                     .border_b_1()
                     .border_color(accent())
                     .child(self.composition.clone()),
-            );
-        }
-        if self.scroll_offset > 0 {
-            rows_el = rows_el.child(
-                div()
-                    .absolute()
-                    .top(px(8.0))
-                    .right(px(14.0))
-                    .px(px(8.0))
-                    .py(px(2.0))
-                    .rounded(px(metrics::RADIUS))
-                    .bg(gpui::rgb(0x0030_2c28))
-                    .text_size(px(11.0))
-                    .text_color(accent())
-                    .child(format!("↑ 回滚 {} 行 (按键返回底部)", self.scroll_offset)),
             );
         }
 

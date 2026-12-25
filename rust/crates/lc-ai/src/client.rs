@@ -1,5 +1,6 @@
 use crate::provider::{
-    AiChatSummary, AiEventSink, AiProtocol, AiRole, AiStreamEvent, AiStreamRequest, AiUsage,
+    AiChatSummary, AiEventSink, AiProtocol, AiRole, AiStreamEvent, AiStreamRequest, AiToolCall,
+    AiUsage,
 };
 use crate::sse::{SseDecoder, SseEvent};
 use futures_util::StreamExt;
@@ -229,13 +230,11 @@ impl HttpAiClient {
                 base_url: base_url.to_owned(),
                 api_key: api_key.to_owned(),
                 model: m.to_owned(),
-                messages: vec![crate::provider::AiMessage {
-                    role: AiRole::User,
-                    content: "ping".to_owned(),
-                }],
+                messages: vec![crate::provider::AiMessage::user("ping")],
                 system_prompt: None,
                 max_output_tokens: Some(8),
                 reasoning_effort: None,
+                tools: Vec::new(),
             };
             let _ = self
                 .stream_chat(
@@ -258,6 +257,8 @@ struct StreamAccumulator {
     reasoning: String,
     usage: Option<AiUsage>,
     finish_reason: Option<String>,
+    tool_calls: Vec<AiToolCall>,
+    active_tool_idx: Option<usize>,
 }
 
 impl StreamAccumulator {
@@ -269,6 +270,8 @@ impl StreamAccumulator {
             reasoning: String::new(),
             usage: None,
             finish_reason: None,
+            tool_calls: Vec::new(),
+            active_tool_idx: None,
         }
     }
 
@@ -337,6 +340,37 @@ impl StreamAccumulator {
                 if let Some(text) = delta.get("content").and_then(Value::as_str) {
                     self.emit_text(text, sink);
                 }
+                if let Some(tcs) = delta.get("tool_calls").and_then(Value::as_array) {
+                    for tc in tcs {
+                        let idx = usize::try_from(
+                            tc.get("index").and_then(Value::as_u64).unwrap_or(0),
+                        )
+                        .unwrap_or(0);
+                        while self.tool_calls.len() <= idx {
+                            self.tool_calls.push(AiToolCall {
+                                id: String::new(),
+                                name: String::new(),
+                                arguments: String::new(),
+                            });
+                        }
+                        let slot = &mut self.tool_calls[idx];
+                        if let Some(id) = tc.get("id").and_then(Value::as_str)
+                            && !id.is_empty()
+                        {
+                            id.clone_into(&mut slot.id);
+                        }
+                        if let Some(func) = tc.get("function") {
+                            if let Some(name) = func.get("name").and_then(Value::as_str)
+                                && !name.is_empty()
+                            {
+                                name.clone_into(&mut slot.name);
+                            }
+                            if let Some(args) = func.get("arguments").and_then(Value::as_str) {
+                                slot.arguments.push_str(args);
+                            }
+                        }
+                    }
+                }
             }
             if let Some(reason) = choice.get("finish_reason").and_then(Value::as_str) {
                 self.finish_reason = Some(reason.to_owned());
@@ -376,6 +410,42 @@ impl StreamAccumulator {
             Some("response.reasoning_summary_text.delta" | "response.reasoning_text.delta") => {
                 if let Some(delta) = v.get("delta").and_then(Value::as_str) {
                     self.emit_reasoning(delta, sink);
+                }
+            }
+            Some("response.output_item.added") => {
+                if let Some(item) = v.get("item")
+                    && item.get("type").and_then(Value::as_str) == Some("function_call")
+                {
+                    let id = item
+                        .get("call_id")
+                        .or_else(|| item.get("id"))
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned();
+                    let name = item
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned();
+                    let args = item
+                        .get("arguments")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned();
+                    self.tool_calls.push(AiToolCall {
+                        id,
+                        name,
+                        arguments: args,
+                    });
+                    self.active_tool_idx = Some(self.tool_calls.len() - 1);
+                }
+            }
+            Some("response.function_call_arguments.delta") => {
+                if let Some(delta) = v.get("delta").and_then(Value::as_str)
+                    && let Some(idx) = self.active_tool_idx
+                    && let Some(slot) = self.tool_calls.get_mut(idx)
+                {
+                    slot.arguments.push_str(delta);
                 }
             }
             Some("response.completed") => {
@@ -418,6 +488,30 @@ impl StreamAccumulator {
                     self.emit_usage(usage, sink);
                 }
             }
+            Some("content_block_start") => {
+                if let Some(block) = v.get("content_block")
+                    && block.get("type").and_then(Value::as_str) == Some("tool_use")
+                {
+                    let id = block
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned();
+                    let name = block
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned();
+                    self.tool_calls.push(AiToolCall {
+                        id,
+                        name,
+                        arguments: String::new(),
+                    });
+                    self.active_tool_idx = Some(self.tool_calls.len() - 1);
+                } else {
+                    self.active_tool_idx = None;
+                }
+            }
             Some("content_block_delta") => {
                 if let Some(delta) = v.get("delta") {
                     match delta.get("type").and_then(Value::as_str) {
@@ -429,6 +523,15 @@ impl StreamAccumulator {
                         Some("thinking_delta") => {
                             if let Some(text) = delta.get("thinking").and_then(Value::as_str) {
                                 self.emit_reasoning(text, sink);
+                            }
+                        }
+                        Some("input_json_delta") => {
+                            if let Some(partial) =
+                                delta.get("partial_json").and_then(Value::as_str)
+                                && let Some(idx) = self.active_tool_idx
+                                && let Some(slot) = self.tool_calls.get_mut(idx)
+                            {
+                                slot.arguments.push_str(partial);
                             }
                         }
                         _ => {}
@@ -461,16 +564,23 @@ impl StreamAccumulator {
     }
 
     fn into_summary(self) -> AiChatSummary {
+        let tool_calls: Vec<AiToolCall> = self
+            .tool_calls
+            .into_iter()
+            .filter(|tc| !tc.name.is_empty())
+            .collect();
         AiChatSummary {
             request_id: self.request_id,
             content: self.content,
             reasoning: (!self.reasoning.is_empty()).then_some(self.reasoning),
             usage: self.usage,
             finish_reason: self.finish_reason,
+            tool_calls,
         }
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn build_request_payload(req: &AiStreamRequest) -> (String, Value) {
     let base = req.base_url.trim_end_matches('/');
     match req.protocol {
@@ -484,7 +594,39 @@ fn build_request_payload(req: &AiStreamRequest) -> (String, Value) {
                 messages.push(json!({ "role": "system", "content": sys }));
             }
             for msg in &req.messages {
-                messages.push(json!({ "role": role_str(msg.role), "content": msg.content }));
+                match msg.role {
+                    AiRole::Assistant if !msg.tool_calls.is_empty() => {
+                        let tcs: Vec<Value> = msg
+                            .tool_calls
+                            .iter()
+                            .map(|tc| {
+                                json!({
+                                    "id": tc.id,
+                                    "type": "function",
+                                    "function": {
+                                        "name": tc.name,
+                                        "arguments": if tc.arguments.is_empty() { "{}" } else { &tc.arguments },
+                                    }
+                                })
+                            })
+                            .collect();
+                        messages.push(json!({
+                            "role": "assistant",
+                            "content": msg.content,
+                            "tool_calls": tcs,
+                        }));
+                    }
+                    AiRole::Tool => {
+                        messages.push(json!({
+                            "role": "tool",
+                            "tool_call_id": msg.tool_call_id.clone().unwrap_or_default(),
+                            "content": msg.content,
+                        }));
+                    }
+                    _ => {
+                        messages.push(json!({ "role": role_str(msg.role), "content": msg.content }));
+                    }
+                }
             }
             let mut body = json!({
                 "model": req.model,
@@ -492,6 +634,23 @@ fn build_request_payload(req: &AiStreamRequest) -> (String, Value) {
                 "stream": true,
                 "stream_options": { "include_usage": true },
             });
+            if !req.tools.is_empty() {
+                let tools: Vec<Value> = req
+                    .tools
+                    .iter()
+                    .map(|t| {
+                        json!({
+                            "type": "function",
+                            "function": {
+                                "name": t.name,
+                                "description": t.description,
+                                "parameters": t.parameters,
+                            }
+                        })
+                    })
+                    .collect();
+                body["tools"] = json!(tools);
+            }
             if let Some(max_tokens) = req.max_output_tokens {
                 body["max_tokens"] = json!(max_tokens);
             }
@@ -501,16 +660,54 @@ fn build_request_payload(req: &AiStreamRequest) -> (String, Value) {
             (format!("{base}/chat/completions"), body)
         }
         AiProtocol::OpenAiResponses => {
-            let input: Vec<Value> = req
-                .messages
-                .iter()
-                .map(|msg| json!({ "role": role_str(msg.role), "content": msg.content }))
-                .collect();
+            let mut input: Vec<Value> = Vec::new();
+            for msg in &req.messages {
+                match msg.role {
+                    AiRole::Assistant if !msg.tool_calls.is_empty() => {
+                        if !msg.content.is_empty() {
+                            input.push(json!({ "role": "assistant", "content": msg.content }));
+                        }
+                        for tc in &msg.tool_calls {
+                            input.push(json!({
+                                "type": "function_call",
+                                "call_id": tc.id,
+                                "name": tc.name,
+                                "arguments": if tc.arguments.is_empty() { "{}" } else { &tc.arguments },
+                            }));
+                        }
+                    }
+                    AiRole::Tool => {
+                        input.push(json!({
+                            "type": "function_call_output",
+                            "call_id": msg.tool_call_id.clone().unwrap_or_default(),
+                            "output": msg.content,
+                        }));
+                    }
+                    _ => {
+                        input.push(json!({ "role": role_str(msg.role), "content": msg.content }));
+                    }
+                }
+            }
             let mut body = json!({
                 "model": req.model,
                 "input": input,
                 "stream": true,
             });
+            if !req.tools.is_empty() {
+                let tools: Vec<Value> = req
+                    .tools
+                    .iter()
+                    .map(|t| {
+                        json!({
+                            "type": "function",
+                            "name": t.name,
+                            "description": t.description,
+                            "parameters": t.parameters,
+                        })
+                    })
+                    .collect();
+                body["tools"] = json!(tools);
+            }
             if let Some(sys) = req
                 .system_prompt
                 .as_deref()
@@ -527,18 +724,64 @@ fn build_request_payload(req: &AiStreamRequest) -> (String, Value) {
             (format!("{base}/responses"), body)
         }
         AiProtocol::Anthropic => {
-            let messages: Vec<Value> = req
-                .messages
-                .iter()
-                .filter(|msg| msg.role != AiRole::System)
-                .map(|msg| json!({ "role": role_str(msg.role), "content": msg.content }))
-                .collect();
+            let mut messages: Vec<Value> = Vec::new();
+            for msg in &req.messages {
+                if msg.role == AiRole::System {
+                    continue;
+                }
+                match msg.role {
+                    AiRole::Assistant if !msg.tool_calls.is_empty() => {
+                        let mut blocks = Vec::new();
+                        if !msg.content.is_empty() {
+                            blocks.push(json!({ "type": "text", "text": msg.content }));
+                        }
+                        for tc in &msg.tool_calls {
+                            let parsed_input: Value = serde_json::from_str(&tc.arguments)
+                                .unwrap_or_else(|_| json!({}));
+                            blocks.push(json!({
+                                "type": "tool_use",
+                                "id": tc.id,
+                                "name": tc.name,
+                                "input": parsed_input,
+                            }));
+                        }
+                        messages.push(json!({ "role": "assistant", "content": blocks }));
+                    }
+                    AiRole::Tool => {
+                        messages.push(json!({
+                            "role": "user",
+                            "content": [{
+                                "type": "tool_result",
+                                "tool_use_id": msg.tool_call_id.clone().unwrap_or_default(),
+                                "content": msg.content,
+                            }]
+                        }));
+                    }
+                    _ => {
+                        messages.push(json!({ "role": role_str(msg.role), "content": msg.content }));
+                    }
+                }
+            }
             let mut body = json!({
                 "model": req.model,
                 "messages": messages,
                 "max_tokens": req.max_output_tokens.unwrap_or(DEFAULT_ANTHROPIC_MAX_TOKENS),
                 "stream": true,
             });
+            if !req.tools.is_empty() {
+                let tools: Vec<Value> = req
+                    .tools
+                    .iter()
+                    .map(|t| {
+                        json!({
+                            "name": t.name,
+                            "description": t.description,
+                            "input_schema": t.parameters,
+                        })
+                    })
+                    .collect();
+                body["tools"] = json!(tools);
+            }
             if let Some(sys) = req
                 .system_prompt
                 .as_deref()
@@ -561,5 +804,84 @@ const fn role_str(role: AiRole) -> &'static str {
         AiRole::System => "system",
         AiRole::User => "user",
         AiRole::Assistant => "assistant",
+        AiRole::Tool => "tool",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::provider::{AiMessage, AiToolDefinition, NoopAiSink};
+
+    #[test]
+    fn builds_openai_and_anthropic_tool_payloads() {
+        let tool = AiToolDefinition {
+            name: "exec".to_owned(),
+            description: "Run command".to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": { "command": { "type": "string" } },
+                "required": ["command"]
+            }),
+        };
+        let tc = AiToolCall {
+            id: "call_1".to_owned(),
+            name: "exec".to_owned(),
+            arguments: "{\"command\":\"df -h\"}".to_owned(),
+        };
+        let req_openai = AiStreamRequest {
+            request_id: "r1".to_owned(),
+            protocol: AiProtocol::OpenAiChat,
+            base_url: "https://api.example.com/v1".to_owned(),
+            api_key: "k".to_owned(),
+            model: "m".to_owned(),
+            messages: vec![
+                AiMessage::user("check disk"),
+                AiMessage::assistant_with_tools("", vec![tc.clone()]),
+                AiMessage::tool("call_1", "/dev/sda1 50%"),
+            ],
+            system_prompt: Some("sys".to_owned()),
+            max_output_tokens: Some(128),
+            reasoning_effort: None,
+            tools: vec![tool.clone()],
+        };
+        let (_, body) = build_request_payload(&req_openai);
+        assert_eq!(body["tools"][0]["function"]["name"], "exec");
+        assert_eq!(body["messages"][2]["tool_calls"][0]["id"], "call_1");
+        assert_eq!(body["messages"][3]["role"], "tool");
+        assert_eq!(body["messages"][3]["tool_call_id"], "call_1");
+
+        let mut req_anth = req_openai;
+        req_anth.protocol = AiProtocol::Anthropic;
+        let (_, abody) = build_request_payload(&req_anth);
+        assert_eq!(abody["tools"][0]["name"], "exec");
+        assert_eq!(abody["messages"][1]["content"][0]["type"], "tool_use");
+        assert_eq!(abody["messages"][2]["content"][0]["type"], "tool_result");
+    }
+
+    #[test]
+    fn accumulates_streaming_openai_tool_call_deltas() {
+        let mut acc = StreamAccumulator::new("r1".to_owned(), AiProtocol::OpenAiChat);
+        let sink = NoopAiSink;
+        acc.consume_event(
+            &SseEvent {
+                event: None,
+                data: r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_9","function":{"name":"exec","arguments":"{\"comm"}}]}}]}"#.to_owned(),
+            },
+            &sink,
+        );
+        acc.consume_event(
+            &SseEvent {
+                event: None,
+                data: r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"and\":\"uptime\"}"}}]},"finish_reason":"tool_calls"}]}"#.to_owned(),
+            },
+            &sink,
+        );
+        let summary = acc.into_summary();
+        assert_eq!(summary.finish_reason.as_deref(), Some("tool_calls"));
+        assert_eq!(summary.tool_calls.len(), 1);
+        assert_eq!(summary.tool_calls[0].id, "call_9");
+        assert_eq!(summary.tool_calls[0].name, "exec");
+        assert_eq!(summary.tool_calls[0].arguments, "{\"command\":\"uptime\"}");
     }
 }

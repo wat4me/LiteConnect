@@ -4,7 +4,7 @@ use axum::http::header::CONTENT_TYPE;
 use axum::response::Response;
 use axum::routing::post;
 use lc_ai::{
-    AiEventSink, AiMessage, AiProtocol, AiRole, AiStreamEvent, AiStreamRequest, HttpAiClient,
+    AiEventSink, AiMessage, AiProtocol, AiStreamEvent, AiStreamRequest, HttpAiClient,
 };
 use std::sync::{Arc, Mutex};
 use tokio::net::TcpListener;
@@ -99,13 +99,11 @@ fn make_request(protocol: AiProtocol, base_url: &str) -> AiStreamRequest {
         base_url: base_url.to_owned(),
         api_key: "test-key".to_owned(),
         model: "test-model".to_owned(),
-        messages: vec![AiMessage {
-            role: AiRole::User,
-            content: "hi".to_owned(),
-        }],
+        messages: vec![AiMessage::user("hi")],
         system_prompt: Some("be concise".to_owned()),
         max_output_tokens: Some(256),
         reasoning_effort: Some("medium".to_owned()),
+        tools: Vec::new(),
     }
 }
 

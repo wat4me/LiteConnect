@@ -888,7 +888,12 @@ impl LiteConnectGpuiApp {
                 let rows = if result.has_result_set {
                     result.row_count
                 } else {
-                    usize::try_from(result.affected_rows.unwrap_or(0)).unwrap_or(0)
+                    let affected = result.affected_rows.unwrap_or(0);
+                    self.status_line = format!(
+                        "执行成功 · 影响 {affected} 行 · {} ms",
+                        result.duration_ms
+                    );
+                    usize::try_from(affected).unwrap_or(0)
                 };
                 self.record_db_history(
                     conn_id,
@@ -902,8 +907,10 @@ impl LiteConnectGpuiApp {
             }
             DbQueryReply::Err { error, .. } => {
                 let status = if error.category == "cancelled" {
+                    "已取消查询".clone_into(&mut self.status_line);
                     "cancelled"
                 } else {
+                    self.status_line = format!("SQL 执行失败: {}", error.message);
                     "failed"
                 };
                 self.record_db_history(conn_id, conn_name, sql, database, status, 0, 0);

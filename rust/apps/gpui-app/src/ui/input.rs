@@ -35,6 +35,7 @@ pub struct TextInput {
     clearable: bool,
     monospace: bool,
     compact: bool,
+    borderless: bool,
     last_bounds: Bounds<Pixels>,
 }
 
@@ -54,6 +55,7 @@ impl TextInput {
             clearable: true,
             monospace: false,
             compact: false,
+            borderless: false,
             last_bounds: Bounds::default(),
         }
     }
@@ -98,6 +100,11 @@ impl TextInput {
 
     pub fn with_compact(mut self, compact: bool) -> Self {
         self.compact = compact;
+        self
+    }
+
+    pub fn with_borderless(mut self, borderless: bool) -> Self {
+        self.borderless = borderless;
         self
     }
 
@@ -574,13 +581,22 @@ impl Render for TextInput {
             .w_full()
             .when(self.fill_height, |d| d.flex_1().h_full().min_h_0())
             .when(!self.fill_height, |d| d.h(px(height)))
-            .px(px(if self.compact { 7.0 } else { 9.0 }))
-            .when(self.multiline, |d| d.py(px(6.0)))
-            .rounded(px(if self.compact { 5.0 } else { metrics::RADIUS }))
-            .bg(bg_primary())
-            .border_1()
-            .border_color(if focused { accent() } else { border_subtle() })
-            .when(!focused, |d| d.hover(|s| s.border_color(border_color())))
+            .px(px(if self.borderless {
+                2.0
+            } else if self.compact {
+                7.0
+            } else {
+                9.0
+            }))
+            .when(self.multiline, |d| d.py(px(if self.borderless { 2.0 } else { 6.0 })))
+            .when(self.borderless, |d| d.bg(gpui::transparent_black()))
+            .when(!self.borderless, |d| {
+                d.rounded(px(if self.compact { 5.0 } else { metrics::RADIUS }))
+                    .bg(bg_primary())
+                    .border_1()
+                    .border_color(if focused { accent() } else { border_subtle() })
+                    .when(!focused, |d| d.hover(|s| s.border_color(border_color())))
+            })
             .cursor_text()
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::handle_key_down))

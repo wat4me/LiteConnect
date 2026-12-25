@@ -1,4 +1,7 @@
-use super::{AiProviderProfile, AppPreferences, GpuiBackend};
+use super::{
+    AiChatSegment, AiProviderProfile, AiToolRunItem, AiToolRunStatus, AppPreferences, GpuiBackend,
+    LoadedAiMessage,
+};
 use crate::views_ai::AiThreadSummary;
 use lc_ai::{AiProtocol, AiRole};
 use lc_db::DbConnectionConfig;
@@ -47,7 +50,190 @@ pub fn ai_msg_v2_collection(scope_id: &str, thread_id: &str) -> String {
     format!("ai-msg-v2:{scope_id}:{thread_id}")
 }
 
-fn parse_message_values(arr: &[Value]) -> Vec<(AiRole, String, String)> {
+fn parse_tool_runs(item: &Value) -> Vec<AiToolRunItem> {
+    let Some(arr) = item.get("toolRuns").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    arr.iter()
+        .filter_map(|r| {
+            let name = r.get("name").and_then(Value::as_str)?.to_owned();
+            let id = r
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or(&name)
+                .to_owned();
+            let args = match r.get("args") {
+                Some(Value::String(s)) => s.clone(),
+                Some(v) => v.to_string(),
+                None => String::new(),
+            };
+            let output = r
+                .get("content")
+                .or_else(|| r.get("output"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let is_error = r.get("isError").and_then(Value::as_bool).unwrap_or(false);
+            let status = if is_error || r.get("status").and_then(Value::as_str) == Some("error") {
+                AiToolRunStatus::Error
+            } else {
+                AiToolRunStatus::Done
+            };
+            let host_label = r
+                .get("targetLabel")
+                .or_else(|| r.get("hostLabel"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            Some(AiToolRunItem {
+                id,
+                name,
+                args,
+                host_label,
+                output,
+                status,
+                is_error,
+            })
+        })
+        .collect()
+}
+
+fn slice_utf16(s: &str, start_u16: usize, len_u16: usize) -> String {
+    if len_u16 == 0 {
+        return String::new();
+    }
+    let end_u16 = start_u16.saturating_add(len_u16);
+    let mut pos_u16 = 0usize;
+    let mut start_byte = s.len();
+    let mut end_byte = s.len();
+    let mut started = false;
+
+    for (byte_idx, ch) in s.char_indices() {
+        if !started && pos_u16 >= start_u16 {
+            start_byte = byte_idx;
+            started = true;
+        }
+        let next_u16 = pos_u16.saturating_add(ch.len_utf16());
+        if next_u16 > end_u16 {
+            end_byte = byte_idx;
+            break;
+        }
+        pos_u16 = next_u16;
+        if pos_u16 == end_u16 {
+            end_byte = byte_idx + ch.len_utf8();
+            break;
+        }
+    }
+    if !started || start_byte >= end_byte {
+        return String::new();
+    }
+    s[start_byte..end_byte].to_owned()
+}
+
+fn parse_segments(item: &Value, content: &str, reasoning: &str) -> Vec<AiChatSegment> {
+    let Some(arr) = item.get("segments").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(arr.len());
+    let mut content_cursor = 0usize;
+    let mut reasoning_cursor = 0usize;
+    for seg in arr {
+        let Some(kind) = seg.get("kind").and_then(Value::as_str) else {
+            continue;
+        };
+        match kind {
+            "reasoning" => {
+                let text = if let Some(t) = seg.get("text").and_then(Value::as_str) {
+                    t.to_owned()
+                } else if let Some(len) = seg
+                    .get("length")
+                    .and_then(Value::as_u64)
+                    .and_then(|n| usize::try_from(n).ok())
+                {
+                    let slice = slice_utf16(reasoning, reasoning_cursor, len);
+                    reasoning_cursor = reasoning_cursor.saturating_add(len);
+                    slice
+                } else {
+                    String::new()
+                };
+                if !text.is_empty() {
+                    out.push(AiChatSegment::Reasoning(text));
+                }
+            }
+            "content" => {
+                let text = if let Some(t) = seg.get("text").and_then(Value::as_str) {
+                    t.to_owned()
+                } else if let Some(len) = seg
+                    .get("length")
+                    .and_then(Value::as_u64)
+                    .and_then(|n| usize::try_from(n).ok())
+                {
+                    let slice = slice_utf16(content, content_cursor, len);
+                    content_cursor = content_cursor.saturating_add(len);
+                    slice
+                } else {
+                    String::new()
+                };
+                if !text.is_empty() {
+                    out.push(AiChatSegment::Content(text));
+                }
+            }
+            "tool" => {
+                if let Some(run_id) = seg
+                    .get("runId")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    out.push(AiChatSegment::Tool(run_id.to_owned()));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn serialize_tool_runs(runs: &[AiToolRunItem]) -> Value {
+    let items: Vec<Value> = runs
+        .iter()
+        .map(|r| {
+            let status = match r.status {
+                AiToolRunStatus::Running => "running",
+                AiToolRunStatus::Done => "done",
+                AiToolRunStatus::Error => "error",
+            };
+            let mut obj = json!({
+                "id": r.id,
+                "name": r.name,
+                "args": r.args,
+                "content": r.output,
+                "status": status,
+                "isError": r.is_error,
+            });
+            if !r.host_label.is_empty()
+                && let Some(m) = obj.as_object_mut()
+            {
+                m.insert("targetLabel".to_owned(), Value::String(r.host_label.clone()));
+            }
+            obj
+        })
+        .collect();
+    Value::Array(items)
+}
+
+fn serialize_segments(segments: &[AiChatSegment]) -> Value {
+    let items: Vec<Value> = segments
+        .iter()
+        .map(|seg| match seg {
+            AiChatSegment::Reasoning(text) => json!({ "kind": "reasoning", "text": text }),
+            AiChatSegment::Content(text) => json!({ "kind": "content", "text": text }),
+            AiChatSegment::Tool(run_id) => json!({ "kind": "tool", "runId": run_id }),
+        })
+        .collect();
+    Value::Array(items)
+}
+
+fn parse_message_values(arr: &[Value]) -> Vec<LoadedAiMessage> {
     arr.iter()
         .filter_map(|item| {
             let role = match item.get("role").and_then(Value::as_str)? {
@@ -66,7 +252,15 @@ fn parse_message_values(arr: &[Value]) -> Vec<(AiRole, String, String)> {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_owned();
-            Some((role, content, reasoning))
+            let tool_runs = parse_tool_runs(item);
+            let segments = parse_segments(item, &content, &reasoning);
+            Some(LoadedAiMessage {
+                role,
+                content,
+                reasoning,
+                tool_runs,
+                segments,
+            })
         })
         .collect()
 }
@@ -150,7 +344,7 @@ fn parse_electron_threads(
     out
 }
 
-fn parse_electron_messages(raw: &Value, thread_id: &str) -> Vec<(AiRole, String, String)> {
+fn parse_electron_messages(raw: &Value, thread_id: &str) -> Vec<LoadedAiMessage> {
     let msg_array = if let Some(threads) = raw.get("threads").and_then(Value::as_array) {
         threads
             .iter()
@@ -691,7 +885,7 @@ impl GpuiBackend {
         &self,
         scope_id: &str,
         thread_id: &str,
-    ) -> Vec<(AiRole, String, String)> {
+    ) -> Vec<LoadedAiMessage> {
         let Ok(db) = self.db.lock() else {
             return Vec::new();
         };
@@ -715,7 +909,7 @@ impl GpuiBackend {
         scope_id: &str,
         thread_id: &str,
         title: &str,
-        items: &[(AiRole, String, String)],
+        items: &[LoadedAiMessage],
     ) {
         let Ok(db) = self.db.lock() else {
             return;
@@ -770,18 +964,17 @@ impl GpuiBackend {
                 .cloned()
                 .unwrap_or_default();
             let mut new_stubs = Vec::with_capacity(items.len());
-            for (i, (role, content, reasoning)) in items.iter().enumerate() {
-                let role_str = if *role == AiRole::User {
+            for (i, item) in items.iter().enumerate() {
+                let role_str = if item.role == AiRole::User {
                     "user"
                 } else {
                     "assistant"
                 };
                 let old_doc = old_docs.get(i).or_else(|| old_stubs.get(i));
-                let matches_old = old_doc
-                    .is_some_and(|old| {
-                        old.get("role").and_then(Value::as_str) == Some(role_str)
-                            && old.get("content").and_then(Value::as_str) == Some(content.as_str())
-                    });
+                let matches_old = old_doc.is_some_and(|old| {
+                    old.get("role").and_then(Value::as_str) == Some(role_str)
+                        && old.get("content").and_then(Value::as_str) == Some(item.content.as_str())
+                });
                 let (msg_id, created_at, full_doc) = if let Some(old) = old_doc
                     && matches_old
                 {
@@ -796,14 +989,17 @@ impl GpuiBackend {
                         .and_then(Value::as_i64)
                         .unwrap_or(now);
                     if let Some(m_obj) = preserved.as_object_mut()
-                        && !reasoning.is_empty()
+                        && !item.reasoning.is_empty()
                         && m_obj
                             .get("reasoningContent")
                             .and_then(Value::as_str)
                             .unwrap_or("")
                             .is_empty()
                     {
-                        m_obj.insert("reasoningContent".to_owned(), Value::String(reasoning.clone()));
+                        m_obj.insert(
+                            "reasoningContent".to_owned(),
+                            Value::String(item.reasoning.clone()),
+                        );
                     }
                     (mid, cat, preserved)
                 } else {
@@ -817,15 +1013,24 @@ impl GpuiBackend {
                     let mut msg = json!({
                         "id": mid,
                         "role": role_str,
-                        "content": content,
+                        "content": item.content,
                         "error": false,
                         "status": "completed",
                         "createdAt": cat
                     });
-                    if !reasoning.is_empty()
-                        && let Some(m_obj) = msg.as_object_mut()
-                    {
-                        m_obj.insert("reasoningContent".to_owned(), Value::String(reasoning.clone()));
+                    if let Some(m_obj) = msg.as_object_mut() {
+                        if !item.reasoning.is_empty() {
+                            m_obj.insert(
+                                "reasoningContent".to_owned(),
+                                Value::String(item.reasoning.clone()),
+                            );
+                        }
+                        if !item.tool_runs.is_empty() {
+                            m_obj.insert("toolRuns".to_owned(), serialize_tool_runs(&item.tool_runs));
+                        }
+                        if !item.segments.is_empty() {
+                            m_obj.insert("segments".to_owned(), serialize_segments(&item.segments));
+                        }
                     }
                     (mid, cat, msg)
                 };
@@ -1113,10 +1318,10 @@ mod tests {
 
         let msgs = parse_electron_messages(&sample, "t1");
         assert_eq!(msgs.len(), 2);
-        assert_eq!(msgs[0].0, AiRole::User);
-        assert_eq!(msgs[1].0, AiRole::Assistant);
-        assert_eq!(msgs[1].1, "根分区 70%");
-        assert_eq!(msgs[1].2, "先看磁盘占用");
+        assert_eq!(msgs[0].role, AiRole::User);
+        assert_eq!(msgs[1].role, AiRole::Assistant);
+        assert_eq!(msgs[1].content, "根分区 70%");
+        assert_eq!(msgs[1].reasoning, "先看磁盘占用");
     }
 
     #[test]
@@ -1131,15 +1336,78 @@ mod tests {
                 "id": "m2",
                 "role": "assistant",
                 "content": "输出如下",
-                "reasoningContent": "列出目录"
+                "reasoningContent": "列出目录",
+                "toolRuns": [{ "id": "tc1", "name": "exec", "args": "{\"command\":\"ls -la\"}", "content": "ok", "isError": false, "status": "done" }]
             }),
         ];
         let parsed = parse_message_values(&docs);
         assert_eq!(parsed.len(), 2);
-        assert_eq!(parsed[0], (AiRole::User, "ls -la".to_owned(), String::new()));
+        assert_eq!(parsed[0].role, AiRole::User);
+        assert_eq!(parsed[0].content, "ls -la");
+        assert_eq!(parsed[1].role, AiRole::Assistant);
+        assert_eq!(parsed[1].content, "输出如下");
+        assert_eq!(parsed[1].reasoning, "列出目录");
+        assert_eq!(parsed[1].tool_runs.len(), 1);
+        assert_eq!(parsed[1].tool_runs[0].name, "exec");
+    }
+
+    #[test]
+    fn parses_interleaved_segments_with_text_utf16_length_and_tools() {
+        let reasoning = "先查状态再确认结果";
+        let content = "第一段🙂完成";
+        let r1_len = "先查状态".encode_utf16().count();
+        let r2_len = "再确认结果".encode_utf16().count();
+        let c1_len = "第一段🙂".encode_utf16().count();
+        let c2_len = "完成".encode_utf16().count();
+        let docs = vec![json!({
+            "id": "m1",
+            "role": "assistant",
+            "content": content,
+            "reasoningContent": reasoning,
+            "toolRuns": [
+                { "id": "t1", "name": "exec", "args": "{}", "content": "ok", "status": "done" },
+                { "id": "t2", "name": "read_file", "args": "{}", "content": "ok", "status": "done" }
+            ],
+            "segments": [
+                { "kind": "reasoning", "length": r1_len },
+                { "kind": "tool", "runId": "t1" },
+                { "kind": "content", "length": c1_len },
+                { "kind": "reasoning", "length": r2_len },
+                { "kind": "tool", "runId": "t2" },
+                { "kind": "content", "length": c2_len }
+            ]
+        })];
+        let parsed = parse_message_values(&docs);
         assert_eq!(
-            parsed[1],
-            (AiRole::Assistant, "输出如下".to_owned(), "列出目录".to_owned())
+            parsed[0].segments,
+            vec![
+                AiChatSegment::Reasoning("先查状态".to_owned()),
+                AiChatSegment::Tool("t1".to_owned()),
+                AiChatSegment::Content("第一段🙂".to_owned()),
+                AiChatSegment::Reasoning("再确认结果".to_owned()),
+                AiChatSegment::Tool("t2".to_owned()),
+                AiChatSegment::Content("完成".to_owned()),
+            ]
+        );
+
+        let inline_doc = vec![json!({
+            "id": "m2",
+            "role": "assistant",
+            "content": "",
+            "segments": [
+                { "kind": "tool", "runId": "t1" },
+                { "kind": "reasoning", "text": "inline think" },
+                { "kind": "content", "text": "inline reply" }
+            ]
+        })];
+        let parsed_inline = parse_message_values(&inline_doc);
+        assert_eq!(
+            parsed_inline[0].segments,
+            vec![
+                AiChatSegment::Tool("t1".to_owned()),
+                AiChatSegment::Reasoning("inline think".to_owned()),
+                AiChatSegment::Content("inline reply".to_owned()),
+            ]
         );
     }
 }

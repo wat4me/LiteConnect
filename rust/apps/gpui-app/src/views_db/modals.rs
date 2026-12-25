@@ -1010,6 +1010,7 @@ impl LiteConnectGpuiApp {
                             this.db_ui.nav_menu = None;
                             if this.backend.save_db_connection(&cfg_dup).is_ok() {
                                 this.db_ui.connections = this.backend.list_db_connections();
+                                "已复制数据库连接配置".clone_into(&mut this.status_line);
                             }
                             cx.notify();
                         }),
@@ -1037,6 +1038,7 @@ impl LiteConnectGpuiApp {
                             if this.backend.delete_db_connection(&cid_del).is_ok() {
                                 this.db_ui.connections = this.backend.list_db_connections();
                                 this.disconnect_db_connection(&cid_del);
+                                "已删除数据库连接".clone_into(&mut this.status_line);
                             }
                             cx.notify();
                         }),
@@ -1119,6 +1121,11 @@ impl LiteConnectGpuiApp {
                                 cfg.default_query_database = (!is_def).then(|| db_default.clone());
                                 if this.backend.save_db_connection(&cfg).is_ok() {
                                     this.db_ui.connections = this.backend.list_db_connections();
+                                    this.status_line = if is_def {
+                                        "已取消默认查询库".to_owned()
+                                    } else {
+                                        format!("已将 {db_default} 设为默认查询库")
+                                    };
                                 }
                             }
                             cx.notify();

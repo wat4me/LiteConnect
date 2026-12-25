@@ -508,6 +508,7 @@ impl LiteConnectGpuiApp {
                                             this.db_ui.connections =
                                                 this.backend.list_db_connections();
                                             this.disconnect_db_connection(&cid_del);
+                                            "已删除数据库连接".clone_into(&mut this.status_line);
                                         }
                                         cx.notify();
                                     }))

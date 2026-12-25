@@ -5,7 +5,7 @@ mod store;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use lc_ai::{AiEventSink, AiProtocol, AiStreamEvent, AiStreamTracker, HttpAiClient};
+use lc_ai::{AiProtocol, AiStreamEvent, AiStreamTracker, HttpAiClient};
 use lc_db::{
     DatabaseManager, DbColumnInfo, DbIndexInfo, DbQueryReply, DbSessionInfo, DbTableBrowseResult,
     DbTableInfo,
@@ -51,6 +51,57 @@ impl Default for AppPreferences {
             download_dir: String::new(),
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AiToolPermission {
+    #[default]
+    AutoExec,
+    ReadOnly,
+}
+
+#[derive(Debug, Clone)]
+pub struct AiTargetHost {
+    pub connection_id: String,
+    pub name: String,
+    pub username: String,
+    pub host: String,
+    pub port: u16,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AiToolRunStatus {
+    Running,
+    Done,
+    Error,
+}
+
+#[derive(Debug, Clone)]
+pub struct AiToolRunItem {
+    pub id: String,
+    pub name: String,
+    pub args: String,
+    pub host_label: String,
+    pub output: String,
+    pub status: AiToolRunStatus,
+    pub is_error: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AiChatSegment {
+    Reasoning(String),
+    Content(String),
+    Tool(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct LoadedAiMessage {
+    pub role: lc_ai::AiRole,
+    pub content: String,
+    pub reasoning: String,
+    pub tool_runs: Vec<AiToolRunItem>,
+    pub segments: Vec<AiChatSegment>,
 }
 
 #[derive(Debug, Clone)]
@@ -241,6 +292,15 @@ pub enum UiEvent {
         message: String,
     },
     McpStatusUpdated(McpServerStatus),
+    AiHostStatus {
+        connection_id: String,
+        connected: bool,
+        error: Option<String>,
+    },
+    AiToolRunUpdate {
+        request_id: String,
+        run: AiToolRunItem,
+    },
     ConnectionTested {
         connection_id: String,
         ok: bool,
@@ -338,17 +398,6 @@ impl MonitorEventSink for GpuiMonitorSink {
 }
 
 #[derive(Debug)]
-struct GpuiAiSink {
-    tx: async_channel::Sender<UiEvent>,
-}
-
-impl AiEventSink for GpuiAiSink {
-    fn send(&self, event: AiStreamEvent) {
-        let _ = self.tx.try_send(UiEvent::AiStream(event));
-    }
-}
-
-#[derive(Debug)]
 struct GpuiDockerLogSink {
     session_id: SessionId,
     tx: async_channel::Sender<UiEvent>,
@@ -395,6 +444,7 @@ pub struct GpuiBackend {
     pub transfers: TransferTracker,
     pub ai_client: HttpAiClient,
     pub ai_streams: AiStreamTracker,
+    pub ai_ssh_sessions: Arc<Mutex<std::collections::HashMap<String, SessionId>>>,
     pub mcp_server: Arc<Mutex<Option<McpServerHandle>>>,
     pub ui_tx: async_channel::Sender<UiEvent>,
     sys: Mutex<System>,
@@ -437,6 +487,7 @@ impl GpuiBackend {
                 transfers,
                 ai_client,
                 ai_streams,
+                ai_ssh_sessions: Arc::new(Mutex::new(std::collections::HashMap::new())),
                 mcp_server: Arc::new(Mutex::new(None)),
                 ui_tx,
                 sys: Mutex::new(System::new()),

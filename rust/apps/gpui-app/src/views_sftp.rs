@@ -641,12 +641,6 @@ impl LiteConnectGpuiApp {
                             .bg(bg_secondary())
                             .text_size(px(10.0))
                             .text_color(text_secondary())
-                            .child(
-                                svg()
-                                    .path("icons/terminal.svg")
-                                    .size(px(10.0))
-                                    .text_color(text_secondary()),
-                            )
                             .child(format!("终端 {tab_no}"))
                             .when(follow_on, |d| {
                                 d.child(div().size(px(5.0)).rounded_full().bg(success()))

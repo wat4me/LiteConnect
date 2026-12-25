@@ -235,9 +235,10 @@ pub(crate) fn init_inputs(
     reg(
         InputId::AiPrompt,
         cx.new(|cx| {
-            TextInput::new(cx, "输入指令或问题，Ctrl+Enter 发送…")
+            TextInput::new(cx, "问点什么…")
                 .with_multiline(true)
                 .with_height(60.0)
+                .with_borderless(true)
         }),
     );
     let ai_url = app.ai_profile.base_url.clone();

@@ -875,6 +875,7 @@ impl LiteConnectGpuiApp {
                     |this, _, _, cx| {
                         this.db_ui.query_history.clear();
                         this.backend.save_db_query_history(&[]);
+                        "已清空查询历史".clone_into(&mut this.status_line);
                         cx.notify();
                     },
                 ))),
@@ -961,6 +962,7 @@ impl LiteConnectGpuiApp {
                                                     cx,
                                                 );
                                                 this.focus_input(InputId::DbSql, window, cx);
+                                                "已填入历史 SQL".clone_into(&mut this.status_line);
                                                 cx.notify();
                                             }),
                                         ))
@@ -1125,6 +1127,7 @@ impl LiteConnectGpuiApp {
                                 q.show_saved_picker = false;
                             }
                             this.set_input_value(InputId::DbSql, item_apply.sql.clone(), cx);
+                            "已载入收藏的 SQL".clone_into(&mut this.status_line);
                             cx.notify();
                         }))
                         .child(
@@ -1161,6 +1164,7 @@ impl LiteConnectGpuiApp {
                                     this.backend.save_db_saved_queries(
                                         &this.db_ui.serialized_saved_queries(),
                                     );
+                                    "已删除收藏的 SQL".clone_into(&mut this.status_line);
                                     cx.notify();
                                 }))
                                 .child(

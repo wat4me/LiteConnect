@@ -293,6 +293,7 @@ impl LiteConnectGpuiApp {
                                                 d.dirty_rows.clear();
                                                 d.editing_cell = None;
                                             }
+                                            "已放弃未保存的修改".clone_into(&mut this.status_line);
                                             cx.notify();
                                         }),
                                     ))

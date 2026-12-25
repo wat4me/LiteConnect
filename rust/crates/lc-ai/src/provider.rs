@@ -22,6 +22,23 @@ pub enum AiRole {
     System,
     User,
     Assistant,
+    Tool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiToolDefinition {
+    pub name: String,
+    pub description: String,
+    pub parameters: serde_json::Value,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiToolCall {
+    pub id: String,
+    pub name: String,
+    pub arguments: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,6 +46,48 @@ pub enum AiRole {
 pub struct AiMessage {
     pub role: AiRole,
     pub content: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<AiToolCall>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+}
+
+impl AiMessage {
+    pub fn user(content: impl Into<String>) -> Self {
+        Self {
+            role: AiRole::User,
+            content: content.into(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+        }
+    }
+
+    pub fn assistant(content: impl Into<String>) -> Self {
+        Self {
+            role: AiRole::Assistant,
+            content: content.into(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+        }
+    }
+
+    pub fn assistant_with_tools(content: impl Into<String>, tool_calls: Vec<AiToolCall>) -> Self {
+        Self {
+            role: AiRole::Assistant,
+            content: content.into(),
+            tool_calls,
+            tool_call_id: None,
+        }
+    }
+
+    pub fn tool(tool_call_id: impl Into<String>, content: impl Into<String>) -> Self {
+        Self {
+            role: AiRole::Tool,
+            content: content.into(),
+            tool_calls: Vec::new(),
+            tool_call_id: Some(tool_call_id.into()),
+        }
+    }
 }
 
 /// Request payload for streaming an AI chat completion.
@@ -47,6 +106,8 @@ pub struct AiStreamRequest {
     pub max_output_tokens: Option<u32>,
     #[serde(default)]
     pub reasoning_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<AiToolDefinition>,
 }
 
 impl fmt::Debug for AiStreamRequest {
@@ -61,6 +122,7 @@ impl fmt::Debug for AiStreamRequest {
             .field("has_system_prompt", &self.system_prompt.is_some())
             .field("max_output_tokens", &self.max_output_tokens)
             .field("reasoning_effort", &self.reasoning_effort)
+            .field("tool_count", &self.tools.len())
             .finish()
     }
 }
@@ -120,6 +182,8 @@ pub struct AiChatSummary {
     pub usage: Option<AiUsage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub finish_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<AiToolCall>,
 }
 
 /// Dependency-inverted sink for streaming AI events out of `lc-ai`.
