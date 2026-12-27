@@ -821,6 +821,36 @@ impl GpuiBackend {
         if let Some(layout) = v.get("gpuiWorkspaceLayout") {
             prefs.workspace_layout = crate::ui::WorkspaceDockLayout::from_json(layout);
         }
+        if let Some(b) = v.get("titlebarResourcesVisible").and_then(Value::as_bool) {
+            prefs.titlebar_resources_visible = b;
+        }
+        if let Some(b) = v.get("titlebarShortcutsVisible").and_then(Value::as_bool) {
+            prefs.titlebar_shortcuts_visible = b;
+        }
+        if let Some(n) = v.get("dbPageSize").and_then(Value::as_u64) {
+            prefs.db_page_size = u32::try_from(n).unwrap_or(100).clamp(10, 1000);
+        }
+        if let Some(n) = v.get("dbDefaultMaxRows").and_then(Value::as_u64) {
+            prefs.db_max_rows = u32::try_from(n).unwrap_or(1000).clamp(100, 50_000);
+        }
+        if let Some(n) = v.get("dbDefaultTimeoutSec").and_then(Value::as_u64) {
+            prefs.db_timeout_secs = u32::try_from(n).unwrap_or(30).clamp(5, 300);
+        }
+        if let Some(b) = v.get("dbConfirmDangerousSql").and_then(Value::as_bool) {
+            prefs.db_confirm_dangerous_sql = b;
+        }
+        if let Some(s) = v.get("sftpConflictStrategy").and_then(Value::as_str) {
+            s.clone_into(&mut prefs.sftp_conflict_strategy);
+        }
+        if let Some(n) = v.get("sftpDirConcurrency").and_then(Value::as_u64) {
+            prefs.sftp_concurrency = u8::try_from(n).unwrap_or(3).clamp(1, 8);
+        }
+        if let Some(b) = v.get("autoReconnect").and_then(Value::as_bool) {
+            prefs.auto_reconnect = b;
+        }
+        if let Some(b) = v.get("monitorEnabled").and_then(Value::as_bool) {
+            prefs.monitor_enabled = b;
+        }
         prefs
     }
 
@@ -848,6 +878,31 @@ impl GpuiBackend {
                     "gpuiWorkspaceLayout".to_owned(),
                     prefs.workspace_layout.to_json(),
                 );
+                obj.insert(
+                    "titlebarResourcesVisible".to_owned(),
+                    json!(prefs.titlebar_resources_visible),
+                );
+                obj.insert(
+                    "titlebarShortcutsVisible".to_owned(),
+                    json!(prefs.titlebar_shortcuts_visible),
+                );
+                obj.insert("dbPageSize".to_owned(), json!(prefs.db_page_size));
+                obj.insert("dbDefaultMaxRows".to_owned(), json!(prefs.db_max_rows));
+                obj.insert(
+                    "dbDefaultTimeoutSec".to_owned(),
+                    json!(prefs.db_timeout_secs),
+                );
+                obj.insert(
+                    "dbConfirmDangerousSql".to_owned(),
+                    json!(prefs.db_confirm_dangerous_sql),
+                );
+                obj.insert(
+                    "sftpConflictStrategy".to_owned(),
+                    Value::String(prefs.sftp_conflict_strategy.clone()),
+                );
+                obj.insert("sftpDirConcurrency".to_owned(), json!(prefs.sftp_concurrency));
+                obj.insert("autoReconnect".to_owned(), json!(prefs.auto_reconnect));
+                obj.insert("monitorEnabled".to_owned(), json!(prefs.monitor_enabled));
             }
             let _ = db.set_singleton(lc_store::Singletons::SETTINGS, &settings);
         }

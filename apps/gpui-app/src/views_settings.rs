@@ -14,6 +14,8 @@ pub enum SettingsTab {
     App,
     Terminal,
     Files,
+    Database,
+    Network,
     HostKeys,
     Shortcuts,
     About,
@@ -41,6 +43,8 @@ const SHORTCUTS_LIST: &[(&str, &str, &str)] = &[
     ("Enter / Shift + Enter", "下一处、上一处", "终端搜索"),
     ("Shift + PgUp / PgDn", "按页滚动", "终端"),
     ("双击 / 三击", "选中单词或整行", "终端"),
+    ("拖动标签到终端边缘", "左右 / 上下 / 跨主机分屏", "终端"),
+    ("右键工具栏图标", "自定义左右停靠与顺序", "工作区"),
     ("Ctrl + ,", "打开 / 关闭设置", "全局"),
     ("Ctrl + /", "打开快捷键说明", "全局"),
     ("Esc", "关闭当前弹窗或返回", "全局"),
@@ -68,6 +72,8 @@ impl LiteConnectGpuiApp {
                 &[
                     (SettingsTab::Terminal, "终端"),
                     (SettingsTab::Files, "文件"),
+                    (SettingsTab::Database, "数据库"),
+                    (SettingsTab::Network, "网络"),
                     (SettingsTab::HostKeys, "主机信任"),
                 ],
             ),
@@ -145,6 +151,8 @@ impl LiteConnectGpuiApp {
                     SettingsTab::App => "icons/settings.svg",
                     SettingsTab::Terminal => "icons/terminal.svg",
                     SettingsTab::Files => "icons/folder.svg",
+                    SettingsTab::Database => "icons/database.svg",
+                    SettingsTab::Network => "icons/activity.svg",
                     SettingsTab::HostKeys => "icons/shield.svg",
                     SettingsTab::Shortcuts => "icons/key.svg",
                     SettingsTab::About => "icons/help-circle.svg",
@@ -191,10 +199,12 @@ impl LiteConnectGpuiApp {
         }
 
         let content = match self.settings_tab {
-            SettingsTab::Appearance => Self::render_settings_appearance(cx).into_any_element(),
-            SettingsTab::App => Self::render_settings_app(cx).into_any_element(),
+            SettingsTab::Appearance => self.render_settings_appearance(cx).into_any_element(),
+            SettingsTab::App => self.render_settings_app(cx).into_any_element(),
             SettingsTab::Terminal => self.render_settings_terminal(cx).into_any_element(),
             SettingsTab::Files => self.render_settings_files(cx).into_any_element(),
+            SettingsTab::Database => self.render_settings_database(cx).into_any_element(),
+            SettingsTab::Network => self.render_settings_network(cx).into_any_element(),
             SettingsTab::HostKeys => self.render_settings_host_keys(cx).into_any_element(),
             SettingsTab::Shortcuts => Self::render_settings_shortcuts().into_any_element(),
             SettingsTab::About => self.render_settings_about().into_any_element(),
@@ -223,7 +233,15 @@ impl LiteConnectGpuiApp {
                             .h_full()
                             .p(px(24.0))
                             .overflow_y_scroll()
-                            .child(content),
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .w_full()
+                                    .max_w(px(760.0))
+                                    .mx_auto()
+                                    .child(content),
+                            ),
                     )
                     .child(crate::ui::vertical_scrollbar(
                         "settings-main-sb",
@@ -233,7 +251,7 @@ impl LiteConnectGpuiApp {
     }
 
     #[allow(clippy::too_many_lines)]
-    fn render_settings_appearance(cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_settings_appearance(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let active_id = current_theme().id;
         let mut grid = div().flex().flex_wrap().gap(px(10.0)).pt(px(8.0));
 
@@ -246,7 +264,7 @@ impl LiteConnectGpuiApp {
                     .id(("settings-theme-card", i))
                     .flex()
                     .flex_col()
-                    .w(px(186.0))
+                    .w(px(228.0))
                     .p(px(10.0))
                     .gap(px(metrics::GAP))
                     .rounded(px(metrics::PANEL_RADIUS))
@@ -311,11 +329,37 @@ impl LiteConnectGpuiApp {
             );
         }
 
+        let density_entity = cx.entity().downgrade();
+        let density_toggle = crate::ui::segmented_control(
+            [
+                ("settings-density-standard", "标准", false),
+                ("settings-density-compact", "紧凑", true),
+            ]
+            .into_iter()
+            .map(|(id, label, value)| crate::ui::SegmentedOption {
+                id: id.into(),
+                label: label.into(),
+                value,
+            })
+            .collect(),
+            &self.conn_compact,
+            move |compact, _, cx| {
+                let _ = density_entity.update(cx, |app, cx| {
+                    app.conn_compact = compact;
+                    app.prefs.compact_connections = compact;
+                    app.backend.save_preferences(&app.prefs);
+                    cx.notify();
+                });
+            },
+        );
+        let res_vis = self.prefs.titlebar_resources_visible;
+        let sc_vis = self.prefs.titlebar_shortcuts_visible;
+
         div()
             .flex()
             .flex_col()
             .gap(px(metrics::INSET))
-            .max_w(px(640.0))
+            .w_full()
             .child(
                 div()
                     .text_size(px(metrics::TITLE))
@@ -327,7 +371,7 @@ impl LiteConnectGpuiApp {
                 div()
                     .text_size(px(metrics::BODY))
                     .text_color(text_secondary())
-                    .child("选择应用主题配色，切换后立即生效并自动保存。"),
+                    .child("选择应用主题配色、列表密度与标题栏快捷按钮，修改后立即生效并自动保存。"),
             )
             .child(
                 div()
@@ -346,17 +390,78 @@ impl LiteConnectGpuiApp {
                     )
                     .child(grid),
             )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .p(px(16.0))
+                    .rounded(px(10.0))
+                    .bg(bg_panel())
+                    .border_1()
+                    .border_color(border_subtle())
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(text_primary())
+                            .child("界面与标题栏"),
+                    )
+                    .child(setting_row(
+                        "连接列表密度",
+                        "控制首页连接行的行高与留白密度。",
+                        density_toggle,
+                    ))
+                    .child(div().h(px(1.0)).w_full().bg(border_subtle()))
+                    .child(setting_row(
+                        "标题栏显示资源监控图标",
+                        "控制右上角内存与会话资源图标是否显示。",
+                        setting_toggle_pill(
+                            "settings-tb-res",
+                            res_vis,
+                            cx.listener(|this, _, _, cx| {
+                                this.prefs.titlebar_resources_visible =
+                                    !this.prefs.titlebar_resources_visible;
+                                if !this.prefs.titlebar_resources_visible {
+                                    this.show_resources_popup = false;
+                                }
+                                this.backend.save_preferences(&this.prefs);
+                                cx.notify();
+                            }),
+                        ),
+                    ))
+                    .child(div().h(px(1.0)).w_full().bg(border_subtle()))
+                    .child(setting_row(
+                        "标题栏显示快捷键图标",
+                        "控制右上角快捷键速查图标是否显示。",
+                        setting_toggle_pill(
+                            "settings-tb-shortcuts",
+                            sc_vis,
+                            cx.listener(|this, _, _, cx| {
+                                this.prefs.titlebar_shortcuts_visible =
+                                    !this.prefs.titlebar_shortcuts_visible;
+                                if !this.prefs.titlebar_shortcuts_visible {
+                                    this.show_shortcuts = false;
+                                }
+                                this.backend.save_preferences(&this.prefs);
+                                cx.notify();
+                            }),
+                        ),
+                    )),
+            )
     }
 
-    fn render_settings_app(cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_settings_app(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let locked = self.prefs.workspace_layout.locked;
         div()
             .flex()
             .flex_col()
             .gap(px(metrics::INSET))
-            .max_w(px(640.0))
+            .w_full()
             .child(
                 div()
-                    .text_size(px(metrics::TITLE)).font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_size(px(metrics::TITLE))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(text_primary())
                     .child("应用"),
             )
@@ -364,7 +469,60 @@ impl LiteConnectGpuiApp {
                 div()
                     .text_size(px(metrics::BODY))
                     .text_color(text_secondary())
-                    .child("管理常规偏好设置与默认配置。"),
+                    .child("管理常规偏好设置、工具栏布局与默认配置。"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .p(px(16.0))
+                    .rounded(px(10.0))
+                    .bg(bg_panel())
+                    .border_1()
+                    .border_color(border_subtle())
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(text_primary())
+                            .child("工作区工具栏布局"),
+                    )
+                    .child(setting_row(
+                        "锁定工具栏布局",
+                        "锁定后禁止拖拽工具栏图标调整顺序或停靠侧边。",
+                        setting_toggle_pill(
+                            "settings-lock-dock",
+                            locked,
+                            cx.listener(|this, _, _, cx| {
+                                this.prefs.workspace_layout.locked =
+                                    !this.prefs.workspace_layout.locked;
+                                this.sync_workspace_layout_from_prefs();
+                                this.backend.save_preferences(&this.prefs);
+                                cx.notify();
+                            }),
+                        ),
+                    ))
+                    .child(div().h(px(1.0)).w_full().bg(border_subtle()))
+                    .child(setting_row(
+                        "恢复默认工具栏",
+                        "将所有 SSH 工作区图标恢复至左侧默认顺序。",
+                        div()
+                            .id("settings-reset-dock")
+                            .px(px(12.0))
+                            .py(px(6.0))
+                            .rounded(px(metrics::RADIUS))
+                            .bg(bg_tertiary())
+                            .hover(|s| s.bg(bg_active_pill()))
+                            .cursor_pointer()
+                            .text_size(px(12.0))
+                            .text_color(text_primary())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.reset_workspace_layout_default();
+                                cx.notify();
+                            }))
+                            .child("恢复工具栏"),
+                    )),
             )
             .child(
                 div()
@@ -376,52 +534,31 @@ impl LiteConnectGpuiApp {
                     .bg(bg_panel())
                     .border_1()
                     .border_color(border_subtle())
-                    .child(
+                    .child(setting_row(
+                        "恢复默认设置",
+                        "重置主题、密度、终端、文件、数据库、网络与工具栏配置（不影响已保存连接）。",
                         div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.0))
-                                    .child(
-                                        div()
-                                            .text_size(px(13.0))
-                                            .text_color(text_primary())
-                                            .child("恢复默认设置"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(metrics::CAPTION))
-                                            .text_color(text_secondary())
-                                            .child("重置主题、列表密度、终端外观、心跳间隔与默认下载路径（不影响已保存连接）。"),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .id("settings-reset-defaults")
-                                    .px(px(12.0))
-                                    .py(px(6.0))
-                                    .rounded(px(metrics::RADIUS))
-                                    .bg(bg_tertiary())
-                                    .hover(|s| s.bg(bg_active_pill()))
-                                    .cursor_pointer()
-                                    .text_size(px(12.0))
-                                    .text_color(text_primary())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.prefs = crate::backend::AppPreferences::default();
-                                        set_theme_by_id(&this.prefs.theme);
-                                        this.conn_compact = this.prefs.compact_connections;
-                                        this.apply_terminal_appearance();
-                                        this.backend.save_preferences(&this.prefs);
-                                        "已恢复默认设置".clone_into(&mut this.status_line);
-                                        cx.notify();
-                                    }))
-                                    .child("恢复默认"),
-                            ),
-                    ),
+                            .id("settings-reset-defaults")
+                            .px(px(12.0))
+                            .py(px(6.0))
+                            .rounded(px(metrics::RADIUS))
+                            .bg(bg_tertiary())
+                            .hover(|s| s.bg(bg_active_pill()))
+                            .cursor_pointer()
+                            .text_size(px(12.0))
+                            .text_color(text_primary())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.prefs = crate::backend::AppPreferences::default();
+                                set_theme_by_id(&this.prefs.theme);
+                                this.conn_compact = this.prefs.compact_connections;
+                                this.sync_workspace_layout_from_prefs();
+                                this.apply_terminal_appearance();
+                                this.backend.save_preferences(&this.prefs);
+                                "已恢复默认设置".clone_into(&mut this.status_line);
+                                cx.notify();
+                            }))
+                            .child("恢复默认"),
+                    )),
             )
     }
 
@@ -508,7 +645,7 @@ impl LiteConnectGpuiApp {
             .flex()
             .flex_col()
             .gap(px(metrics::INSET))
-            .max_w(px(640.0))
+            .w_full()
             .child(
                 div()
                     .text_size(px(metrics::TITLE))
@@ -660,11 +797,57 @@ impl LiteConnectGpuiApp {
             self.prefs.download_dir.clone()
         };
 
+        let conflict_entity = cx.entity().downgrade();
+        let conflict_control = crate::ui::segmented_control(
+            [
+                ("sftp-cf-ask", "询问", "ask"),
+                ("sftp-cf-overwrite", "覆盖", "overwrite"),
+                ("sftp-cf-skip", "跳过", "skip"),
+                ("sftp-cf-rename", "保留两份", "rename"),
+            ]
+            .into_iter()
+            .map(|(id, label, value)| crate::ui::SegmentedOption {
+                id: id.into(),
+                label: label.into(),
+                value: value.to_owned(),
+            })
+            .collect(),
+            &self.prefs.sftp_conflict_strategy,
+            move |value, _, cx| {
+                let _ = conflict_entity.update(cx, |app, cx| {
+                    app.prefs.sftp_conflict_strategy = value;
+                    app.backend.save_preferences(&app.prefs);
+                    "已保存 SFTP 冲突策略".clone_into(&mut app.status_line);
+                    cx.notify();
+                });
+            },
+        );
+        let conc_entity = cx.entity().downgrade();
+        let conc_control = crate::ui::segmented_control(
+            [1u8, 2, 3, 5]
+                .into_iter()
+                .map(|n| crate::ui::SegmentedOption {
+                    id: format!("sftp-conc-{n}").into(),
+                    label: n.to_string().into(),
+                    value: n,
+                })
+                .collect(),
+            &self.prefs.sftp_concurrency,
+            move |n, _, cx| {
+                let _ = conc_entity.update(cx, |app, cx| {
+                    app.prefs.sftp_concurrency = n;
+                    app.backend.save_preferences(&app.prefs);
+                    app.status_line = format!("已保存目录传输并发数：{n}");
+                    cx.notify();
+                });
+            },
+        );
+
         div()
             .flex()
             .flex_col()
             .gap(px(metrics::INSET))
-            .max_w(px(640.0))
+            .w_full()
             .child(
                 div()
                     .text_size(px(metrics::TITLE))
@@ -676,7 +859,7 @@ impl LiteConnectGpuiApp {
                 div()
                     .text_size(px(metrics::BODY))
                     .text_color(text_secondary())
-                    .child("配置 SFTP 下载文件的本地保存目录。"),
+                    .child("配置 SFTP 默认下载目录、同名冲突策略与目录传输并发数。"),
             )
             .child(
                 div()
@@ -769,6 +952,272 @@ impl LiteConnectGpuiApp {
                             ),
                     ),
             )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .p(px(16.0))
+                    .rounded(px(10.0))
+                    .bg(bg_panel())
+                    .border_1()
+                    .border_color(border_subtle())
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(text_primary())
+                            .child("传输行为"),
+                    )
+                    .child(setting_row(
+                        "同名文件冲突策略",
+                        "上传或下载遇到同名目标文件时的默认处理方式。",
+                        conflict_control,
+                    ))
+                    .child(div().h(px(1.0)).w_full().bg(border_subtle()))
+                    .child(setting_row(
+                        "目录传输并发数",
+                        "批量递归传输目录时的同时传输文件数上限。",
+                        conc_control,
+                    )),
+            )
+    }
+
+    fn render_settings_database(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let page_entity = cx.entity().downgrade();
+        let page_control = crate::ui::segmented_control(
+            [50u32, 100, 200, 500]
+                .into_iter()
+                .map(|n| crate::ui::SegmentedOption {
+                    id: format!("db-ps-{n}").into(),
+                    label: n.to_string().into(),
+                    value: n,
+                })
+                .collect(),
+            &self.prefs.db_page_size,
+            move |n, _, cx| {
+                let _ = page_entity.update(cx, |app, cx| {
+                    app.prefs.db_page_size = n;
+                    app.backend.save_preferences(&app.prefs);
+                    app.status_line = format!("已保存默认分页大小：{n}");
+                    cx.notify();
+                });
+            },
+        );
+        let max_entity = cx.entity().downgrade();
+        let max_control = crate::ui::segmented_control(
+            [500u32, 1000, 5000, 10_000]
+                .into_iter()
+                .map(|n| crate::ui::SegmentedOption {
+                    id: format!("db-mr-{n}").into(),
+                    label: n.to_string().into(),
+                    value: n,
+                })
+                .collect(),
+            &self.prefs.db_max_rows,
+            move |n, _, cx| {
+                let _ = max_entity.update(cx, |app, cx| {
+                    app.prefs.db_max_rows = n;
+                    app.backend.save_preferences(&app.prefs);
+                    app.status_line = format!("已保存最大返回行数：{n}");
+                    cx.notify();
+                });
+            },
+        );
+        let timeout_entity = cx.entity().downgrade();
+        let timeout_control = crate::ui::segmented_control(
+            [15u32, 30, 60, 120]
+                .into_iter()
+                .map(|s| crate::ui::SegmentedOption {
+                    id: format!("db-to-{s}").into(),
+                    label: format!("{s}s").into(),
+                    value: s,
+                })
+                .collect(),
+            &self.prefs.db_timeout_secs,
+            move |s, _, cx| {
+                let _ = timeout_entity.update(cx, |app, cx| {
+                    app.prefs.db_timeout_secs = s;
+                    app.backend.save_preferences(&app.prefs);
+                    app.status_line = format!("已保存查询超时：{s}s");
+                    cx.notify();
+                });
+            },
+        );
+        let confirm_sql = self.prefs.db_confirm_dangerous_sql;
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(metrics::INSET))
+            .w_full()
+            .child(
+                div()
+                    .text_size(px(metrics::TITLE))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(text_primary())
+                    .child("数据库"),
+            )
+            .child(
+                div()
+                    .text_size(px(metrics::BODY))
+                    .text_color(text_secondary())
+                    .child("配置新建查询标签页与表数据浏览标签页的默认参数。"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .p(px(16.0))
+                    .rounded(px(10.0))
+                    .bg(bg_panel())
+                    .border_1()
+                    .border_color(border_subtle())
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(text_primary())
+                            .child("查询与浏览默认值"),
+                    )
+                    .child(setting_row(
+                        "默认分页大小",
+                        "打开表数据浏览页时的每页行数。",
+                        page_control,
+                    ))
+                    .child(div().h(px(1.0)).w_full().bg(border_subtle()))
+                    .child(setting_row(
+                        "最大返回行数",
+                        "新建 SQL 查询标签页单次执行允许返回的最大行数。",
+                        max_control,
+                    ))
+                    .child(div().h(px(1.0)).w_full().bg(border_subtle()))
+                    .child(setting_row(
+                        "查询超时时间",
+                        "单条 SQL 执行超时后自动取消。",
+                        timeout_control,
+                    ))
+                    .child(div().h(px(1.0)).w_full().bg(border_subtle()))
+                    .child(setting_row(
+                        "高危 SQL 执行前确认",
+                        "执行 DROP、TRUNCATE 或无条件 DELETE/UPDATE 前提示确认。",
+                        setting_toggle_pill(
+                            "settings-db-confirm-danger",
+                            confirm_sql,
+                            cx.listener(|this, _, _, cx| {
+                                this.prefs.db_confirm_dangerous_sql =
+                                    !this.prefs.db_confirm_dangerous_sql;
+                                this.backend.save_preferences(&this.prefs);
+                                cx.notify();
+                            }),
+                        ),
+                    )),
+            )
+    }
+
+    fn render_settings_network(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let ka_entity = cx.entity().downgrade();
+        let ka_control = crate::ui::segmented_control(
+            [
+                (0u32, "关闭"),
+                (15, "15s"),
+                (30, "30s"),
+                (60, "60s"),
+            ]
+            .into_iter()
+            .map(|(secs, label)| crate::ui::SegmentedOption {
+                id: format!("net-ka-{secs}").into(),
+                label: label.into(),
+                value: secs,
+            })
+            .collect(),
+            &self.prefs.keepalive_secs,
+            move |secs, _, cx| {
+                let _ = ka_entity.update(cx, |app, cx| {
+                    app.prefs.keepalive_secs = secs;
+                    app.backend.save_preferences(&app.prefs);
+                    app.status_line = if secs == 0 {
+                        "已关闭默认心跳保活".to_owned()
+                    } else {
+                        format!("已保存默认心跳间隔：{secs}s")
+                    };
+                    cx.notify();
+                });
+            },
+        );
+        let auto_rec = self.prefs.auto_reconnect;
+        let mon_on = self.prefs.monitor_enabled;
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(metrics::INSET))
+            .w_full()
+            .child(
+                div()
+                    .text_size(px(metrics::TITLE))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(text_primary())
+                    .child("网络"),
+            )
+            .child(
+                div()
+                    .text_size(px(metrics::BODY))
+                    .text_color(text_secondary())
+                    .child("配置 SSH 连接保活、断线自动重连与监控采集偏好。"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .p(px(16.0))
+                    .rounded(px(10.0))
+                    .bg(bg_panel())
+                    .border_1()
+                    .border_color(border_subtle())
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(text_primary())
+                            .child("连接与监控"),
+                    )
+                    .child(setting_row(
+                        "默认心跳保活",
+                        "定期发送保活包，防止空闲连接被防火墙断开。",
+                        ka_control,
+                    ))
+                    .child(div().h(px(1.0)).w_full().bg(border_subtle()))
+                    .child(setting_row(
+                        "断线自动重连",
+                        "SSH 会话意外中断时自动尝试按退避策略重连。",
+                        setting_toggle_pill(
+                            "settings-net-autoreconnect",
+                            auto_rec,
+                            cx.listener(|this, _, _, cx| {
+                                this.prefs.auto_reconnect = !this.prefs.auto_reconnect;
+                                this.backend.save_preferences(&this.prefs);
+                                cx.notify();
+                            }),
+                        ),
+                    ))
+                    .child(div().h(px(1.0)).w_full().bg(border_subtle()))
+                    .child(setting_row(
+                        "启用服务器资源监控",
+                        "打开监控抽屉时采集远端 CPU、内存、磁盘与进程信息。",
+                        setting_toggle_pill(
+                            "settings-net-monitor",
+                            mon_on,
+                            cx.listener(|this, _, _, cx| {
+                                this.prefs.monitor_enabled = !this.prefs.monitor_enabled;
+                                this.backend.save_preferences(&this.prefs);
+                                cx.notify();
+                            }),
+                        ),
+                    )),
+            )
     }
 
     #[allow(clippy::too_many_lines)]
@@ -850,7 +1299,7 @@ impl LiteConnectGpuiApp {
             .flex()
             .flex_col()
             .gap(px(metrics::INSET))
-            .max_w(px(680.0))
+            .w_full()
             .child(
                 div()
                     .flex()
@@ -951,7 +1400,7 @@ impl LiteConnectGpuiApp {
             .flex()
             .flex_col()
             .gap(px(metrics::INSET))
-            .max_w(px(640.0))
+            .w_full()
             .child(
                 div()
                     .text_size(px(metrics::TITLE))
@@ -976,7 +1425,7 @@ impl LiteConnectGpuiApp {
             .flex()
             .flex_col()
             .gap(px(metrics::INSET))
-            .max_w(px(640.0))
+            .w_full()
             .child(
                 div()
                     .text_size(px(metrics::TITLE))
@@ -1421,4 +1870,71 @@ impl LiteConnectGpuiApp {
                     .child(results),
             )
     }
+}
+
+fn setting_row(
+    title: &'static str,
+    desc: &'static str,
+    control: impl IntoElement,
+) -> gpui::Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(16.0))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .text_color(text_primary())
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .text_size(px(metrics::CAPTION))
+                        .text_color(text_secondary())
+                        .child(desc),
+                ),
+        )
+        .child(div().flex_shrink_0().child(control))
+}
+
+fn setting_toggle_pill(
+    id: &'static str,
+    enabled: bool,
+    on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .min_w(px(58.0))
+        .px(px(12.0))
+        .py(px(5.0))
+        .rounded(px(99.0))
+        .border_1()
+        .border_color(if enabled { accent() } else { border_color() })
+        .bg(if enabled {
+            gpui::Hsla::from(accent()).alpha(0.16)
+        } else {
+            gpui::Hsla::from(bg_tertiary())
+        })
+        .cursor_pointer()
+        .hover(|s| s.opacity(0.88))
+        .text_size(px(11.5))
+        .font_weight(if enabled {
+            gpui::FontWeight::MEDIUM
+        } else {
+            gpui::FontWeight::NORMAL
+        })
+        .text_color(if enabled { accent() } else { text_secondary() })
+        .on_click(on_click)
+        .child(if enabled { "已开启" } else { "已关闭" })
 }

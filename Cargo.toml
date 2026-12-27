@@ -16,7 +16,6 @@ default-members = ["apps/gpui-app"]
 version = "0.1.0"
 edition = "2024"
 license = "GPL-3.0-only"
-authors = ["LiteConnect"]
 rust-version = "1.95"
 
 [workspace.dependencies]

@@ -305,6 +305,7 @@ pub struct DbWorkbenchState {
     pub drop_confirm_modal: Option<DbConfirmDropModal>,
     pub nav_menu: Option<DbNavContextMenu>,
     pub cell_menu: Option<DbCellContextMenu>,
+    pub tab_menu: Option<(String, gpui::Point<gpui::Pixels>)>,
     pub script_job_id: Option<String>,
     pub script_banner: Option<(String, bool)>,
 }
@@ -403,6 +404,7 @@ impl DbWorkbenchState {
             drop_confirm_modal: None,
             nav_menu: None,
             cell_menu: None,
+            tab_menu: None,
             script_job_id: None,
             script_banner: None,
         }
@@ -1021,8 +1023,8 @@ impl LiteConnectGpuiApp {
             in_transaction: false,
             tx_started_at_ms: None,
             read_only: false,
-            max_rows: 1000,
-            timeout_ms: 30_000,
+            max_rows: self.prefs.db_max_rows as usize,
+            timeout_ms: u64::from(self.prefs.db_timeout_secs) * 1000,
             output_tab: DbOutputTab::Result,
             result: None,
             error: None,
@@ -1081,7 +1083,7 @@ impl LiteConnectGpuiApp {
             table: table.clone(),
             panel,
             page: 1,
-            page_size: 100,
+            page_size: u64::from(self.prefs.db_page_size),
             sort_col: None,
             sort_asc: true,
             where_filter: String::new(),
@@ -2022,6 +2024,7 @@ impl LiteConnectGpuiApp {
             let tid = tab.id().to_owned();
             let tid_close = tid.clone();
             let tid_ren = tid.clone();
+            let tid_ctx = tid.clone();
             let is_active = active_id == Some(tab.id());
             let is_query = matches!(tab, DbTab::Query(_));
             let is_renaming = is_query && renaming_id == Some(tab.id());
@@ -2068,6 +2071,14 @@ impl LiteConnectGpuiApp {
                         }
                     })
                     .cursor_pointer()
+                    .on_mouse_down(
+                        gpui::MouseButton::Right,
+                        cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.db_ui.tab_menu = Some((tid_ctx.clone(), ev.position));
+                            cx.notify();
+                        }),
+                    )
                     .on_mouse_down(
                         gpui::MouseButton::Left,
                         cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
@@ -2280,7 +2291,116 @@ impl LiteConnectGpuiApp {
         if let Some(menu) = &self.db_ui.cell_menu {
             return Some(self.render_db_cell_context_menu(menu, viewport, cx).into_any_element());
         }
+        if let Some((tid, pos)) = &self.db_ui.tab_menu {
+            return Some(
+                self.render_db_tab_context_menu(tid, *pos, viewport, cx)
+                    .into_any_element(),
+            );
+        }
         None
+    }
+
+    fn render_db_tab_context_menu(
+        &self,
+        tab_id: &str,
+        pos: gpui::Point<gpui::Pixels>,
+        viewport: gpui::Size<gpui::Pixels>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let tid_cur = tab_id.to_owned();
+        let other_ids: Vec<String> = self
+            .db_ui
+            .tabs
+            .iter()
+            .filter(|t| t.id() != tab_id)
+            .map(|t| t.id().to_owned())
+            .collect();
+        let right_ids: Vec<String> = self
+            .db_ui
+            .tabs
+            .iter()
+            .position(|t| t.id() == tab_id)
+            .map(|idx| {
+                self.db_ui
+                    .tabs
+                    .iter()
+                    .skip(idx + 1)
+                    .map(|t| t.id().to_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let all_ids: Vec<String> = self.db_ui.tabs.iter().map(|t| t.id().to_owned()).collect();
+        let has_others = !other_ids.is_empty();
+        let has_right = !right_ids.is_empty();
+
+        let mut card = crate::ui::menu_container("db-tab-ctx-menu", 172.0, viewport).child(
+            crate::ui::menu_item(
+                "db-tab-ctx-close",
+                "icons/close.svg",
+                "关闭当前标签",
+                false,
+                cx.listener(move |this, _, _, cx| {
+                    this.db_ui.tab_menu = None;
+                    this.close_db_tab(&tid_cur, cx);
+                    cx.notify();
+                }),
+            ),
+        );
+        if has_others {
+            card = card.child(crate::ui::menu_item(
+                "db-tab-ctx-others",
+                "icons/close.svg",
+                "关闭其他标签",
+                false,
+                cx.listener(move |this, _, _, cx| {
+                    this.db_ui.tab_menu = None;
+                    for id in &other_ids {
+                        this.close_db_tab(id, cx);
+                    }
+                    cx.notify();
+                }),
+            ));
+        }
+        if has_right {
+            card = card.child(crate::ui::menu_item(
+                "db-tab-ctx-right",
+                "icons/chevron-right.svg",
+                "关闭右侧标签",
+                false,
+                cx.listener(move |this, _, _, cx| {
+                    this.db_ui.tab_menu = None;
+                    for id in &right_ids {
+                        this.close_db_tab(id, cx);
+                    }
+                    cx.notify();
+                }),
+            ));
+        }
+        card = card
+            .child(crate::ui::menu_divider())
+            .child(crate::ui::menu_item(
+                "db-tab-ctx-all",
+                "icons/trash.svg",
+                "关闭全部标签",
+                true,
+                cx.listener(move |this, _, _, cx| {
+                    this.db_ui.tab_menu = None;
+                    for id in &all_ids {
+                        this.close_db_tab(id, cx);
+                    }
+                    cx.notify();
+                }),
+            ));
+
+        crate::ui::context_menu(
+            "db-tab-ctx-backdrop",
+            pos,
+            card,
+            cx.listener(|this, _, _, cx| {
+                this.db_ui.tab_menu = None;
+                cx.notify();
+            }),
+        )
     }
 
     pub(crate) fn render_db_modals(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {

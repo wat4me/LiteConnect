@@ -40,6 +40,16 @@ pub struct AppPreferences {
     pub keepalive_secs: u32,
     pub download_dir: String,
     pub workspace_layout: crate::ui::WorkspaceDockLayout,
+    pub titlebar_resources_visible: bool,
+    pub titlebar_shortcuts_visible: bool,
+    pub db_page_size: u32,
+    pub db_max_rows: u32,
+    pub db_timeout_secs: u32,
+    pub db_confirm_dangerous_sql: bool,
+    pub sftp_conflict_strategy: String,
+    pub sftp_concurrency: u8,
+    pub auto_reconnect: bool,
+    pub monitor_enabled: bool,
 }
 
 impl Default for AppPreferences {
@@ -52,6 +62,16 @@ impl Default for AppPreferences {
             keepalive_secs: 30,
             download_dir: String::new(),
             workspace_layout: crate::ui::WorkspaceDockLayout::default(),
+            titlebar_resources_visible: true,
+            titlebar_shortcuts_visible: true,
+            db_page_size: 100,
+            db_max_rows: 1000,
+            db_timeout_secs: 30,
+            db_confirm_dangerous_sql: true,
+            sftp_conflict_strategy: "ask".to_owned(),
+            sftp_concurrency: 3,
+            auto_reconnect: true,
+            monitor_enabled: true,
         }
     }
 }

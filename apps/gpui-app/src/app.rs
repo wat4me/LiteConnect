@@ -60,6 +60,13 @@ pub(crate) enum GroupFilter {
     Group(usize),
 }
 
+#[derive(Debug, Clone, Copy)]
+struct TabContextMenu {
+    session_idx: usize,
+    is_host_tab: bool,
+    pos: gpui::Point<gpui::Pixels>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum DockPanel {
     None,
@@ -266,6 +273,7 @@ pub struct LiteConnectGpuiApp {
     tool_drag: Option<crate::ui::ToolDragState>,
     suppress_next_tool_click: bool,
     tool_context_menu: Option<crate::ui::ToolContextMenu>,
+    tab_context_menu: Option<TabContextMenu>,
     ssh_workspace_bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
     pub(crate) conn_drag: Option<crate::ui::ConnDragState>,
     pub(crate) monitors: HashMap<String, MonitorData>,
@@ -589,6 +597,7 @@ impl LiteConnectGpuiApp {
             tool_drag: None,
             suppress_next_tool_click: false,
             tool_context_menu: None,
+            tab_context_menu: None,
             ssh_workspace_bounds: std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::default())),
             conn_drag: None,
             monitors: HashMap::new(),
@@ -1363,6 +1372,11 @@ impl LiteConnectGpuiApp {
                 self.show_resources_popup = false;
                 if self.show_settings {
                     self.known_hosts = self.backend.list_known_hosts();
+                    if self.status_line.starts_with("已打开")
+                        || self.status_line.starts_with("已切换至")
+                    {
+                        "就绪".clone_into(&mut self.status_line);
+                    }
                 }
                 cx.notify();
                 return;
@@ -3136,6 +3150,19 @@ impl LiteConnectGpuiApp {
                             }),
                         )
                     })
+                    .on_mouse_down(
+                        gpui::MouseButton::Right,
+                        cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.tab_split_drag = None;
+                            this.tab_context_menu = Some(TabContextMenu {
+                                session_idx: idx,
+                                is_host_tab: true,
+                                pos: ev.position,
+                            });
+                            cx.notify();
+                        }),
+                    )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if std::mem::take(&mut this.suppress_next_tab_click) {
                             return;
@@ -3288,65 +3315,70 @@ impl LiteConnectGpuiApp {
                     .items_center()
                     .gap(px(3.0))
                     .mr(px(8.0))
-                    .child(
-                        div()
-                            .id("titlebar-shortcuts-btn")
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(28.0))
-                            .rounded(px(metrics::RADIUS))
-                            .cursor_pointer()
-                            .when(self.show_shortcuts, |d| d.bg(bg_active_pill()))
-                            .hover(|s| s.bg(bg_active_pill()))
-                            .tooltip(make_tooltip("快捷键 (Ctrl+/)"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.show_resources_popup = false;
-                                this.show_shortcuts = !this.show_shortcuts;
-                                cx.notify();
-                            }))
-                            .child(
-                                svg()
-                                    .path("icons/help-circle.svg")
-                                    .size(px(14.0))
-                                    .text_color(if self.show_shortcuts {
-                                        text_primary()
-                                    } else {
-                                        icon_muted()
-                                    }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("titlebar-resources-btn")
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(28.0))
-                            .rounded(px(metrics::RADIUS))
-                            .cursor_pointer()
-                            .when(self.show_resources_popup, |d| d.bg(bg_active_pill()))
-                            .hover(|s| s.bg(bg_active_pill()))
-                            .tooltip(make_tooltip("资源占用"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.show_shortcuts = false;
-                                this.show_resources_popup = !this.show_resources_popup;
-                                if this.show_resources_popup {
-                                    this.self_mem_bytes = this.backend.sample_self_memory_bytes();
-                                }
-                                cx.notify();
-                            }))
-                            .child(
-                                svg()
-                                    .path("icons/activity.svg")
-                                    .size(px(14.0))
-                                    .text_color(if self.show_resources_popup {
-                                        accent()
-                                    } else {
-                                        icon_muted()
-                                    }),
-                            ),
-                    )
+                    .when(self.prefs.titlebar_shortcuts_visible, |d| {
+                        d.child(
+                            div()
+                                .id("titlebar-shortcuts-btn")
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .size(px(28.0))
+                                .rounded(px(metrics::RADIUS))
+                                .cursor_pointer()
+                                .when(self.show_shortcuts, |d| d.bg(bg_active_pill()))
+                                .hover(|s| s.bg(bg_active_pill()))
+                                .tooltip(make_tooltip("快捷键 (Ctrl+/)"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.show_resources_popup = false;
+                                    this.show_shortcuts = !this.show_shortcuts;
+                                    cx.notify();
+                                }))
+                                .child(
+                                    svg()
+                                        .path("icons/help-circle.svg")
+                                        .size(px(14.0))
+                                        .text_color(if self.show_shortcuts {
+                                            text_primary()
+                                        } else {
+                                            icon_muted()
+                                        }),
+                                ),
+                        )
+                    })
+                    .when(self.prefs.titlebar_resources_visible, |d| {
+                        d.child(
+                            div()
+                                .id("titlebar-resources-btn")
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .size(px(28.0))
+                                .rounded(px(metrics::RADIUS))
+                                .cursor_pointer()
+                                .when(self.show_resources_popup, |d| d.bg(bg_active_pill()))
+                                .hover(|s| s.bg(bg_active_pill()))
+                                .tooltip(make_tooltip("资源占用"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.show_shortcuts = false;
+                                    this.show_resources_popup = !this.show_resources_popup;
+                                    if this.show_resources_popup {
+                                        this.self_mem_bytes =
+                                            this.backend.sample_self_memory_bytes();
+                                    }
+                                    cx.notify();
+                                }))
+                                .child(
+                                    svg()
+                                        .path("icons/activity.svg")
+                                        .size(px(14.0))
+                                        .text_color(if self.show_resources_popup {
+                                            accent()
+                                        } else {
+                                            icon_muted()
+                                        }),
+                                ),
+                        )
+                    })
                     .child(
                         div()
                             .id("titlebar-settings-btn")
@@ -3367,6 +3399,11 @@ impl LiteConnectGpuiApp {
                                 this.show_settings = !this.show_settings;
                                 if this.show_settings {
                                     this.known_hosts = this.backend.list_known_hosts();
+                                    if this.status_line.starts_with("已打开")
+                                        || this.status_line.starts_with("已切换至")
+                                    {
+                                        "就绪".clone_into(&mut this.status_line);
+                                    }
                                 }
                                 cx.notify();
                             }))
@@ -3917,6 +3954,19 @@ impl LiteConnectGpuiApp {
                                 active: false,
                                 target: None,
                             });
+                        }),
+                    )
+                    .on_mouse_down(
+                        gpui::MouseButton::Right,
+                        cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.tab_split_drag = None;
+                            this.tab_context_menu = Some(TabContextMenu {
+                                session_idx: s_idx,
+                                is_host_tab: false,
+                                pos: ev.position,
+                            });
+                            cx.notify();
                         }),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -5260,6 +5310,9 @@ impl Render for LiteConnectGpuiApp {
         if let Some(menu) = &self.tool_context_menu {
             root = root.child(self.render_tool_context_menu(*menu, window.viewport_size(), cx));
         }
+        if let Some(menu) = &self.tab_context_menu {
+            root = root.child(self.render_tab_context_menu(*menu, window.viewport_size(), cx));
+        }
 
         if let Some(drag) = &self.tab_split_drag
             && drag.active
@@ -5371,6 +5424,132 @@ impl LiteConnectGpuiApp {
     fn persist_workspace_layout(&mut self) {
         self.prefs.workspace_layout = self.workspace_layout.clone();
         self.backend.save_preferences(&self.prefs);
+    }
+
+    pub(crate) fn sync_workspace_layout_from_prefs(&mut self) {
+        self.workspace_layout = self.prefs.workspace_layout.clone();
+    }
+
+    pub(crate) fn reset_workspace_layout_default(&mut self) {
+        self.workspace_layout = crate::ui::WorkspaceDockLayout::default();
+        if self.right_dock_panel != DockPanel::None {
+            self.left_dock_panel = self.right_dock_panel;
+            self.right_dock_panel = DockPanel::None;
+        }
+        self.persist_workspace_layout();
+        "已恢复默认工具栏布局".clone_into(&mut self.status_line);
+    }
+
+    fn render_tab_context_menu(
+        &self,
+        menu: TabContextMenu,
+        viewport: gpui::Size<gpui::Pixels>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let idx = menu.session_idx;
+        let is_host = menu.is_host_tab;
+        let other_sids: Vec<SessionId> = if let Some(target) = self.sessions.get(idx) {
+            if is_host {
+                let target_cid = &target.connection_id;
+                self.host_tabs
+                    .iter()
+                    .filter(|h| &h.connection_id != target_cid)
+                    .map(|h| h.active.clone())
+                    .collect()
+            } else {
+                let target_cid = &target.connection_id;
+                let target_sid = &target.session_id;
+                self.sessions
+                    .iter()
+                    .filter(|s| &s.connection_id == target_cid && &s.session_id != target_sid)
+                    .map(|s| s.session_id.clone())
+                    .collect()
+            }
+        } else {
+            Vec::new()
+        };
+        let has_others = !other_sids.is_empty();
+        let close_label = if is_host { "关闭此主机连接" } else { "关闭当前终端" };
+        let others_label = if is_host { "关闭其他主机" } else { "关闭其他终端" };
+
+        let mut card = crate::ui::menu_container("ssh-tab-ctx-menu", 176.0, viewport)
+            .child(crate::ui::menu_item(
+                "ssh-tab-ctx-sv",
+                "icons/split-v.svg",
+                "左右分屏",
+                false,
+                cx.listener(move |this, _, _, cx| {
+                    this.tab_context_menu = None;
+                    if this.active_session_idx.is_some_and(|a| a != idx) {
+                        this.commit_tab_split_drop(
+                            idx,
+                            crate::ui::SplitMode::Vertical,
+                            crate::ui::SplitSide::Right,
+                        );
+                    } else if idx < this.sessions.len() {
+                        this.open_split_mode(idx, crate::ui::SplitMode::Vertical);
+                    }
+                    cx.notify();
+                }),
+            ))
+            .child(crate::ui::menu_item(
+                "ssh-tab-ctx-sh",
+                "icons/split-h.svg",
+                "上下分屏",
+                false,
+                cx.listener(move |this, _, _, cx| {
+                    this.tab_context_menu = None;
+                    if this.active_session_idx.is_some_and(|a| a != idx) {
+                        this.commit_tab_split_drop(
+                            idx,
+                            crate::ui::SplitMode::Horizontal,
+                            crate::ui::SplitSide::Bottom,
+                        );
+                    } else if idx < this.sessions.len() {
+                        this.open_split_mode(idx, crate::ui::SplitMode::Horizontal);
+                    }
+                    cx.notify();
+                }),
+            ))
+            .child(crate::ui::menu_divider())
+            .child(crate::ui::menu_item(
+                "ssh-tab-ctx-close",
+                "icons/close.svg",
+                close_label,
+                false,
+                cx.listener(move |this, _, _, cx| {
+                    this.tab_context_menu = None;
+                    this.close_tabs(idx, is_host);
+                    cx.notify();
+                }),
+            ));
+        if has_others {
+            card = card.child(crate::ui::menu_item(
+                "ssh-tab-ctx-others",
+                "icons/trash.svg",
+                others_label,
+                true,
+                cx.listener(move |this, _, _, cx| {
+                    this.tab_context_menu = None;
+                    for sid in &other_sids {
+                        if let Some(pos) = this.sessions.iter().position(|s| &s.session_id == sid) {
+                            this.close_tabs(pos, is_host);
+                        }
+                    }
+                    cx.notify();
+                }),
+            ));
+        }
+
+        crate::ui::context_menu(
+            "ssh-tab-ctx-backdrop",
+            menu.pos,
+            card,
+            cx.listener(|this, _, _, cx| {
+                this.tab_context_menu = None;
+                cx.notify();
+            }),
+        )
     }
 
     fn relocate_active_panel_for_tool(
