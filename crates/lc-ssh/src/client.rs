@@ -11,7 +11,8 @@ use tokio::net::TcpStream;
 use tracing::{debug, info};
 
 use crate::host_key::{HostKeyReject, HostKeyStore, verify_host_key};
-use crate::x11::{X11ForwardTarget, prepare_x11_target};
+use crate::x11::{X11ForwardTarget, prepare_x11_target, rewrite_x11_setup_prefix};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const DEFAULT_CONNECT_TIMEOUT_SECS: u64 = 15;
 const DEFAULT_KEEPALIVE_INTERVAL_SECS: u64 = 30;
@@ -85,6 +86,40 @@ impl client::Handler for SshClientHandler {
                 Ok(mut local_tcp) => {
                     let _ = local_tcp.set_nodelay(true);
                     let mut ssh_stream = channel.into_stream();
+                    if let Some(auth) = target.auth_rewrite.clone() {
+                        let mut prefix = Vec::with_capacity(64);
+                        let mut tmp = [0u8; 64];
+                        let rewritten = loop {
+                            let read_res =
+                                tokio::time::timeout(Duration::from_secs(5), ssh_stream.read(&mut tmp))
+                                    .await;
+                            let Ok(Ok(n)) = read_res else {
+                                tracing::warn!("X11 authorization setup timed out or failed");
+                                return;
+                            };
+                            if n == 0 {
+                                return;
+                            }
+                            prefix.extend_from_slice(&tmp[..n]);
+                            match rewrite_x11_setup_prefix(&prefix, &auth) {
+                                Ok(Some(out)) => break out,
+                                Ok(None) => {
+                                    if prefix.len() > 256 {
+                                        tracing::warn!("X11 setup prefix exceeded limit");
+                                        return;
+                                    }
+                                }
+                                Err(msg) => {
+                                    tracing::warn!(reason = msg, "rejected X11 channel auth");
+                                    return;
+                                }
+                            }
+                        };
+                        if let Err(err) = local_tcp.write_all(&rewritten).await {
+                            tracing::warn!(%err, "failed to forward rewritten X11 setup packet");
+                            return;
+                        }
+                    }
                     if let Err(err) =
                         tokio::io::copy_bidirectional(&mut ssh_stream, &mut local_tcp).await
                     {
@@ -145,8 +180,10 @@ pub(crate) async fn connect_and_open_pty(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or("127.0.0.1");
+        let x11_mode = req.x11_mode.unwrap_or(lc_protocol::X11Mode::Auto);
         let x11_display = req.x11_display.unwrap_or(0);
         prepare_x11_target(
+            x11_mode,
             x11_host,
             x11_display,
             req.x11_auto_start.unwrap_or(true),
@@ -216,7 +253,13 @@ pub(crate) async fn connect_and_open_pty(
 
     if let Some(target) = &x11_target
         && let Err(err) = channel
-            .request_x11(true, false, "MIT-MAGIC-COOKIE-1", target.cookie_hex.as_str(), 0)
+            .request_x11(
+                true,
+                false,
+                "MIT-MAGIC-COOKIE-1",
+                target.remote_cookie_hex.as_str(),
+                0,
+            )
             .await
     {
         tracing::warn!(%err, "remote server rejected X11 forwarding; continuing plain shell");

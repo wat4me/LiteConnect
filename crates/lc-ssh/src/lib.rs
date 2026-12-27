@@ -16,4 +16,7 @@ pub use sftp::{
     NoopTransferSink, SftpClient, SftpEditorSaveResult, SftpEditorSnapshot, SftpFileStat,
     TransferEventSink, TransferGuard, TransferTracker,
 };
-pub use x11::{X11ForwardTarget, detect_x11_executable, probe_x11_tcp};
+pub use x11::{
+    ManagedX11Target, X11AuthPair, X11ForwardTarget, detect_x11_executable, ensure_managed_x11,
+    probe_x11_tcp, stop_managed_x11,
+};

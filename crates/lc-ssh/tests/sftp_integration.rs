@@ -387,6 +387,7 @@ async fn sftp_multiplexed_over_ssh_supports_list_pipelined_upload_and_download()
                 keepalive_interval_secs: Some(0),
                 connect_timeout_secs: Some(5),
                 x11_forwarding: None,
+                x11_mode: None,
                 x11_host: None,
                 x11_display: None,
                 x11_executable: None,

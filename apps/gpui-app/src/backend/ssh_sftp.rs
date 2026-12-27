@@ -131,6 +131,7 @@ impl GpuiBackend {
                 keepalive_interval_secs: Some(0),
                 connect_timeout_secs: Some(10),
                 x11_forwarding: None,
+                x11_mode: None,
                 x11_host: None,
                 x11_display: None,
                 x11_executable: None,
@@ -157,6 +158,24 @@ impl GpuiBackend {
                 latency_ms,
             });
             let _ = tx.try_send(UiEvent::StatusNotice(msg));
+        });
+    }
+
+    pub fn test_x11_runtime(&self, custom_exe: String) {
+        let tx = self.ui_tx.clone();
+        self.rt.spawn(async move {
+            let opt = (!custom_exe.trim().is_empty()).then_some(custom_exe.as_str());
+            match lc_ssh::ensure_managed_x11(opt, true).await {
+                Ok(target) => {
+                    let _ = tx.try_send(UiEvent::StatusNotice(format!(
+                        "内置 X11 已就绪 · DISPLAY :{} ({}:{})",
+                        target.display, target.host, target.port
+                    )));
+                }
+                Err(err) => {
+                    let _ = tx.try_send(UiEvent::StatusNotice(format!("内置 X11 启动失败：{err}")));
+                }
+            }
         });
     }
 
@@ -229,6 +248,7 @@ impl GpuiBackend {
                 keepalive_interval_secs: conn.profile.keepalive_interval.map(u64::from),
                 connect_timeout_secs: Some(15),
                 x11_forwarding: conn.profile.x11_forwarding,
+                x11_mode: conn.profile.x11_mode,
                 x11_host: conn.profile.x11_host,
                 x11_display: conn.profile.x11_display,
                 x11_executable,

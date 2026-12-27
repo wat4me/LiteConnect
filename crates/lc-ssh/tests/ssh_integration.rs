@@ -202,6 +202,7 @@ fn base_request(port: u16) -> SshConnectRequest {
         keepalive_interval_secs: Some(0),
         connect_timeout_secs: Some(5),
         x11_forwarding: None,
+        x11_mode: None,
         x11_host: None,
         x11_display: None,
         x11_executable: None,

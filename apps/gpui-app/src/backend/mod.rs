@@ -605,6 +605,7 @@ impl GpuiBackend {
         }
         self.monitor.shutdown_all();
         self.docker.shutdown_all();
+        lc_ssh::stop_managed_x11();
         let db_mgr = self.db_manager.clone();
         let ssh = self.ssh.clone();
         let _ = self.rt.block_on(async move {

@@ -70,6 +70,8 @@ pub struct SshConnectRequest {
     #[serde(default)]
     pub x11_forwarding: Option<bool>,
     #[serde(default)]
+    pub x11_mode: Option<crate::connection::X11Mode>,
+    #[serde(default)]
     pub x11_host: Option<String>,
     #[serde(default)]
     pub x11_display: Option<u16>,
@@ -103,6 +105,7 @@ impl fmt::Debug for SshConnectRequest {
             .field("keepalive_interval_secs", &self.keepalive_interval_secs)
             .field("connect_timeout_secs", &self.connect_timeout_secs)
             .field("x11_forwarding", &self.x11_forwarding)
+            .field("x11_mode", &self.x11_mode)
             .field("x11_host", &self.x11_host)
             .field("x11_display", &self.x11_display)
             .field("x11_executable", &self.x11_executable)

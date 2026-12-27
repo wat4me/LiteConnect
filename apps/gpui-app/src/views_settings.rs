@@ -1485,6 +1485,27 @@ impl LiteConnectGpuiApp {
                                                 cx.notify();
                                             }))
                                             .child("恢复自动检测"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("settings-test-x11")
+                                            .px(px(10.0))
+                                            .py(px(6.0))
+                                            .rounded(px(metrics::RADIUS))
+                                            .bg(bg_tertiary())
+                                            .hover(|s| s.bg(bg_active_pill()))
+                                            .cursor_pointer()
+                                            .text_size(px(12.0))
+                                            .text_color(text_primary())
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                "正在测试内置 X11 服务…"
+                                                    .clone_into(&mut this.status_line);
+                                                this.backend.test_x11_runtime(
+                                                    this.prefs.x11_executable_path.clone(),
+                                                );
+                                                cx.notify();
+                                            }))
+                                            .child("测试内置 X11"),
                                     ),
                             ),
                     ),

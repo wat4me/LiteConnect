@@ -1,6 +1,7 @@
 # Rust build artifacts
 /target/
 *.rs.bk
+third-party/vcxsrv-runtime/
 
 # Logs
 logs/

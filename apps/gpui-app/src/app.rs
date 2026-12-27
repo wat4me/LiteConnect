@@ -202,6 +202,7 @@ pub(crate) struct ConnectionModal {
     pub(crate) color_tag: String,
     pub(crate) note: String,
     pub(crate) x11_forwarding: bool,
+    pub(crate) x11_mode: lc_protocol::X11Mode,
     pub(crate) x11_display: u16,
 }
 
@@ -1890,6 +1891,7 @@ impl LiteConnectGpuiApp {
             color_tag: conn.color_tag.clone().unwrap_or_default(),
             note: conn.note.clone().unwrap_or_default(),
             x11_forwarding: conn.profile.x11_forwarding.unwrap_or(false),
+            x11_mode: conn.profile.x11_mode.unwrap_or(lc_protocol::X11Mode::Auto),
             x11_display: conn.profile.x11_display.unwrap_or(0),
         };
     }
@@ -2997,14 +2999,16 @@ impl LiteConnectGpuiApp {
                 password: self.conn_modal.password.clone(),
                 keepalive_interval: Some(self.prefs.keepalive_secs),
                 x11_forwarding: self.conn_modal.x11_forwarding.then_some(true),
-                x11_mode: None,
+                x11_mode: self
+                    .conn_modal
+                    .x11_forwarding
+                    .then_some(self.conn_modal.x11_mode),
                 x11_host: self
                     .conn_modal
                     .x11_forwarding
                     .then(|| "127.0.0.1".to_owned()),
-                x11_display: self
-                    .conn_modal
-                    .x11_forwarding
+                x11_display: (self.conn_modal.x11_forwarding
+                    && self.conn_modal.x11_mode == lc_protocol::X11Mode::Custom)
                     .then_some(self.conn_modal.x11_display),
                 private_key: (!pk.is_empty()).then(|| pk.to_owned()),
                 jump_host: None,

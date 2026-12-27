@@ -236,11 +236,15 @@ impl LiteConnectGpuiApp {
                         .child(if x11_on { "已开启" } else { "未开启" }),
                 );
                 if x11_on {
-                    for disp in [0u16, 10u16] {
-                        let sel = x11_disp == disp;
+                    let is_auto = self.conn_modal.x11_mode == lc_protocol::X11Mode::Auto;
+                    for (mode, label) in [
+                        (lc_protocol::X11Mode::Auto, "自动 (内置)"),
+                        (lc_protocol::X11Mode::Custom, "手动"),
+                    ] {
+                        let sel = self.conn_modal.x11_mode == mode;
                         x11_row = x11_row.child(
                             div()
-                                .id(("modal-x11-disp", usize::from(disp)))
+                                .id(gpui::SharedString::from(format!("modal-x11-mode-{label}")))
                                 .px(px(8.0))
                                 .py(px(3.0))
                                 .rounded(px(5.0))
@@ -249,18 +253,33 @@ impl LiteConnectGpuiApp {
                                 .bg(if sel { accent() } else { bg_tertiary() })
                                 .text_color(if sel { accent_text() } else { text_secondary() })
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.conn_modal.x11_display = disp;
+                                    this.conn_modal.x11_mode = mode;
                                     cx.notify();
                                 }))
-                                .child(format!(":{disp}")),
+                                .child(label),
                         );
                     }
-                    x11_row = x11_row.child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(text_secondary())
-                            .child("需本机已安装 VcXsrv / Xming"),
-                    );
+                    if !is_auto {
+                        for disp in [0u16, 10u16] {
+                            let sel = x11_disp == disp;
+                            x11_row = x11_row.child(
+                                div()
+                                    .id(("modal-x11-disp", usize::from(disp)))
+                                    .px(px(8.0))
+                                    .py(px(3.0))
+                                    .rounded(px(5.0))
+                                    .cursor_pointer()
+                                    .text_size(px(11.0))
+                                    .bg(if sel { accent() } else { bg_tertiary() })
+                                    .text_color(if sel { accent_text() } else { text_secondary() })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.conn_modal.x11_display = disp;
+                                        cx.notify();
+                                    }))
+                                    .child(format!(":{disp}")),
+                            );
+                        }
+                    }
                 }
                 crate::ui::form_field("X11 图形转发", x11_row)
             })
@@ -300,6 +319,7 @@ impl LiteConnectGpuiApp {
                                         keepalive_interval_secs: Some(0),
                                         connect_timeout_secs: Some(10),
                                         x11_forwarding: None,
+                                        x11_mode: None,
                                         x11_host: None,
                                         x11_display: None,
                                         x11_executable: None,
