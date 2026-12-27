@@ -808,6 +808,22 @@ impl GpuiBackend {
             let clamped = (fs as f32).clamp(10.0, 24.0);
             prefs.terminal_font_size = clamped;
         }
+        if let Some(ff) = v
+            .get("terminalFontFamily")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            ff.clone_into(&mut prefs.terminal_font_family);
+        }
+        if let Some(uf) = v
+            .get("uiFontFamily")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            uf.clone_into(&mut prefs.ui_font_family);
+        }
         if let Some(spacing @ (140 | 160 | 180)) = v.get("gpuiLineSpacing").and_then(Value::as_u64) {
             prefs.line_spacing = u16::try_from(spacing).unwrap_or(160);
         }
@@ -866,6 +882,14 @@ impl GpuiBackend {
                 obj.insert(
                     "terminalFontSize".to_owned(),
                     json!(f64::from(prefs.terminal_font_size)),
+                );
+                obj.insert(
+                    "terminalFontFamily".to_owned(),
+                    Value::String(prefs.terminal_font_family.clone()),
+                );
+                obj.insert(
+                    "uiFontFamily".to_owned(),
+                    Value::String(prefs.ui_font_family.clone()),
                 );
                 obj.insert("gpuiLineSpacing".to_owned(), json!(prefs.line_spacing));
                 obj.insert("gpuiCompactConnections".to_owned(), json!(prefs.compact_connections));

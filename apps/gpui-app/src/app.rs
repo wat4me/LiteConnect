@@ -365,6 +365,8 @@ pub struct LiteConnectGpuiApp {
     last_toasted_status: String,
     transfer_line: Option<String>,
     pub(crate) self_mem_bytes: u64,
+    pub(crate) available_mono_fonts: Vec<crate::ui::metrics::FontOption>,
+    pub(crate) available_ui_fonts: Vec<crate::ui::metrics::FontOption>,
 }
 
 impl Focusable for LiteConnectGpuiApp {
@@ -515,6 +517,37 @@ impl LiteConnectGpuiApp {
         })
         .detach();
 
+        let installed_fonts = cx.text_system().all_font_names();
+        let mono_candidates: &[(&'static str, &'static str)] = &[
+            ("JetBrains Mono", "JetBrains Mono"),
+            ("Fira Code", "Fira Code"),
+            ("Cascadia Mono", "Cascadia Mono"),
+            ("Cascadia Code", "Cascadia Code"),
+            ("Consolas", "Consolas"),
+            ("Sarasa Mono SC", "更纱黑体 Mono"),
+            ("Maple Mono", "Maple Mono"),
+            ("Hack", "Hack"),
+            ("Source Code Pro", "Source Code Pro"),
+            ("MesloLGS NF", "MesloLGS NF"),
+            ("Courier New", "Courier New"),
+        ];
+        let ui_candidates: &[(&'static str, &'static str)] = &[
+            ("Segoe UI Variable Text", "Segoe UI Variable"),
+            ("Microsoft YaHei UI", "微软雅黑"),
+            ("Segoe UI", "Segoe UI"),
+            ("Noto Sans SC", "思源黑体"),
+            ("Inter", "Inter"),
+            ("PingFang SC", "苹方"),
+        ];
+        let available_mono_fonts = crate::ui::metrics::filter_available_fonts(
+            &installed_fonts,
+            mono_candidates,
+            crate::assets::BUILTIN_MONO_FONTS,
+        );
+        let available_ui_fonts =
+            crate::ui::metrics::filter_available_fonts(&installed_fonts, ui_candidates, &[]);
+        crate::ui::metrics::set_mono_font(&prefs.terminal_font_family);
+        crate::ui::metrics::set_ui_font(&prefs.ui_font_family);
         let workspace_layout = prefs.workspace_layout.clone();
         let mut app = Self {
             backend,
@@ -691,6 +724,8 @@ impl LiteConnectGpuiApp {
             last_toasted_status: "就绪".to_owned(),
             transfer_line: None,
             self_mem_bytes,
+            available_mono_fonts,
+            available_ui_fonts,
         };
         let (inputs, subs) = crate::inputs::init_inputs(&app, window, cx);
         app.inputs = inputs;
@@ -1949,6 +1984,8 @@ impl LiteConnectGpuiApp {
     }
 
     pub(crate) fn apply_terminal_appearance(&mut self) {
+        metrics::set_mono_font(&self.prefs.terminal_font_family);
+        metrics::set_ui_font(&self.prefs.ui_font_family);
         for session in &mut self.sessions {
             session
                 .terminal
@@ -5158,7 +5195,7 @@ impl Render for LiteConnectGpuiApp {
             .size_full()
             .bg(bg_secondary())
             .text_color(text_primary())
-            .font_family(metrics::UI_FONT)
+            .font_family(metrics::ui_font())
             .text_size(px(metrics::BODY))
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))

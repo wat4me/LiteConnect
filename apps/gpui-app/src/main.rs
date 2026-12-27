@@ -54,6 +54,9 @@ fn main() {
     application()
         .with_assets(EmbeddedAssets)
         .run(move |cx: &mut App| {
+            if let Err(err) = cx.text_system().add_fonts(crate::assets::embedded_fonts()) {
+                tracing::warn!("failed to register embedded fonts: {err}");
+            }
             let bounds = Bounds::centered(None, size(px(1200.0), px(800.0)), cx);
             let backend_for_win = Arc::clone(&backend);
             let rx_for_win = ui_rx.clone();

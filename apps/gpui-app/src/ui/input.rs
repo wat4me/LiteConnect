@@ -628,7 +628,7 @@ impl Render for TextInput {
                             .overflow_hidden()
                             .whitespace_nowrap()
                     })
-                    .when(self.monospace, |d| d.font_family(metrics::MONO_FONT))
+                    .when(self.monospace, |d| d.font_family(metrics::mono_font()))
                     .text_size(px(font_sz))
                     .child(text_content),
             )

@@ -1,4 +1,7 @@
-//! Shared logical pixels. GPUI applies the window scale factor.
+//! Shared logical pixels and runtime font state. GPUI applies the window scale factor.
+use gpui::SharedString;
+use std::sync::{OnceLock, RwLock};
+
 pub const UI_FONT: &str = "Segoe UI Variable Text";
 pub const MONO_FONT: &str = "Cascadia Mono";
 pub const TITLE: f32 = 18.0;
@@ -15,7 +18,81 @@ pub const SIDEBAR: f32 = 232.0;
 pub const BAR: f32 = 38.0;
 pub const TOOL: f32 = 34.0;
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FontOption {
+    pub family: &'static str,
+    pub label: &'static str,
+    pub builtin: bool,
+}
+
+static ACTIVE_UI_FONT: OnceLock<RwLock<SharedString>> = OnceLock::new();
+static ACTIVE_MONO_FONT: OnceLock<RwLock<SharedString>> = OnceLock::new();
+
+fn ui_font_slot() -> &'static RwLock<SharedString> {
+    ACTIVE_UI_FONT.get_or_init(|| RwLock::new(SharedString::from(UI_FONT)))
+}
+
+fn mono_font_slot() -> &'static RwLock<SharedString> {
+    ACTIVE_MONO_FONT.get_or_init(|| RwLock::new(SharedString::from(MONO_FONT)))
+}
+
+pub fn ui_font() -> SharedString {
+    ui_font_slot()
+        .read()
+        .map_or_else(|_| SharedString::from(UI_FONT), |g| g.clone())
+}
+
+pub fn mono_font() -> SharedString {
+    mono_font_slot()
+        .read()
+        .map_or_else(|_| SharedString::from(MONO_FONT), |g| g.clone())
+}
+
+pub fn set_ui_font(name: &str) {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    if let Ok(mut g) = ui_font_slot().write() {
+        *g = SharedString::from(trimmed.to_owned());
+    }
+}
+
+pub fn set_mono_font(name: &str) {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    if let Ok(mut g) = mono_font_slot().write() {
+        *g = SharedString::from(trimmed.to_owned());
+    }
+}
+
+/// Filters candidate fonts to those installed on the host or embedded directly in the binary.
+pub fn filter_available_fonts(
+    installed: &[String],
+    candidates: &[(&'static str, &'static str)],
+    builtin: &[&'static str],
+) -> Vec<FontOption> {
+    candidates
+        .iter()
+        .filter_map(|&(family, label)| {
+            let is_builtin = builtin
+                .iter()
+                .any(|b| b.eq_ignore_ascii_case(family));
+            let is_installed = installed
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(family));
+            (is_builtin || is_installed).then_some(FontOption {
+                family,
+                label,
+                builtin: is_builtin,
+            })
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone, Copy)]
 pub enum Density {
     Standard,
     Compact,
@@ -42,5 +119,58 @@ impl From<bool> for Density {
         } else {
             Self::Standard
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filters_uninstalled_fonts_while_keeping_builtins() {
+        let installed = vec!["Cascadia Mono".to_owned(), "consolas".to_owned()];
+        let candidates = [
+            ("JetBrains Mono", "JetBrains Mono"),
+            ("Fira Code", "Fira Code"),
+            ("Cascadia Mono", "Cascadia Mono"),
+            ("Consolas", "Consolas"),
+            ("Sarasa Mono SC", "更纱黑体 Mono"),
+        ];
+        let builtins = ["JetBrains Mono", "Fira Code"];
+        let got = filter_available_fonts(&installed, &candidates, &builtins);
+        assert_eq!(
+            got,
+            vec![
+                FontOption {
+                    family: "JetBrains Mono",
+                    label: "JetBrains Mono",
+                    builtin: true,
+                },
+                FontOption {
+                    family: "Fira Code",
+                    label: "Fira Code",
+                    builtin: true,
+                },
+                FontOption {
+                    family: "Cascadia Mono",
+                    label: "Cascadia Mono",
+                    builtin: false,
+                },
+                FontOption {
+                    family: "Consolas",
+                    label: "Consolas",
+                    builtin: false,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn ignores_empty_font_names() {
+        set_mono_font("JetBrains Mono");
+        assert_eq!(mono_font().as_ref(), "JetBrains Mono");
+        set_mono_font("   ");
+        assert_eq!(mono_font().as_ref(), "JetBrains Mono");
+        set_mono_font(MONO_FONT);
     }
 }

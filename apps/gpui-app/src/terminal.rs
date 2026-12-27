@@ -138,7 +138,7 @@ impl GpuiTerminal {
         window: &gpui::Window,
     ) -> (u16, u16) {
         let system = window.text_system();
-        let font = system.resolve_font(&gpui::font(metrics::MONO_FONT));
+        let font = system.resolve_font(&gpui::font(metrics::mono_font()));
         self.cell_width = f32::from(system.layout_width(font, px(self.font_size), '0'));
         self.origin = bounds.origin;
         self.grid_size(bounds.size.width.into(), bounds.size.height.into())
@@ -391,7 +391,7 @@ impl GpuiTerminal {
             .bg(bg_primary())
             .px(px(PAD_X))
             .py(px(PAD_Y))
-            .font_family(metrics::MONO_FONT)
+            .font_family(metrics::mono_font())
             .text_size(px(self.font_size))
             .line_height(px(line_h))
             .text_color(text_primary())

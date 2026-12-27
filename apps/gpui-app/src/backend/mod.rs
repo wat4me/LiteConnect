@@ -35,6 +35,8 @@ use tokio::runtime::Runtime;
 pub struct AppPreferences {
     pub theme: String,
     pub terminal_font_size: f32,
+    pub terminal_font_family: String,
+    pub ui_font_family: String,
     pub line_spacing: u16,
     pub compact_connections: bool,
     pub keepalive_secs: u32,
@@ -57,6 +59,8 @@ impl Default for AppPreferences {
         Self {
             theme: "dark".to_owned(),
             terminal_font_size: 13.5,
+            terminal_font_family: crate::ui::metrics::MONO_FONT.to_owned(),
+            ui_font_family: crate::ui::metrics::UI_FONT.to_owned(),
             line_spacing: 160,
             compact_connections: false,
             keepalive_secs: 30,

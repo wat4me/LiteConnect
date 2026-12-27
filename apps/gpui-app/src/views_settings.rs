@@ -354,6 +354,40 @@ impl LiteConnectGpuiApp {
         );
         let res_vis = self.prefs.titlebar_resources_visible;
         let sc_vis = self.prefs.titlebar_shortcuts_visible;
+        let cur_ui_font = self.prefs.ui_font_family.clone();
+        let mut ui_font_chips = div().flex().flex_wrap().gap(px(6.0)).justify_end();
+        for (fi, opt) in self.available_ui_fonts.iter().enumerate() {
+            let active = cur_ui_font.eq_ignore_ascii_case(opt.family);
+            let fam = opt.family;
+            let lbl = opt.label;
+            ui_font_chips = ui_font_chips.child(
+                div()
+                    .id(("settings-ui-font", fi))
+                    .px(px(10.0))
+                    .py(px(4.0))
+                    .rounded(px(metrics::RADIUS))
+                    .border_1()
+                    .border_color(if active { accent() } else { border_subtle() })
+                    .bg(if active {
+                        gpui::Hsla::from(accent()).alpha(0.14)
+                    } else {
+                        gpui::Hsla::from(bg_tertiary())
+                    })
+                    .cursor_pointer()
+                    .hover(|s| s.bg(bg_active_pill()))
+                    .font_family(fam)
+                    .text_size(px(11.5))
+                    .text_color(if active { accent() } else { text_primary() })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        fam.clone_into(&mut this.prefs.ui_font_family);
+                        metrics::set_ui_font(fam);
+                        this.backend.save_preferences(&this.prefs);
+                        this.status_line = format!("已切换界面字体：{lbl}");
+                        cx.notify();
+                    }))
+                    .child(lbl),
+            );
+        }
 
         div()
             .flex()
@@ -412,6 +446,14 @@ impl LiteConnectGpuiApp {
                         "控制首页连接行的行高与留白密度。",
                         density_toggle,
                     ))
+                    .when(!self.available_ui_fonts.is_empty(), |d| {
+                        d.child(div().h(px(1.0)).w_full().bg(border_subtle()))
+                            .child(setting_row(
+                                "界面字体",
+                                "应用于菜单、标题栏、按钮与正文文本（按本机已安装字体过滤）。",
+                                ui_font_chips,
+                            ))
+                    })
                     .child(div().h(px(1.0)).w_full().bg(border_subtle()))
                     .child(setting_row(
                         "标题栏显示资源监控图标",
@@ -597,7 +639,7 @@ impl LiteConnectGpuiApp {
             .rounded(px(metrics::RADIUS))
             .bg(bg_primary())
             .p(px(metrics::INSET))
-            .font_family(metrics::MONO_FONT)
+            .font_family(metrics::mono_font())
             .text_size(px(cur_fs))
             .line_height(px(
                 (cur_fs * f32::from(self.prefs.line_spacing) / 100.0).round()
@@ -641,6 +683,60 @@ impl LiteConnectGpuiApp {
             );
         }
 
+        let cur_mono = self.prefs.terminal_font_family.clone();
+        let mut mono_chips = div().flex().flex_wrap().gap(px(6.0)).pt(px(6.0));
+        for (fi, opt) in self.available_mono_fonts.iter().enumerate() {
+            let active = cur_mono.eq_ignore_ascii_case(opt.family);
+            let fam = opt.family;
+            let lbl = opt.label;
+            let builtin = opt.builtin;
+            mono_chips = mono_chips.child(
+                div()
+                    .id(("settings-mono-font", fi))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .rounded(px(metrics::RADIUS))
+                    .border_1()
+                    .border_color(if active { accent() } else { border_subtle() })
+                    .bg(if active {
+                        gpui::Hsla::from(accent()).alpha(0.14)
+                    } else {
+                        gpui::Hsla::from(bg_secondary())
+                    })
+                    .cursor_pointer()
+                    .hover(|s| s.bg(bg_active_pill()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        fam.clone_into(&mut this.prefs.terminal_font_family);
+                        this.apply_terminal_appearance();
+                        this.backend.save_preferences(&this.prefs);
+                        this.status_line = format!("已切换终端与代码字体：{lbl}");
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .font_family(fam)
+                            .text_size(px(12.0))
+                            .text_color(if active { accent() } else { text_primary() })
+                            .child(lbl),
+                    )
+                    .when(builtin, |d| {
+                        d.child(
+                            div()
+                                .px(px(5.0))
+                                .py(px(1.0))
+                                .rounded(px(4.0))
+                                .bg(gpui::Hsla::from(success()).alpha(0.16))
+                                .text_size(px(9.5))
+                                .text_color(success())
+                                .child("内置"),
+                        )
+                    }),
+            );
+        }
+
         div()
             .flex()
             .flex_col()
@@ -657,7 +753,7 @@ impl LiteConnectGpuiApp {
                 div()
                     .text_size(px(metrics::BODY))
                     .text_color(text_secondary())
-                    .child("字号和行距会同步应用到已打开的终端。"),
+                    .child("字体、字号和行距会同步应用到已打开的终端与 SQL/代码编辑器。"),
             )
             .child(
                 div()
@@ -669,6 +765,26 @@ impl LiteConnectGpuiApp {
                     .bg(bg_panel())
                     .border_1()
                     .border_color(border_subtle())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .text_color(text_primary())
+                                    .child("终端与代码字体"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(metrics::CAPTION))
+                                    .text_color(text_secondary())
+                                    .child("内置 JetBrains Mono 与 Fira Code，并自动列出本机已安装的等宽字体。"),
+                            )
+                            .child(mono_chips),
+                    )
+                    .child(div().h(px(1.0)).w_full().bg(border_subtle()))
                     .child(
                         div()
                             .flex()

@@ -359,3 +359,16 @@ impl AssetSource for EmbeddedAssets {
             .collect())
     }
 }
+
+pub const BUILTIN_MONO_FONTS: &[&str] = &["JetBrains Mono", "Fira Code"];
+
+pub fn embedded_fonts() -> Vec<Cow<'static, [u8]>> {
+    vec![
+        Cow::Borrowed(include_bytes!(
+            "../assets/fonts/JetBrainsMono-Regular.ttf"
+        )),
+        Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-Bold.ttf")),
+        Cow::Borrowed(include_bytes!("../assets/fonts/FiraCode-Regular.ttf")),
+        Cow::Borrowed(include_bytes!("../assets/fonts/FiraCode-Bold.ttf")),
+    ]
+}
