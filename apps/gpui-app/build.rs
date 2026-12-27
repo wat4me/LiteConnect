@@ -15,7 +15,7 @@ fn main() {
         return;
     };
 
-    let icon_rel = PathBuf::from(&manifest_dir).join("../../../build/LiteConnect.ico");
+    let icon_rel = PathBuf::from(&manifest_dir).join("assets/LiteConnect.ico");
     println!("cargo:rerun-if-changed={}", icon_rel.display());
 
     let Ok(icon_abs) = std::fs::canonicalize(&icon_rel) else {
