@@ -1,0 +1,33 @@
+[package]
+name = "liteconnect-gpui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow = "1"
+async-channel = "2"
+base64 = "0.22"
+bytes = "1"
+dirs = "6"
+gpui = "0.3"
+gpui_platform = "0.3"
+lc-ai = { workspace = true }
+lc-db = { workspace = true }
+lc-docker = { workspace = true }
+lc-mcp = { workspace = true }
+lc-protocol = { workspace = true }
+lc-ssh = { workspace = true }
+lc-store = { workspace = true }
+serde_json = "1"
+sysinfo = { version = "0.33", default-features = false, features = ["system"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util", "fs"] }
+tokio-util = "0.7"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+vt100 = "0.18"
+
+[lints]
+workspace = true
