@@ -201,6 +201,8 @@ pub(crate) struct ConnectionModal {
     pub(crate) group_id: Option<String>,
     pub(crate) color_tag: String,
     pub(crate) note: String,
+    pub(crate) x11_forwarding: bool,
+    pub(crate) x11_display: u16,
 }
 
 #[allow(clippy::struct_excessive_bools)]
@@ -1887,6 +1889,8 @@ impl LiteConnectGpuiApp {
             group_id: conn.group.clone(),
             color_tag: conn.color_tag.clone().unwrap_or_default(),
             note: conn.note.clone().unwrap_or_default(),
+            x11_forwarding: conn.profile.x11_forwarding.unwrap_or(false),
+            x11_display: conn.profile.x11_display.unwrap_or(0),
         };
     }
 
@@ -2992,10 +2996,16 @@ impl LiteConnectGpuiApp {
                 username,
                 password: self.conn_modal.password.clone(),
                 keepalive_interval: Some(self.prefs.keepalive_secs),
-                x11_forwarding: None,
+                x11_forwarding: self.conn_modal.x11_forwarding.then_some(true),
                 x11_mode: None,
-                x11_host: None,
-                x11_display: None,
+                x11_host: self
+                    .conn_modal
+                    .x11_forwarding
+                    .then(|| "127.0.0.1".to_owned()),
+                x11_display: self
+                    .conn_modal
+                    .x11_forwarding
+                    .then_some(self.conn_modal.x11_display),
                 private_key: (!pk.is_empty()).then(|| pk.to_owned()),
                 jump_host: None,
                 jump_port: None,
@@ -4176,49 +4186,6 @@ impl LiteConnectGpuiApp {
                     .flex()
                     .items_center()
                     .gap(px(6.0))
-                    .child(
-                        div()
-                            .id("term-zoom-out")
-                            .px(px(5.0))
-                            .py(px(1.0))
-                            .rounded(px(4.0))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(bg_active_pill()).text_color(text_primary()))
-                            .tooltip(make_tooltip("缩小字体"))
-                            .text_size(px(11.0))
-                            .text_color(text_secondary())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.sessions[focused_idx].terminal.zoom(-1.0);
-                                cx.notify();
-                            }))
-                            .child("A-"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(10.5))
-                            .text_color(text_secondary())
-                            .child(format!(
-                                "{}px",
-                                self.sessions[focused_idx].terminal.font_size()
-                            )),
-                    )
-                    .child(
-                        div()
-                            .id("term-zoom-in")
-                            .px(px(5.0))
-                            .py(px(1.0))
-                            .rounded(px(4.0))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(bg_active_pill()).text_color(text_primary()))
-                            .tooltip(make_tooltip("放大字体"))
-                            .text_size(px(11.0))
-                            .text_color(text_secondary())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.sessions[focused_idx].terminal.zoom(1.0);
-                                cx.notify();
-                            }))
-                            .child("A+"),
-                    )
                     .child({
                         let is_split = self.split_secondary_idx.is_some();
                         let active_mode = if is_split {

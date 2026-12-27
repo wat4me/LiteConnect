@@ -67,6 +67,16 @@ pub struct SshConnectRequest {
     pub keepalive_interval_secs: Option<u64>,
     #[serde(default)]
     pub connect_timeout_secs: Option<u64>,
+    #[serde(default)]
+    pub x11_forwarding: Option<bool>,
+    #[serde(default)]
+    pub x11_host: Option<String>,
+    #[serde(default)]
+    pub x11_display: Option<u16>,
+    #[serde(default)]
+    pub x11_executable: Option<String>,
+    #[serde(default)]
+    pub x11_auto_start: Option<bool>,
 }
 
 impl fmt::Debug for SshConnectRequest {
@@ -92,6 +102,11 @@ impl fmt::Debug for SshConnectRequest {
             .field("rows", &self.rows)
             .field("keepalive_interval_secs", &self.keepalive_interval_secs)
             .field("connect_timeout_secs", &self.connect_timeout_secs)
+            .field("x11_forwarding", &self.x11_forwarding)
+            .field("x11_host", &self.x11_host)
+            .field("x11_display", &self.x11_display)
+            .field("x11_executable", &self.x11_executable)
+            .field("x11_auto_start", &self.x11_auto_start)
             .finish()
     }
 }

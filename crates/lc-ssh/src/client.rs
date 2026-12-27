@@ -11,6 +11,7 @@ use tokio::net::TcpStream;
 use tracing::{debug, info};
 
 use crate::host_key::{HostKeyReject, HostKeyStore, verify_host_key};
+use crate::x11::{X11ForwardTarget, prepare_x11_target};
 
 const DEFAULT_CONNECT_TIMEOUT_SECS: u64 = 15;
 const DEFAULT_KEEPALIVE_INTERVAL_SECS: u64 = 30;
@@ -23,6 +24,7 @@ pub struct SshClientHandler {
     port: u16,
     host_key_store: Arc<dyn HostKeyStore>,
     rejected_host_key: Arc<Mutex<Option<HostKeyReject>>>,
+    x11_target: Option<Arc<X11ForwardTarget>>,
 }
 
 impl client::Handler for SshClientHandler {
@@ -54,6 +56,52 @@ impl client::Handler for SshClientHandler {
                 Ok(false)
             }
         }
+    }
+
+    async fn server_channel_open_x11(
+        &mut self,
+        channel: Channel<client::Msg>,
+        originator_address: &str,
+        originator_port: u32,
+        reply: client::ChannelOpenHandle,
+        _session: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        let Some(target) = self.x11_target.clone() else {
+            reply
+                .reject(russh::ChannelOpenFailure::AdministrativelyProhibited)
+                .await;
+            return Ok(());
+        };
+        debug!(
+            originator_address,
+            originator_port,
+            target_host = %target.host,
+            target_port = target.port,
+            "accepting remote X11 channel"
+        );
+        reply.accept().await;
+        tokio::spawn(async move {
+            match TcpStream::connect((target.host.as_str(), target.port)).await {
+                Ok(mut local_tcp) => {
+                    let _ = local_tcp.set_nodelay(true);
+                    let mut ssh_stream = channel.into_stream();
+                    if let Err(err) =
+                        tokio::io::copy_bidirectional(&mut ssh_stream, &mut local_tcp).await
+                    {
+                        debug!(%err, "X11 forwarding bridge ended with error");
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        %err,
+                        host = %target.host,
+                        port = target.port,
+                        "failed to connect local X11 display server"
+                    );
+                }
+            }
+        });
+        Ok(())
     }
 }
 
@@ -90,12 +138,33 @@ pub(crate) async fn connect_and_open_pty(
         ..client::Config::default()
     });
 
+    let x11_target = if req.x11_forwarding == Some(true) {
+        let x11_host = req
+            .x11_host
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("127.0.0.1");
+        let x11_display = req.x11_display.unwrap_or(0);
+        prepare_x11_target(
+            x11_host,
+            x11_display,
+            req.x11_auto_start.unwrap_or(true),
+            req.x11_executable.as_deref(),
+        )
+        .await
+        .map(Arc::new)
+    } else {
+        None
+    };
+
     let rejected_host_key: Arc<Mutex<Option<HostKeyReject>>> = Arc::new(Mutex::new(None));
     let handler = SshClientHandler {
         host: host.to_owned(),
         port: req.port,
         host_key_store,
         rejected_host_key: Arc::clone(&rejected_host_key),
+        x11_target: x11_target.clone(),
     };
 
     let timeout_secs = req
@@ -144,6 +213,14 @@ pub(crate) async fn connect_and_open_pty(
         .request_pty(true, "xterm-256color", cols, rows, 0, 0, &[])
         .await
         .map_err(|err| LcError::Ssh(format!("failed to allocate PTY: {err}")))?;
+
+    if let Some(target) = &x11_target
+        && let Err(err) = channel
+            .request_x11(true, false, "MIT-MAGIC-COOKIE-1", target.cookie_hex.as_str(), 0)
+            .await
+    {
+        tracing::warn!(%err, "remote server rejected X11 forwarding; continuing plain shell");
+    }
 
     channel
         .request_shell(true)
@@ -261,6 +338,7 @@ pub async fn diagnose_connection(
         port: req.port,
         host_key_store,
         rejected_host_key: Arc::clone(&rejected_host_key),
+        x11_target: None,
     };
 
     let connect_result = tokio::time::timeout(

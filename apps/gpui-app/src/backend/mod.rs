@@ -52,6 +52,8 @@ pub struct AppPreferences {
     pub sftp_concurrency: u8,
     pub auto_reconnect: bool,
     pub monitor_enabled: bool,
+    pub x11_auto_start: bool,
+    pub x11_executable_path: String,
 }
 
 impl Default for AppPreferences {
@@ -76,6 +78,8 @@ impl Default for AppPreferences {
             sftp_concurrency: 3,
             auto_reconnect: true,
             monitor_enabled: true,
+            x11_auto_start: true,
+            x11_executable_path: String::new(),
         }
     }
 }

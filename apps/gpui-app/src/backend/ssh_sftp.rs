@@ -130,6 +130,11 @@ impl GpuiBackend {
                 rows: 24,
                 keepalive_interval_secs: Some(0),
                 connect_timeout_secs: Some(10),
+                x11_forwarding: None,
+                x11_host: None,
+                x11_display: None,
+                x11_executable: None,
+                x11_auto_start: None,
             };
             let res = diagnose_connection(&req, host_keys).await;
             let latency_ms = res.total_latency.unwrap_or(0);
@@ -187,6 +192,29 @@ impl GpuiBackend {
                 });
                 return;
             };
+            let (x11_auto_start, x11_executable) = {
+                let prefs = db
+                    .lock()
+                    .ok()
+                    .and_then(|d| {
+                        d.get_singleton::<serde_json::Value>(lc_store::Singletons::SETTINGS)
+                            .ok()
+                            .flatten()
+                    });
+                let auto = prefs
+                    .as_ref()
+                    .and_then(|v| v.get("x11AutoStart"))
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(true);
+                let exe = prefs
+                    .as_ref()
+                    .and_then(|v| v.get("x11ExecutablePath"))
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned);
+                (auto, exe)
+            };
             let title = conn.profile.name.clone();
             let req = SshConnectRequest {
                 connection_id: Some(conn.profile.id.clone()),
@@ -200,6 +228,11 @@ impl GpuiBackend {
                 rows,
                 keepalive_interval_secs: conn.profile.keepalive_interval.map(u64::from),
                 connect_timeout_secs: Some(15),
+                x11_forwarding: conn.profile.x11_forwarding,
+                x11_host: conn.profile.x11_host,
+                x11_display: conn.profile.x11_display,
+                x11_executable,
+                x11_auto_start: Some(x11_auto_start),
             };
             run_connect(
                 ssh,

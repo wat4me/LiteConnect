@@ -210,6 +210,60 @@ impl LiteConnectGpuiApp {
                 }
                 crate::ui::form_field("颜色标签", swatch_row)
             })
+            .child({
+                let x11_on = self.conn_modal.x11_forwarding;
+                let x11_disp = self.conn_modal.x11_display;
+                let mut x11_row = div().flex().flex_wrap().items_center().gap(px(8.0)).child(
+                    div()
+                        .id("modal-x11-toggle")
+                        .px(px(10.0))
+                        .py(px(4.0))
+                        .rounded(px(99.0))
+                        .border_1()
+                        .border_color(if x11_on { accent() } else { border_subtle() })
+                        .bg(if x11_on {
+                            gpui::Hsla::from(accent()).alpha(0.16)
+                        } else {
+                            gpui::Hsla::from(bg_tertiary())
+                        })
+                        .cursor_pointer()
+                        .text_size(px(11.5))
+                        .text_color(if x11_on { accent() } else { text_secondary() })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.conn_modal.x11_forwarding = !this.conn_modal.x11_forwarding;
+                            cx.notify();
+                        }))
+                        .child(if x11_on { "已开启" } else { "未开启" }),
+                );
+                if x11_on {
+                    for disp in [0u16, 10u16] {
+                        let sel = x11_disp == disp;
+                        x11_row = x11_row.child(
+                            div()
+                                .id(("modal-x11-disp", usize::from(disp)))
+                                .px(px(8.0))
+                                .py(px(3.0))
+                                .rounded(px(5.0))
+                                .cursor_pointer()
+                                .text_size(px(11.0))
+                                .bg(if sel { accent() } else { bg_tertiary() })
+                                .text_color(if sel { accent_text() } else { text_secondary() })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.conn_modal.x11_display = disp;
+                                    cx.notify();
+                                }))
+                                .child(format!(":{disp}")),
+                        );
+                    }
+                    x11_row = x11_row.child(
+                        div()
+                            .text_size(px(11.0))
+                            .text_color(text_secondary())
+                            .child("需本机已安装 VcXsrv / Xming"),
+                    );
+                }
+                crate::ui::form_field("X11 图形转发", x11_row)
+            })
             .child(crate::ui::form_field(
                 "备注",
                 self.input_view(InputId::ModalNote),
@@ -245,6 +299,11 @@ impl LiteConnectGpuiApp {
                                         rows: 24,
                                         keepalive_interval_secs: Some(0),
                                         connect_timeout_secs: Some(10),
+                                        x11_forwarding: None,
+                                        x11_host: None,
+                                        x11_display: None,
+                                        x11_executable: None,
+                                        x11_auto_start: None,
                                     };
                                     "正在测试连接…".clone_into(&mut this.status_line);
                                     this.backend.test_connection_params(req, label);

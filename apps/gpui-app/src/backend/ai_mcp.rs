@@ -113,6 +113,11 @@ async fn ensure_host_session(
         rows: 36,
         keepalive_interval_secs: Some(30),
         connect_timeout_secs: Some(15),
+        x11_forwarding: None,
+        x11_host: None,
+        x11_display: None,
+        x11_executable: None,
+        x11_auto_start: None,
     };
 
     match ssh

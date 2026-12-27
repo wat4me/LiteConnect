@@ -86,10 +86,6 @@ impl GpuiTerminal {
         }
     }
 
-    pub fn font_size(&self) -> f32 {
-        self.font_size
-    }
-
     pub fn zoom(&mut self, delta: f32) {
         self.font_size = (self.font_size + delta).clamp(10.0, 24.0);
     }

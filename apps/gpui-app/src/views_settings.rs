@@ -1264,6 +1264,20 @@ impl LiteConnectGpuiApp {
         );
         let auto_rec = self.prefs.auto_reconnect;
         let mon_on = self.prefs.monitor_enabled;
+        let x11_auto = self.prefs.x11_auto_start;
+        let custom_exe = (!self.prefs.x11_executable_path.trim().is_empty())
+            .then_some(self.prefs.x11_executable_path.as_str());
+        let detected_x11 = lc_ssh::detect_x11_executable(custom_exe);
+        let x11_status_text = detected_x11.as_ref().map_or_else(
+            || "未检测到本地 X11 服务（可安装 VcXsrv / Xming 或手动指定路径）".to_owned(),
+            |p| format!("已检测到本地 X11：{}", p.display()),
+        );
+        let x11_found = detected_x11.is_some();
+        let x11_exe_display = if self.prefs.x11_executable_path.trim().is_empty() {
+            "自动检测（默认搜索 VcXsrv / Xming）".to_owned()
+        } else {
+            self.prefs.x11_executable_path.clone()
+        };
 
         div()
             .flex()
@@ -1333,6 +1347,147 @@ impl LiteConnectGpuiApp {
                             }),
                         ),
                     )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .p(px(16.0))
+                    .rounded(px(10.0))
+                    .bg(bg_panel())
+                    .border_1()
+                    .border_color(border_subtle())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(text_primary())
+                                    .child("X11 图形转发"),
+                            )
+                            .child(crate::ui::badge_pill(
+                                if x11_found { "已就绪" } else { "未检测到" },
+                                if x11_found { success() } else { text_secondary() },
+                            )),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(metrics::CAPTION))
+                            .text_color(if x11_found {
+                                success()
+                            } else {
+                                text_secondary()
+                            })
+                            .child(x11_status_text),
+                    )
+                    .child(div().h(px(1.0)).w_full().bg(border_subtle()))
+                    .child(setting_row(
+                        "自动启动本地 X11 服务",
+                        "连接启用 X11 转发的主机时，如本地端口未监听则自动启动 VcXsrv / Xming。",
+                        setting_toggle_pill(
+                            "settings-x11-autostart",
+                            x11_auto,
+                            cx.listener(|this, _, _, cx| {
+                                this.prefs.x11_auto_start = !this.prefs.x11_auto_start;
+                                this.backend.save_preferences(&this.prefs);
+                                cx.notify();
+                            }),
+                        ),
+                    ))
+                    .child(div().h(px(1.0)).w_full().bg(border_subtle()))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .text_color(text_primary())
+                                    .child("X11 可执行文件路径"),
+                            )
+                            .child(
+                                div()
+                                    .px(px(10.0))
+                                    .py(px(7.0))
+                                    .rounded(px(metrics::RADIUS))
+                                    .bg(bg_secondary())
+                                    .border_1()
+                                    .border_color(border_subtle())
+                                    .font_family(metrics::mono_font())
+                                    .text_size(px(12.0))
+                                    .text_color(text_primary())
+                                    .child(x11_exe_display),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap(px(metrics::GAP))
+                                    .child(
+                                        div()
+                                            .id("settings-pick-x11-exe")
+                                            .px(px(12.0))
+                                            .py(px(6.0))
+                                            .rounded(px(metrics::RADIUS))
+                                            .bg(accent())
+                                            .cursor_pointer()
+                                            .text_size(px(12.0))
+                                            .text_color(accent_text())
+                                            .on_click(cx.listener(|_this, _, _, cx| {
+                                                let rx = cx.prompt_for_paths(PathPromptOptions {
+                                                    files: true,
+                                                    directories: false,
+                                                    multiple: false,
+                                                    prompt: Some(
+                                                        "选择 VcXsrv / Xming 可执行文件".into(),
+                                                    ),
+                                                });
+                                                cx.spawn(async move |entity, cx| {
+                                                    if let Ok(Ok(Some(mut paths))) = rx.await
+                                                        && let Some(exe) = paths.pop()
+                                                    {
+                                                        let _ = entity.update(cx, |app, cx| {
+                                                            app.prefs.x11_executable_path =
+                                                                exe.display().to_string();
+                                                            app.backend
+                                                                .save_preferences(&app.prefs);
+                                                            "已更新 X11 可执行文件路径"
+                                                                .clone_into(&mut app.status_line);
+                                                            cx.notify();
+                                                        });
+                                                    }
+                                                })
+                                                .detach();
+                                            }))
+                                            .child("选择程序"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("settings-reset-x11-exe")
+                                            .px(px(10.0))
+                                            .py(px(6.0))
+                                            .rounded(px(metrics::RADIUS))
+                                            .bg(bg_tertiary())
+                                            .hover(|s| s.bg(bg_active_pill()))
+                                            .cursor_pointer()
+                                            .text_size(px(12.0))
+                                            .text_color(text_primary())
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.prefs.x11_executable_path.clear();
+                                                this.backend.save_preferences(&this.prefs);
+                                                "已恢复 X11 路径自动检测"
+                                                    .clone_into(&mut this.status_line);
+                                                cx.notify();
+                                            }))
+                                            .child("恢复自动检测"),
+                                    ),
+                            ),
+                    ),
             )
     }
 

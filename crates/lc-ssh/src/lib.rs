@@ -4,6 +4,7 @@ pub mod monitor;
 pub mod registry;
 pub mod session_actor;
 pub mod sftp;
+pub mod x11;
 
 pub use client::{SshDiagnoseResult, diagnose_connection};
 pub use host_key::{HostKeyReject, HostKeyStore, InMemoryHostKeyStore, verify_host_key};
@@ -15,3 +16,4 @@ pub use sftp::{
     NoopTransferSink, SftpClient, SftpEditorSaveResult, SftpEditorSnapshot, SftpFileStat,
     TransferEventSink, TransferGuard, TransferTracker,
 };
+pub use x11::{X11ForwardTarget, detect_x11_executable, probe_x11_tcp};

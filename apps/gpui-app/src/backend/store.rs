@@ -867,6 +867,12 @@ impl GpuiBackend {
         if let Some(b) = v.get("monitorEnabled").and_then(Value::as_bool) {
             prefs.monitor_enabled = b;
         }
+        if let Some(b) = v.get("x11AutoStart").and_then(Value::as_bool) {
+            prefs.x11_auto_start = b;
+        }
+        if let Some(s) = v.get("x11ExecutablePath").and_then(Value::as_str) {
+            s.clone_into(&mut prefs.x11_executable_path);
+        }
         prefs
     }
 
@@ -927,6 +933,11 @@ impl GpuiBackend {
                 obj.insert("sftpDirConcurrency".to_owned(), json!(prefs.sftp_concurrency));
                 obj.insert("autoReconnect".to_owned(), json!(prefs.auto_reconnect));
                 obj.insert("monitorEnabled".to_owned(), json!(prefs.monitor_enabled));
+                obj.insert("x11AutoStart".to_owned(), json!(prefs.x11_auto_start));
+                obj.insert(
+                    "x11ExecutablePath".to_owned(),
+                    Value::String(prefs.x11_executable_path.clone()),
+                );
             }
             let _ = db.set_singleton(lc_store::Singletons::SETTINGS, &settings);
         }
