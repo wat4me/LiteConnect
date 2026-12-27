@@ -100,8 +100,8 @@ impl LiteConnectGpuiApp {
         let driver_bar = div()
             .flex()
             .items_center()
-            .gap(px(16.0))
-            .pb(px(14.0))
+            .gap(px(14.0))
+            .pb(px(10.0))
             .border_b_1()
             .border_color(border_subtle())
             .child(
@@ -111,7 +111,7 @@ impl LiteConnectGpuiApp {
                     .items_center()
                     .justify_center()
                     .gap(px(4.0))
-                    .size(px(68.0))
+                    .size(px(60.0))
                     .flex_shrink_0()
                     .rounded(px(10.0))
                     .bg(gpui::Hsla::from(eng_color).alpha(0.10))
@@ -120,7 +120,7 @@ impl LiteConnectGpuiApp {
                     .child(
                         svg()
                             .path("icons/server.svg")
-                            .size(px(24.0))
+                            .size(px(22.0))
                             .text_color(eng_color),
                     )
                     .child(
@@ -137,7 +137,7 @@ impl LiteConnectGpuiApp {
                     .flex_col()
                     .flex_1()
                     .min_w_0()
-                    .gap(px(10.0))
+                    .gap(px(6.0))
                     .child(stacked_field("数据库类型", "", eng_row))
                     .child(stacked_field("连接名称", "", self.input_view(InputId::DbModalName))),
             );
@@ -162,7 +162,7 @@ impl LiteConnectGpuiApp {
                 div()
                     .id(("db-modal-tab", idx))
                     .px(px(12.0))
-                    .py(px(8.0))
+                    .py(px(6.0))
                     .border_b_2()
                     .border_color(if active {
                         gpui::Hsla::from(accent())
@@ -222,8 +222,8 @@ impl LiteConnectGpuiApp {
                     .id("db-modal-body-scroll")
                     .flex()
                     .flex_col()
-                    .max_h(px(430.0))
-                    .gap(px(12.0))
+                    .max_h(px(490.0))
+                    .gap(px(8.0))
                     .overflow_y_scroll()
                     .child(panel_body),
             )
@@ -249,7 +249,7 @@ impl LiteConnectGpuiApp {
         div()
             .flex()
             .flex_col()
-            .gap(px(12.0))
+            .gap(px(8.0))
             .child(
                 modal_section("服务器")
                     .child(
@@ -1554,7 +1554,7 @@ fn stacked_field(
     div()
         .flex()
         .flex_col()
-        .gap(px(5.0))
+        .gap(px(3.0))
         .child(
             div()
                 .flex()
@@ -1582,8 +1582,8 @@ fn modal_section(title: &'static str) -> gpui::Div {
     div()
         .flex()
         .flex_col()
-        .gap(px(10.0))
-        .p(px(14.0))
+        .gap(px(8.0))
+        .p(px(10.0))
         .rounded(px(8.0))
         .bg(bg_panel())
         .border_1()
@@ -1603,7 +1603,7 @@ fn url_preview_box(url: String) -> gpui::Div {
         .items_center()
         .gap(px(8.0))
         .px(px(12.0))
-        .py(px(8.0))
+        .py(px(6.0))
         .rounded(px(7.0))
         .bg(bg_panel())
         .border_1()

@@ -60,11 +60,28 @@ impl GpuiBackend {
         });
     }
 
+    pub fn inspect_docker_container(&self, session_id: SessionId, container_id: String) {
+        let docker = self.docker.clone();
+        let tx = self.ui_tx.clone();
+        self.rt.spawn(async move {
+            let result = docker
+                .inspect_container(&session_id, &container_id)
+                .await
+                .map_err(|e| e.to_string());
+            let _ = tx.try_send(UiEvent::DockerInspected {
+                session_id,
+                container_id,
+                result,
+            });
+        });
+    }
+
     pub fn start_docker_logs(
         &self,
         session_id: SessionId,
         container_id: String,
-        container_name: String,
+        tail: u32,
+        follow: bool,
     ) {
         let docker = self.docker.clone();
         let tx = self.ui_tx.clone();
@@ -77,8 +94,8 @@ impl GpuiBackend {
                 .start_container_logs(
                     &session_id,
                     &container_id,
-                    200,
-                    true,
+                    tail,
+                    follow,
                     uuid::Uuid::new_v4().to_string(),
                     sink,
                 )
@@ -86,7 +103,7 @@ impl GpuiBackend {
             if let Some(stream_id) = res.stream_id {
                 let _ = tx.try_send(UiEvent::DockerLogStarted {
                     session_id,
-                    container_name,
+                    container_id,
                     stream_id,
                 });
             } else {
@@ -103,7 +120,6 @@ impl GpuiBackend {
         &self,
         session_id: SessionId,
         container_id: String,
-        container_name: String,
         shell: DockerExecShell,
     ) {
         let docker = self.docker.clone();
@@ -129,7 +145,7 @@ impl GpuiBackend {
             if let Some(terminal_id) = res.terminal_id {
                 let _ = tx.try_send(UiEvent::DockerExecStarted {
                     session_id,
-                    container_name,
+                    container_id,
                     terminal_id,
                 });
             } else {

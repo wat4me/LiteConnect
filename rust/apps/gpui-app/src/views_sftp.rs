@@ -729,7 +729,7 @@ impl LiteConnectGpuiApp {
                             .tooltip(make_tooltip("关闭侧边栏"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.sftp_more_menu_open = false;
-                                this.close_dock_panel();
+                                this.close_sftp_drawer();
                                 cx.notify();
                             }))
                             .child(
@@ -1817,7 +1817,19 @@ impl LiteConnectGpuiApp {
             .flex_1()
             .overflow_hidden()
             .gap(px(4.0))
-            .child(list)
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .child(list)
+                    .child(crate::ui::vertical_scrollbar(
+                        "sftp-tree-scrollbar",
+                        self.sftp_scroll.clone(),
+                    )),
+            )
             .child(
                 div()
                     .flex()
@@ -2308,7 +2320,7 @@ impl LiteConnectGpuiApp {
                     .hover(|s| s.bg(bg_active_pill()))
                     .tooltip(make_tooltip("关闭侧边栏"))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.close_dock_panel();
+                        this.close_sftp_drawer();
                         cx.notify();
                     }))
                     .child(

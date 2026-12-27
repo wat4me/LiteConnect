@@ -32,7 +32,12 @@ pub struct ToastItem {
 /// Infers whether a `status_line` update should surface as a floating toast, and its tone.
 pub fn infer_toast_tone(message: &str) -> Option<ToastTone> {
     let trimmed = message.trim();
-    if trimmed.is_empty() || trimmed == "就绪" || trimmed.starts_with("正在") {
+    if trimmed.is_empty()
+        || trimmed == "就绪"
+        || trimmed.starts_with("正在")
+        || trimmed.starts_with("已打开")
+        || trimmed.starts_with("已切换至")
+    {
         return None;
     }
 
@@ -64,7 +69,7 @@ pub fn infer_toast_tone(message: &str) -> Option<ToastTone> {
     Some(ToastTone::Info)
 }
 
-/// Renders a top-center stack of non-blocking floating toast tips.
+/// Renders a bottom-right stack of non-blocking floating toast tips.
 pub fn render_toast_stack(
     toasts: &[ToastItem],
     on_dismiss: impl Fn(u64, &mut Window, &mut App) + Clone + 'static,
@@ -75,12 +80,11 @@ pub fn render_toast_stack(
 
     let mut stack = div()
         .absolute()
-        .top(px(48.0))
-        .left_0()
-        .right_0()
+        .bottom(px(34.0))
+        .right(px(16.0))
         .flex()
         .flex_col()
-        .items_center()
+        .items_end()
         .gap(px(6.0));
 
     for item in toasts {
@@ -175,6 +179,9 @@ mod tests {
         assert_eq!(infer_toast_tone("就绪"), None);
         assert_eq!(infer_toast_tone("正在连接数据库…"), None);
         assert_eq!(infer_toast_tone("正在执行 SQL..."), None);
+        assert_eq!(infer_toast_tone("已打开独立 AI 会话工作台"), None);
+        assert_eq!(infer_toast_tone("已打开数据库管理"), None);
+        assert_eq!(infer_toast_tone("已切换至设置"), None);
     }
 
     #[test]

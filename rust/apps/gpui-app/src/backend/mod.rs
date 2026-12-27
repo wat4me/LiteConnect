@@ -2,6 +2,7 @@ mod ai_mcp;
 mod docker_db;
 mod ssh_sftp;
 mod store;
+pub use store::knowledge_storage_key;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -11,8 +12,8 @@ use lc_db::{
     DbTableInfo,
 };
 use lc_docker::{
-    DockerAvailability, DockerContainerSummary, DockerExecEvent, DockerExecSink, DockerLogEvent,
-    DockerLogSink, DockerService,
+    DockerAvailability, DockerContainerInspectResult, DockerContainerSummary, DockerExecEvent,
+    DockerExecSink, DockerLogEvent, DockerLogSink, DockerService,
 };
 use lc_mcp::{McpServerHandle, McpServerStatus};
 use lc_protocol::{
@@ -38,6 +39,7 @@ pub struct AppPreferences {
     pub compact_connections: bool,
     pub keepalive_secs: u32,
     pub download_dir: String,
+    pub workspace_layout: crate::ui::WorkspaceDockLayout,
 }
 
 impl Default for AppPreferences {
@@ -49,6 +51,7 @@ impl Default for AppPreferences {
             compact_connections: false,
             keepalive_secs: 30,
             download_dir: String::new(),
+            workspace_layout: crate::ui::WorkspaceDockLayout::default(),
         }
     }
 }
@@ -60,6 +63,58 @@ pub enum AiToolPermission {
     ReadOnly,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AiKnowledgeMode {
+    #[default]
+    Off,
+    Read,
+    ReadWrite,
+}
+
+impl AiKnowledgeMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Read => "read",
+            Self::ReadWrite => "read-write",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Off => "关闭",
+            Self::Read => "只读",
+            Self::ReadWrite => "读写",
+        }
+    }
+
+    pub fn from_str_lossy(s: &str) -> Self {
+        match s {
+            "read" => Self::Read,
+            "read-write" => Self::ReadWrite,
+            _ => Self::Off,
+        }
+    }
+
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Off => Self::Read,
+            Self::Read => Self::ReadWrite,
+            Self::ReadWrite => Self::Off,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AiKnowledgeDoc {
+    pub id: String,
+    pub title: String,
+    pub content: String,
+    pub revision: u64,
+    pub updated_at: i64,
+    pub always_include: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct AiTargetHost {
     pub connection_id: String,
@@ -68,6 +123,8 @@ pub struct AiTargetHost {
     pub host: String,
     pub port: u16,
     pub note: Option<String>,
+    pub knowledge_mode: AiKnowledgeMode,
+    pub knowledge_scope: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -199,9 +256,14 @@ pub enum UiEvent {
         availability: DockerAvailability,
         containers: Vec<DockerContainerSummary>,
     },
+    DockerInspected {
+        session_id: SessionId,
+        container_id: String,
+        result: Result<DockerContainerInspectResult, String>,
+    },
     DockerLogStarted {
         session_id: SessionId,
-        container_name: String,
+        container_id: String,
         stream_id: String,
     },
     DockerLogEvent {
@@ -210,7 +272,7 @@ pub enum UiEvent {
     },
     DockerExecStarted {
         session_id: SessionId,
-        container_name: String,
+        container_id: String,
         terminal_id: String,
     },
     DockerExecEvent {
@@ -301,6 +363,7 @@ pub enum UiEvent {
         request_id: String,
         run: AiToolRunItem,
     },
+    AiKnowledgeChanged,
     ConnectionTested {
         connection_id: String,
         ok: bool,

@@ -1,18 +1,21 @@
+use super::store::{load_knowledge_state_in_db, save_knowledge_doc_in_db};
 use super::{
-    AiProviderProfile, AiTargetHost, AiToolPermission, AiToolRunItem, AiToolRunStatus,
-    GpuiBackend, UiEvent,
+    AiKnowledgeMode, AiProviderProfile, AiTargetHost, AiToolPermission, AiToolRunItem,
+    AiToolRunStatus, GpuiBackend, UiEvent,
 };
 use lc_ai::{
     AiEventSink, AiMessage, AiStreamEvent, AiStreamRequest, AiToolCall, AiToolDefinition,
 };
 use lc_mcp::McpServerStatus;
-use lc_protocol::{SessionId, SshConnectRequest, TerminalEvent};
-use lc_ssh::{HostKeyStore, SessionRegistry, TerminalEventSink};
+use lc_protocol::{SessionId, SshConnectRequest, TerminalEvent, TransferOptions};
+use lc_ssh::{HostKeyStore, NoopTransferSink, SessionRegistry, TerminalEventSink};
 use lc_store::{AppDatabase, SecretProtector};
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 const MAX_AGENT_ROUNDS: usize = 12;
 const MAX_TOOL_OUTPUT_CHARS: usize = 16_000;
@@ -139,88 +142,159 @@ async fn ensure_host_session(
     }
 }
 
-fn build_ssh_tools(permission: AiToolPermission, multi_host: bool) -> Vec<AiToolDefinition> {
+fn shell_single_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\"'\"'"))
+}
+
+#[allow(clippy::too_many_lines)]
+fn build_ssh_tools(
+    permission: AiToolPermission,
+    multi_host: bool,
+    has_knowledge_read: bool,
+    has_knowledge_write: bool,
+) -> Vec<AiToolDefinition> {
     let conn_id_prop = json!({
         "type": "string",
         "description": "Target server connectionId from the system prompt."
     });
-    let mut exec_props = json!({
-        "command": { "type": "string", "description": "Shell command to execute on the target SSH server." },
-        "timeoutSec": { "type": "integer", "description": "Timeout in seconds (5..120, default 30)." }
-    });
-    let mut exec_req = vec!["command"];
-    if multi_host {
-        exec_props["connectionId"] = conn_id_prop.clone();
-        exec_req.push("connectionId");
-    }
-
-    let mut read_props = json!({
-        "path": { "type": "string", "description": "Remote file path to read." },
-        "maxBytes": { "type": "integer", "description": "Maximum bytes to read (default 65536, max 262144)." }
-    });
-    let mut read_req = vec!["path"];
-    if multi_host {
-        read_props["connectionId"] = conn_id_prop.clone();
-        read_req.push("connectionId");
-    }
-
-    let mut ls_props = json!({
-        "path": { "type": "string", "description": "Remote directory path to list (default '/')." }
-    });
-    let mut ls_req: Vec<&str> = Vec::new();
-    if multi_host {
-        ls_props["connectionId"] = conn_id_prop.clone();
-        ls_req.push("connectionId");
-    }
+    let with_host = |mut props: Value, mut req: Vec<&'static str>| {
+        if multi_host {
+            props["connectionId"] = conn_id_prop.clone();
+            req.push("connectionId");
+        }
+        json!({ "type": "object", "properties": props, "required": req })
+    };
 
     let mut tools = vec![
         AiToolDefinition {
             name: "exec".to_owned(),
             description: "Execute a shell command over SSH on a connected target server and return exit code, stdout, and stderr.".to_owned(),
-            parameters: json!({
-                "type": "object",
-                "properties": exec_props,
-                "required": exec_req
-            }),
+            parameters: with_host(
+                json!({
+                    "command": { "type": "string", "description": "Shell command to execute on the target SSH server." },
+                    "timeoutSec": { "type": "integer", "description": "Timeout in seconds (5..120, default 30)." }
+                }),
+                vec!["command"],
+            ),
         },
         AiToolDefinition {
             name: "read_file".to_owned(),
-            description: "Read a UTF-8 text file over SFTP from a connected target server.".to_owned(),
-            parameters: json!({
-                "type": "object",
-                "properties": read_props,
-                "required": read_req
-            }),
+            description: "Read a UTF-8 text file over SFTP from a connected target server (supports optional 1-based offset and limit line range).".to_owned(),
+            parameters: with_host(
+                json!({
+                    "path": { "type": "string", "description": "Remote file path to read." },
+                    "offset": { "type": "integer", "description": "Optional 1-based start line number." },
+                    "limit": { "type": "integer", "description": "Optional max lines to return." },
+                    "maxBytes": { "type": "integer", "description": "Maximum bytes to read (default 65536, max 262144)." }
+                }),
+                vec!["path"],
+            ),
+        },
+        AiToolDefinition {
+            name: "grep".to_owned(),
+            description: "Search for a text or regex pattern inside files on the target SSH server.".to_owned(),
+            parameters: with_host(
+                json!({
+                    "pattern": { "type": "string", "description": "Search pattern (extended regex)." },
+                    "path": { "type": "string", "description": "Remote directory or file path (default '.')." },
+                    "glob": { "type": "string", "description": "Optional filename glob (e.g. '*.conf')." },
+                    "caseInsensitive": { "type": "boolean", "description": "Case-insensitive search." },
+                    "maxResults": { "type": "integer", "description": "Max matching lines (default 100, max 500)." }
+                }),
+                vec!["pattern"],
+            ),
         },
         AiToolDefinition {
             name: "list_dir".to_owned(),
             description: "List entries in a remote directory over SFTP on a connected target server.".to_owned(),
-            parameters: json!({
-                "type": "object",
-                "properties": ls_props,
-                "required": ls_req
-            }),
+            parameters: with_host(
+                json!({
+                    "path": { "type": "string", "description": "Remote directory path to list (default '/')." }
+                }),
+                Vec::new(),
+            ),
+        },
+        AiToolDefinition {
+            name: "download_file".to_owned(),
+            description: "Download a remote file over SFTP to a local path on the operator's PC.".to_owned(),
+            parameters: with_host(
+                json!({
+                    "remotePath": { "type": "string", "description": "Remote source file path." },
+                    "localPath": { "type": "string", "description": "Local destination file path." }
+                }),
+                vec!["remotePath", "localPath"],
+            ),
         },
     ];
 
     if permission == AiToolPermission::AutoExec {
-        let mut write_props = json!({
-            "path": { "type": "string", "description": "Remote file path to write." },
-            "content": { "type": "string", "description": "Full UTF-8 file content to write." }
-        });
-        let mut write_req = vec!["path", "content"];
-        if multi_host {
-            write_props["connectionId"] = conn_id_prop;
-            write_req.push("connectionId");
-        }
         tools.push(AiToolDefinition {
             name: "write_file".to_owned(),
             description: "Write UTF-8 text content to a remote file over SFTP on a connected target server.".to_owned(),
-            parameters: json!({
-                "type": "object",
-                "properties": write_props,
-                "required": write_req
-            }),
+            parameters: with_host(
+                json!({
+                    "path": { "type": "string", "description": "Remote file path to write." },
+                    "content": { "type": "string", "description": "Full UTF-8 file content to write." }
+                }),
+                vec!["path", "content"],
+            ),
+        });
+        tools.push(AiToolDefinition {
+            name: "edit_file".to_owned(),
+            description: "Edit a remote UTF-8 text file over SFTP by replacing oldString with newString.".to_owned(),
+            parameters: with_host(
+                json!({
+                    "path": { "type": "string", "description": "Remote file path to edit." },
+                    "oldString": { "type": "string", "description": "Exact existing text to replace." },
+                    "newString": { "type": "string", "description": "Replacement text." },
+                    "replaceAll": { "type": "boolean", "description": "Replace all occurrences (default false; requires unique match)." }
+                }),
+                vec!["path", "oldString", "newString"],
+            ),
+        });
+        tools.push(AiToolDefinition {
+            name: "upload_file".to_owned(),
+            description: "Upload a local file from the operator's PC to a remote path over SFTP.".to_owned(),
+            parameters: with_host(
+                json!({
+                    "localPath": { "type": "string", "description": "Local source file path." },
+                    "remotePath": { "type": "string", "description": "Remote destination file path." }
+                }),
+                vec!["localPath", "remotePath"],
+            ),
+        });
+    }
+
+    if has_knowledge_read {
+        tools.push(AiToolDefinition {
+            name: "knowledge_list".to_owned(),
+            description: "List server knowledge base documents saved for the target server.".to_owned(),
+            parameters: with_host(json!({}), Vec::new()),
+        });
+        tools.push(AiToolDefinition {
+            name: "knowledge_read".to_owned(),
+            description: "Read a server knowledge base document by documentId.".to_owned(),
+            parameters: with_host(
+                json!({
+                    "documentId": { "type": "string", "description": "Document ID from knowledge_list or the system prompt." }
+                }),
+                vec!["documentId"],
+            ),
+        });
+    }
+    if has_knowledge_write {
+        tools.push(AiToolDefinition {
+            name: "knowledge_save".to_owned(),
+            description: "Create or update a server knowledge base Markdown document for the target server (requires read-write knowledge mode).".to_owned(),
+            parameters: with_host(
+                json!({
+                    "documentId": { "type": "string", "description": "Existing document ID to update; omit to create a new document." },
+                    "title": { "type": "string", "description": "Short document title." },
+                    "content": { "type": "string", "description": "Markdown document body." },
+                    "alwaysInclude": { "type": "boolean", "description": "Always include this document in the system prompt for future chats." }
+                }),
+                vec!["title", "content"],
+            ),
         });
     }
     tools
@@ -230,11 +304,13 @@ fn build_agent_system_prompt(
     hosts: &[AiTargetHost],
     connected_map: &HashMap<String, Result<SessionId, String>>,
     permission: AiToolPermission,
+    db: &Arc<Mutex<AppDatabase>>,
 ) -> String {
     if hosts.is_empty() {
         return "You are LiteConnect AI assistant. Reply concisely in Markdown.".to_owned();
     }
     let mut lines = Vec::new();
+    let mut kb_sections = Vec::new();
     for h in hosts {
         let state = match connected_map.get(&h.connection_id) {
             Some(Ok(_)) => "connected",
@@ -248,30 +324,69 @@ fn build_agent_system_prompt(
             None => "disconnected",
         };
         let mut entry = format!(
-            "- connectionId=\"{}\" | {} ({}@{}:{}) | status={state}",
-            h.connection_id, h.name, h.username, h.host, h.port
+            "- connectionId=\"{}\" | {} ({}@{}:{}) | status={state} | knowledge={}",
+            h.connection_id,
+            h.name,
+            h.username,
+            h.host,
+            h.port,
+            h.knowledge_mode.as_str()
         );
         if let Some(note) = h.note.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             entry.push_str(" | note=");
             entry.push_str(note);
         }
         lines.push(entry);
+
+        if h.knowledge_mode != AiKnowledgeMode::Off
+            && !h.knowledge_scope.is_empty()
+            && let Ok(guard) = db.lock()
+        {
+            let (_, docs) = load_knowledge_state_in_db(&guard, &h.knowledge_scope);
+            if !docs.is_empty() {
+                let mut sec = format!("### {} ({})", h.name, h.connection_id);
+                for d in &docs {
+                    let tag = if d.id == "memory" {
+                        " [memory]"
+                    } else if d.always_include {
+                        " [always]"
+                    } else {
+                        ""
+                    };
+                    let _ = write!(sec, "\n- id=\"{}\" title=\"{}\"{tag}", d.id, d.title);
+                    if d.always_include || d.id == "memory" {
+                        let preview: String = d.content.chars().take(4000).collect();
+                        sec.push('\n');
+                        sec.push_str(&preview);
+                    }
+                }
+                kb_sections.push(sec);
+            }
+        }
     }
     let mode_desc = match permission {
         AiToolPermission::AutoExec => {
-            "Auto-exec mode: you may run SSH commands and inspect/modify remote files carefully."
+            "Auto-exec mode: you may run SSH commands and inspect/modify/transfer remote files carefully."
         }
         AiToolPermission::ReadOnly => {
-            "Read-only mode: only run non-destructive inspection commands, read_file, and list_dir. write_file is disabled."
+            "Read-only mode: only run non-destructive inspection commands, read_file, grep, list_dir, and download_file. write_file, edit_file, and upload_file are disabled."
         }
     };
-    format!(
+    let mut prompt = format!(
         "You are LiteConnect SSH & DevOps assistant with live SSH/SFTP tool access.\n\
          Target servers:\n{}\n\n\
          Permission mode: {mode_desc}\n\
-         Always use the provided tools (`exec`, `read_file`, `list_dir`, `write_file`) to inspect actual server state before answering. Reply concisely in Markdown (Chinese by default).",
+         Always use the provided tools to inspect actual server state before answering. Reply concisely in Markdown (Chinese by default).",
         lines.join("\n")
-    )
+    );
+    if !kb_sections.is_empty() {
+        prompt.push_str(
+            "\n\n## Server Knowledge Base\n\
+             Use `knowledge_read` to open full documents listed below as needed.\n",
+        );
+        prompt.push_str(&kb_sections.join("\n\n"));
+    }
+    prompt
 }
 
 fn clamp_output(text: String) -> String {
@@ -298,12 +413,14 @@ fn resolve_target_host<'a>(
     Err("SCOPE_DENIED: specify connectionId when multiple hosts are attached".to_owned())
 }
 
-#[allow(clippy::too_many_lines)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 async fn execute_ssh_tool(
     call: &AiToolCall,
     hosts: &[AiTargetHost],
     connected_map: &HashMap<String, Result<SessionId, String>>,
     ssh: &SessionRegistry,
+    db: &Arc<Mutex<AppDatabase>>,
+    tx: &async_channel::Sender<UiEvent>,
     permission: AiToolPermission,
 ) -> (String, String, bool) {
     let args: Value = serde_json::from_str(&call.arguments).unwrap_or_else(|_| json!({}));
@@ -312,6 +429,123 @@ async fn execute_ssh_tool(
         Err(e) => return (String::new(), e, true),
     };
     let host_label = target.name.clone();
+
+    // Knowledge base tools operate on local SQLite and do not require an open SSH session.
+    match call.name.as_str() {
+        "knowledge_list" => {
+            if target.knowledge_mode == AiKnowledgeMode::Off {
+                return (
+                    host_label,
+                    "KNOWLEDGE_DISABLED: enable knowledge base for this host first".to_owned(),
+                    true,
+                );
+            }
+            let Ok(guard) = db.lock() else {
+                return (host_label, "KNOWLEDGE_UNAVAILABLE".to_owned(), true);
+            };
+            let (_, docs) = load_knowledge_state_in_db(&guard, &target.knowledge_scope);
+            let list: Vec<Value> = docs
+                .iter()
+                .map(|d| {
+                    json!({
+                        "id": d.id,
+                        "title": d.title,
+                        "revision": d.revision,
+                        "alwaysInclude": d.always_include,
+                        "chars": d.content.chars().count(),
+                    })
+                })
+                .collect();
+            return (host_label, json!(list).to_string(), false);
+        }
+        "knowledge_read" => {
+            if target.knowledge_mode == AiKnowledgeMode::Off {
+                return (
+                    host_label,
+                    "KNOWLEDGE_DISABLED: enable knowledge base for this host first".to_owned(),
+                    true,
+                );
+            }
+            let doc_id = args
+                .get("documentId")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if doc_id.is_empty() {
+                return (
+                    host_label,
+                    "INVALID_ARGUMENTS: documentId is required".to_owned(),
+                    true,
+                );
+            }
+            let Ok(guard) = db.lock() else {
+                return (host_label, "KNOWLEDGE_UNAVAILABLE".to_owned(), true);
+            };
+            let (_, docs) = load_knowledge_state_in_db(&guard, &target.knowledge_scope);
+            if let Some(doc) = docs.into_iter().find(|d| d.id == doc_id) {
+                let out = format!("# {}\n(id={} rev={})\n\n{}", doc.title, doc.id, doc.revision, doc.content);
+                return (host_label, clamp_output(out), false);
+            }
+            return (
+                host_label,
+                format!("KNOWLEDGE_NOT_FOUND: document `{doc_id}` not found"),
+                true,
+            );
+        }
+        "knowledge_save" => {
+            if target.knowledge_mode != AiKnowledgeMode::ReadWrite {
+                return (
+                    host_label,
+                    "KNOWLEDGE_READ_ONLY: switch AI knowledge usage to 读写 before saving".to_owned(),
+                    true,
+                );
+            }
+            let doc_id = args
+                .get("documentId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let title = args.get("title").and_then(Value::as_str).unwrap_or("");
+            let content = args.get("content").and_then(Value::as_str).unwrap_or("");
+            let always_include = args
+                .get("alwaysInclude")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let res = {
+                let Ok(guard) = db.lock() else {
+                    return (host_label, "KNOWLEDGE_UNAVAILABLE".to_owned(), true);
+                };
+                save_knowledge_doc_in_db(
+                    &guard,
+                    &target.knowledge_scope,
+                    doc_id,
+                    title,
+                    content,
+                    always_include,
+                )
+            };
+            return match res {
+                Ok(doc) => {
+                    let _ = tx.try_send(UiEvent::AiKnowledgeChanged);
+                    (
+                        host_label,
+                        json!({
+                            "saved": true,
+                            "id": doc.id,
+                            "title": doc.title,
+                            "revision": doc.revision,
+                            "alwaysInclude": doc.always_include,
+                        })
+                        .to_string(),
+                        false,
+                    )
+                }
+                Err(err) => (host_label, err, true),
+            };
+        }
+        _ => {}
+    }
+
     let sid = match connected_map.get(&target.connection_id) {
         Some(Ok(id)) => id.clone(),
         Some(Err(e)) => {
@@ -377,16 +611,88 @@ async fn execute_ssh_tool(
                 .and_then(Value::as_u64)
                 .unwrap_or(65_536)
                 .clamp(1, 262_144);
+            let offset = args
+                .get("offset")
+                .and_then(Value::as_u64)
+                .and_then(|n| usize::try_from(n).ok());
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .and_then(|n| usize::try_from(n).ok());
             match ssh.open_sftp(sid).await {
                 Ok(sftp) => match sftp.read_file_bytes(path, max_bytes).await {
-                    Ok(bytes) => (
-                        host_label,
-                        clamp_output(String::from_utf8_lossy(&bytes).into_owned()),
-                        false,
-                    ),
+                    Ok(bytes) => {
+                        let full = String::from_utf8_lossy(&bytes);
+                        let sliced = if offset.is_some() || limit.is_some() {
+                            let start = offset.unwrap_or(1).saturating_sub(1);
+                            let lines: Vec<&str> = full.lines().collect();
+                            let count = limit.unwrap_or(lines.len());
+                            lines
+                                .into_iter()
+                                .skip(start)
+                                .take(count)
+                                .enumerate()
+                                .map(|(i, l)| format!("{}: {l}", start + i + 1))
+                                .collect::<Vec<_>>()
+                                .join("\n")
+                        } else {
+                            full.into_owned()
+                        };
+                        (host_label, clamp_output(sliced), false)
+                    }
                     Err(err) => (host_label, format!("READ_ERROR: {err}"), true),
                 },
                 Err(err) => (host_label, format!("SFTP_ERROR: {err}"), true),
+            }
+        }
+        "grep" => {
+            let pattern = args.get("pattern").and_then(Value::as_str).unwrap_or("");
+            if pattern.is_empty() {
+                return (
+                    host_label,
+                    "INVALID_ARGUMENTS: pattern is required".to_owned(),
+                    true,
+                );
+            }
+            let path = args
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(".");
+            let max_results = args
+                .get("maxResults")
+                .and_then(Value::as_u64)
+                .unwrap_or(100)
+                .clamp(1, 500);
+            let ci = args
+                .get("caseInsensitive")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let include = args
+                .get("glob")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|g| format!(" --include={}", shell_single_quote(g)))
+                .unwrap_or_default();
+            let flag_i = if ci { " -i" } else { "" };
+            let cmd = format!(
+                "grep -rnE{flag_i}{include} -- {} {} 2>/dev/null | head -n {max_results}",
+                shell_single_quote(pattern),
+                shell_single_quote(path)
+            );
+            match ssh.exec_command(sid, &cmd, Duration::from_secs(30)).await {
+                Ok(res) => {
+                    let stdout = String::from_utf8_lossy(&res.stdout).into_owned();
+                    let out = if stdout.trim().is_empty() {
+                        "(no matches)".to_owned()
+                    } else {
+                        clamp_output(stdout)
+                    };
+                    (host_label, out, false)
+                }
+                Err(err) => (host_label, format!("GREP_ERROR: {err}"), true),
             }
         }
         "list_dir" => {
@@ -414,6 +720,49 @@ async fn execute_ssh_tool(
                 Err(err) => (host_label, format!("SFTP_ERROR: {err}"), true),
             }
         }
+        "download_file" => {
+            let remote = args
+                .get("remotePath")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let local = args
+                .get("localPath")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if remote.is_empty() || local.is_empty() {
+                return (
+                    host_label,
+                    "INVALID_ARGUMENTS: remotePath and localPath are required".to_owned(),
+                    true,
+                );
+            }
+            match ssh.open_sftp(sid).await {
+                Ok(sftp) => match sftp
+                    .pipelined_download(
+                        &uuid::Uuid::new_v4().to_string(),
+                        remote,
+                        local,
+                        TransferOptions::default(),
+                        CancellationToken::new(),
+                        Arc::new(NoopTransferSink),
+                    )
+                    .await
+                {
+                    Ok(summary) => (
+                        host_label,
+                        format!(
+                            "Downloaded {remote} -> {local} ({} bytes)",
+                            summary.total_bytes
+                        ),
+                        false,
+                    ),
+                    Err(err) => (host_label, format!("DOWNLOAD_ERROR: {err}"), true),
+                },
+                Err(err) => (host_label, format!("SFTP_ERROR: {err}"), true),
+            }
+        }
         "write_file" => {
             if permission == AiToolPermission::ReadOnly {
                 return (
@@ -435,6 +784,122 @@ async fn execute_ssh_tool(
                         false,
                     ),
                     Err(err) => (host_label, format!("WRITE_ERROR: {err}"), true),
+                },
+                Err(err) => (host_label, format!("SFTP_ERROR: {err}"), true),
+            }
+        }
+        "edit_file" => {
+            if permission == AiToolPermission::ReadOnly {
+                return (
+                    host_label,
+                    "READONLY_MODE: edit_file is disabled in read-only mode".to_owned(),
+                    true,
+                );
+            }
+            let path = args.get("path").and_then(Value::as_str).unwrap_or("").trim();
+            let old_s = args.get("oldString").and_then(Value::as_str).unwrap_or("");
+            let new_s = args.get("newString").and_then(Value::as_str).unwrap_or("");
+            let replace_all = args
+                .get("replaceAll")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if path.is_empty() || old_s.is_empty() {
+                return (
+                    host_label,
+                    "INVALID_ARGUMENTS: path and oldString are required".to_owned(),
+                    true,
+                );
+            }
+            match ssh.open_sftp(sid).await {
+                Ok(sftp) => match sftp.read_text_file(path).await {
+                    Ok(existing) => {
+                        let count = existing.matches(old_s).count();
+                        if count == 0 {
+                            return (
+                                host_label,
+                                format!("EDIT_NOT_FOUND: oldString not found in {path}"),
+                                true,
+                            );
+                        }
+                        if count > 1 && !replace_all {
+                            return (
+                                host_label,
+                                format!(
+                                    "EDIT_AMBIGUOUS: oldString matched {count} times in {path}; provide more context or set replaceAll=true"
+                                ),
+                                true,
+                            );
+                        }
+                        let updated = if replace_all {
+                            existing.replace(old_s, new_s)
+                        } else {
+                            existing.replacen(old_s, new_s, 1)
+                        };
+                        match sftp.write_text_file(path, &updated).await {
+                            Ok(()) => (
+                                host_label,
+                                format!(
+                                    "Edited {path} ({} replacement(s), {} -> {} bytes)",
+                                    if replace_all { count } else { 1 },
+                                    existing.len(),
+                                    updated.len()
+                                ),
+                                false,
+                            ),
+                            Err(err) => (host_label, format!("EDIT_WRITE_ERROR: {err}"), true),
+                        }
+                    }
+                    Err(err) => (host_label, format!("EDIT_READ_ERROR: {err}"), true),
+                },
+                Err(err) => (host_label, format!("SFTP_ERROR: {err}"), true),
+            }
+        }
+        "upload_file" => {
+            if permission == AiToolPermission::ReadOnly {
+                return (
+                    host_label,
+                    "READONLY_MODE: upload_file is disabled in read-only mode".to_owned(),
+                    true,
+                );
+            }
+            let local = args
+                .get("localPath")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let remote = args
+                .get("remotePath")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            if local.is_empty() || remote.is_empty() {
+                return (
+                    host_label,
+                    "INVALID_ARGUMENTS: localPath and remotePath are required".to_owned(),
+                    true,
+                );
+            }
+            match ssh.open_sftp(sid).await {
+                Ok(sftp) => match sftp
+                    .pipelined_upload(
+                        &uuid::Uuid::new_v4().to_string(),
+                        local,
+                        remote,
+                        TransferOptions::default(),
+                        CancellationToken::new(),
+                        Arc::new(NoopTransferSink),
+                    )
+                    .await
+                {
+                    Ok(summary) => (
+                        host_label,
+                        format!(
+                            "Uploaded {local} -> {remote} ({} bytes)",
+                            summary.total_bytes
+                        ),
+                        false,
+                    ),
+                    Err(err) => (host_label, format!("UPLOAD_ERROR: {err}"), true),
                 },
                 Err(err) => (host_label, format!("SFTP_ERROR: {err}"), true),
             }
@@ -565,12 +1030,24 @@ impl GpuiBackend {
                 connected_map.insert(h.connection_id.clone(), res);
             }
 
+            let has_kb_read = target_hosts
+                .iter()
+                .any(|h| h.knowledge_mode != AiKnowledgeMode::Off);
+            let has_kb_write = target_hosts
+                .iter()
+                .any(|h| h.knowledge_mode == AiKnowledgeMode::ReadWrite);
             let tools = if target_hosts.is_empty() {
                 Vec::new()
             } else {
-                build_ssh_tools(permission, target_hosts.len() > 1)
+                build_ssh_tools(
+                    permission,
+                    target_hosts.len() > 1,
+                    has_kb_read,
+                    has_kb_write,
+                )
             };
-            let system_prompt = build_agent_system_prompt(&target_hosts, &connected_map, permission);
+            let system_prompt =
+                build_agent_system_prompt(&target_hosts, &connected_map, permission, &db);
             let mut working_messages = messages;
             let round_sink: Arc<dyn AiEventSink> = Arc::new(RoundAiSink { tx: tx.clone() });
             let mut finished_cleanly = false;
@@ -643,9 +1120,16 @@ impl GpuiBackend {
                         run: run.clone(),
                     });
 
-                    let (host_label, output, is_error) =
-                        execute_ssh_tool(call, &target_hosts, &connected_map, &ssh, permission)
-                            .await;
+                    let (host_label, output, is_error) = execute_ssh_tool(
+                        call,
+                        &target_hosts,
+                        &connected_map,
+                        &ssh,
+                        &db,
+                        &tx,
+                        permission,
+                    )
+                    .await;
                     run.host_label = host_label;
                     run.output.clone_from(&output);
                     run.is_error = is_error;

@@ -188,12 +188,10 @@ impl LiteConnectGpuiApp {
         div()
             .flex()
             .flex_col()
-            .w(px(268.0))
+            .w(px(self.db_nav_width))
             .flex_shrink_0()
             .h_full()
             .bg(bg_panel())
-            .border_r_1()
-            .border_color(border_subtle())
             .child(self.render_db_nav_header(cx))
             .child(
                 div()
@@ -516,7 +514,8 @@ impl LiteConnectGpuiApp {
                                         svg()
                                             .path("icons/trash.svg")
                                             .size(px(11.0))
-                                            .text_color(danger()),
+                                            .text_color(icon_muted())
+                                            .opacity(0.65),
                                     ),
                             )
                         }),

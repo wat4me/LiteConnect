@@ -40,8 +40,6 @@ impl LiteConnectGpuiApp {
                     .h(px(tab.editor_height))
                     .flex_shrink_0()
                     .bg(bg_primary())
-                    .border_b_1()
-                    .border_color(border_color())
                     .child(
                         div()
                             .flex()
@@ -90,6 +88,50 @@ impl LiteConnectGpuiApp {
                             ),
                     ),
             )
+            .child({
+                let cur_h = tab.editor_height;
+                let resizing = matches!(
+                    self.resize_drag,
+                    Some(crate::ui::ResizeDrag::DbQueryEditor { .. })
+                );
+                div()
+                    .id("db-query-editor-resizer")
+                    .group("db-query-editor-resizer")
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .h(px(6.0))
+                    .w_full()
+                    .flex_shrink_0()
+                    .cursor_row_resize()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            if ev.click_count >= 2 {
+                                if let Some(q) = this.db_ui.active_query_tab_mut() {
+                                    q.editor_height = 170.0;
+                                }
+                                this.resize_drag = None;
+                            } else {
+                                this.resize_drag = Some(crate::ui::ResizeDrag::DbQueryEditor {
+                                    start_y: f32::from(ev.position.y),
+                                    start_height: cur_h,
+                                });
+                            }
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .h(px(if resizing { 2.0 } else { 1.0 }))
+                            .w_full()
+                            .bg(if resizing { accent() } else { border_color() })
+                            .group_hover("db-query-editor-resizer", |s| {
+                                s.h(px(2.0)).bg(accent())
+                            }),
+                    )
+            })
             .child(self.render_db_query_output(tab, cx))
             .when(tab.show_db_picker, |d| {
                 d.child(self.render_db_picker_popover(tab, cx))

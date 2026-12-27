@@ -13,6 +13,7 @@ pub(crate) enum InputId {
     SnippetSearch,
     JumpSearch,
     TermSearch,
+    DockerSearch,
     ModalName,
     ModalHost,
     ModalPort,
@@ -33,6 +34,8 @@ pub(crate) enum InputId {
     AiBaseUrl,
     AiModel,
     AiApiKey,
+    KnowledgeTitle,
+    KnowledgeContent,
     DbSql,
     DbNavSearch,
     DbTableFilter,
@@ -113,6 +116,14 @@ pub(crate) fn init_inputs(
             TextInput::new(cx, "搜索终端输出…")
                 .with_compact(true)
                 .with_monospace(true)
+        }),
+    );
+    reg(
+        InputId::DockerSearch,
+        cx.new(|cx| {
+            TextInput::new(cx, "搜索容器名、镜像、ID…")
+                .with_icon("icons/search.svg")
+                .with_compact(true)
         }),
     );
 
@@ -239,6 +250,18 @@ pub(crate) fn init_inputs(
                 .with_multiline(true)
                 .with_height(60.0)
                 .with_borderless(true)
+        }),
+    );
+    reg(
+        InputId::KnowledgeTitle,
+        cx.new(|cx| TextInput::new(cx, "文档标题…").with_compact(true)),
+    );
+    reg(
+        InputId::KnowledgeContent,
+        cx.new(|cx| {
+            TextInput::new(cx, "输入 Markdown 知识内容…")
+                .with_multiline(true)
+                .with_height(320.0)
         }),
     );
     let ai_url = app.ai_profile.base_url.clone();
@@ -442,6 +465,10 @@ fn on_input_event(
                     app.term_search_query.clone_from(val);
                     app.clear_term_matches();
                 }
+                InputId::DockerSearch => {
+                    app.docker_search_query.clone_from(val);
+                    app.docker_list_scroll.scroll_to_top_of_item(0);
+                }
                 InputId::ModalName => app.conn_modal.name.clone_from(val),
                 InputId::ModalHost => app.conn_modal.host.clone_from(val),
                 InputId::ModalPort => app.conn_modal.port.clone_from(val),
@@ -473,6 +500,8 @@ fn on_input_event(
                 InputId::AiBaseUrl => app.ai_profile.base_url.clone_from(val),
                 InputId::AiModel => app.ai_profile.model.clone_from(val),
                 InputId::AiApiKey => app.ai_profile.api_key.clone_from(val),
+                InputId::KnowledgeTitle => app.ai_knowledge_title_draft.clone_from(val),
+                InputId::KnowledgeContent => app.ai_knowledge_content_draft.clone_from(val),
                 InputId::DbSql => app.set_active_db_sql(val.clone()),
                 InputId::DbNavSearch => app.db_ui.nav_search.clone_from(val),
                 InputId::DbTableFilter => app.set_active_db_table_where(val.clone()),

@@ -506,34 +506,58 @@ impl LiteConnectGpuiApp {
             .flex_col()
             .size_full()
             .p(px(24.0))
-            .gap(px(14.0))
             .overflow_y_scroll()
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(4.0))
+                    .w_full()
+                    .max_w(px(840.0))
+                    .mx_auto()
+                    .gap(px(14.0))
                     .child(
                         div()
-                            .text_size(px(18.0))
-                            .text_color(text_primary())
-                            .child("MCP 服务"),
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(10.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(18.0))
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(text_primary())
+                                            .child("MCP 服务"),
+                                    )
+                                    .child(
+                                        crate::ui::badge_pill(
+                                            if running {
+                                                format!("运行中 · :{}", self.mcp_status.port)
+                                            } else {
+                                                "未启动".to_owned()
+                                            },
+                                            if running { success() } else { text_secondary() },
+                                        ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(metrics::BODY))
+                                    .text_color(text_secondary())
+                                    .child("开启本地 HTTP 服务后，外部 AI 客户端可通过鉴权令牌访问当前 SSH 会话与工具。"),
+                            ),
                     )
+                    // Card 1: Service control + Endpoint/Token copy
                     .child(
                         div()
-                            .text_size(px(metrics::BODY))
-                            .text_color(text_secondary())
-                            .child("开启本地 HTTP 服务后，外部 AI 客户端可通过鉴权令牌访问当前 SSH 会话与工具。"),
-                    ),
-            )
-            // Card 1: Service control + Endpoint/Token copy
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.0))
-                    .max_w(px(760.0))
-                    .p(px(16.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(10.0))
+                            .w_full()
+                            .p(px(16.0))
                     .rounded(px(10.0))
                     .bg(bg_panel())
                     .border_1()
@@ -694,7 +718,7 @@ impl LiteConnectGpuiApp {
                     .flex()
                     .flex_col()
                     .gap(px(10.0))
-                    .max_w(px(760.0))
+                    .w_full()
                     .p(px(16.0))
                     .rounded(px(10.0))
                     .bg(bg_panel())
@@ -776,7 +800,7 @@ impl LiteConnectGpuiApp {
                     .flex()
                     .flex_col()
                     .gap(px(6.0))
-                    .max_w(px(760.0))
+                    .w_full()
                     .p(px(14.0))
                     .rounded(px(10.0))
                     .bg(bg_panel())
@@ -794,6 +818,7 @@ impl LiteConnectGpuiApp {
                             .text_color(text_secondary())
                             .child("只读查询命令（如 ls、cat、ps、systemctl status）自动放行；含删除、磁盘写入、管道执行或提权的高危命令（如 rm -rf、dd、curl | sh、chmod -R）将被默认拦截保护。"),
                     ),
+            ),
             )
     }
 }

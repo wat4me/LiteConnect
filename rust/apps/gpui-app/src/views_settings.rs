@@ -140,12 +140,22 @@ impl LiteConnectGpuiApp {
             for (tab, label) in *items {
                 let active = self.settings_tab == *tab;
                 let target = *tab;
+                let icon_path = match target {
+                    SettingsTab::Appearance => "icons/palette.svg",
+                    SettingsTab::App => "icons/settings.svg",
+                    SettingsTab::Terminal => "icons/terminal.svg",
+                    SettingsTab::Files => "icons/folder.svg",
+                    SettingsTab::HostKeys => "icons/shield.svg",
+                    SettingsTab::Shortcuts => "icons/key.svg",
+                    SettingsTab::About => "icons/help-circle.svg",
+                };
                 g_box = g_box.child(
                     div()
                         .id(SharedString::from(format!("settings-nav-{label}")))
                         .px(px(10.0))
                         .flex()
                         .items_center()
+                        .gap(px(8.0))
                         .flex_shrink_0()
                         .h(px(metrics::TOOL))
                         .rounded(px(metrics::RADIUS))
@@ -167,6 +177,13 @@ impl LiteConnectGpuiApp {
                             }
                             cx.notify();
                         }))
+                        .child(
+                            svg()
+                                .path(icon_path)
+                                .size(px(13.5))
+                                .flex_shrink_0()
+                                .text_color(if active { accent() } else { icon_muted() }),
+                        )
                         .child(*label),
                 );
             }
@@ -190,14 +207,28 @@ impl LiteConnectGpuiApp {
             .child(sidebar)
             .child(
                 div()
-                    .id("settings-main-scroll")
+                    .relative()
                     .flex()
                     .flex_col()
                     .flex_1()
                     .h_full()
-                    .p(px(24.0))
-                    .overflow_y_scroll()
-                    .child(content),
+                    .min_h_0()
+                    .child(
+                        div()
+                            .id("settings-main-scroll")
+                            .track_scroll(&self.settings_scroll)
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .h_full()
+                            .p(px(24.0))
+                            .overflow_y_scroll()
+                            .child(content),
+                    )
+                    .child(crate::ui::vertical_scrollbar(
+                        "settings-main-sb",
+                        self.settings_scroll.clone(),
+                    )),
             )
     }
 

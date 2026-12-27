@@ -1,4 +1,4 @@
-use crate::backend::{AiChatSegment, AiToolPermission, AiToolRunItem, AiToolRunStatus};
+use crate::backend::{AiChatSegment, AiKnowledgeMode, AiToolPermission, AiToolRunItem, AiToolRunStatus};
 use crate::ui::metrics;
 use crate::app::LiteConnectGpuiApp;
 use crate::inputs::InputId;
@@ -419,6 +419,94 @@ fn date_group_label(ts_ms: i64) -> String {
     }
 }
 
+fn estimate_context_usage(messages: &[AiChatBubble], model: &str) -> (u64, u64, f32) {
+    let lower = model.to_ascii_lowercase();
+    let window: u64 = if lower.contains("gemini") {
+        1_000_000
+    } else if lower.contains("claude") {
+        200_000
+    } else if lower.contains("deepseek") {
+        64_000
+    } else {
+        128_000
+    };
+
+    let used = messages
+        .iter()
+        .rev()
+        .find_map(|m| m.usage.as_ref().and_then(|u| u.total_tokens).filter(|&t| t > 0))
+        .unwrap_or_else(|| {
+            let chars: usize = messages
+                .iter()
+                .map(|m| {
+                    m.content.chars().count()
+                        + m.reasoning.chars().count()
+                        + m.tool_runs
+                            .iter()
+                            .map(|r| r.args.chars().count() + r.output.chars().count())
+                            .sum::<usize>()
+                })
+                .sum();
+            u64::try_from(chars / 2).unwrap_or(u64::MAX)
+        });
+
+    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+    let pct = ((used as f64 / window as f64) * 100.0).clamp(0.0, 100.0) as f32;
+    (used, window, pct)
+}
+
+fn format_tool_run_display(run: &AiToolRunItem) -> (String, String) {
+    const HINT_KEYS: &[&str] = &[
+        "command",
+        "pattern",
+        "path",
+        "remotePath",
+        "localPath",
+        "query",
+        "documentId",
+        "host",
+        "name",
+        "title",
+        "unit",
+        "action",
+        "jobId",
+    ];
+    let label = match run.name.as_str() {
+        "exec" | "ssh_exec" | "run_command" => "执行命令",
+        "read_file" | "sftp_read" => "读取文件",
+        "write_file" | "sftp_write" => "写入文件",
+        "edit_file" => "编辑文件",
+        "list_dir" | "sftp_list" => "列出目录",
+        "grep" | "search_files" => "搜索内容",
+        "upload_file" => "上传文件",
+        "download_file" => "下载文件",
+        "knowledge_list" => "查看知识库",
+        "knowledge_read" => "读取知识文档",
+        "knowledge_save" => "保存知识文档",
+        other => other,
+    }
+    .to_owned();
+
+    let raw = run.args.trim();
+    let hint = serde_json::from_str::<serde_json::Value>(raw)
+        .ok()
+        .and_then(|v| {
+            let obj = v.as_object()?;
+            HINT_KEYS.iter().find_map(|key| {
+                obj.get(*key)
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            })
+        })
+        .map_or_else(
+            || truncate_chars_simple(raw, 140),
+            |extracted| truncate_chars_simple(&extracted, 140),
+        );
+    (label, hint)
+}
+
 fn truncate_chars_simple(s: &str, max: usize) -> String {
     let mut chars = s.chars();
     let head: String = chars.by_ref().take(max).collect();
@@ -657,7 +745,7 @@ impl LiteConnectGpuiApp {
             }
             for (idx, msg) in self.ai_messages.iter().enumerate().skip(start_idx) {
                 let is_last = idx + 1 == total_msgs;
-                inner = inner.child(self.render_ai_ws_message(idx, msg, is_last, cx));
+                inner = inner.child(self.render_ai_ws_message(idx, msg, is_last, false, cx));
             }
         }
 
@@ -682,7 +770,11 @@ impl LiteConnectGpuiApp {
             .child(crate::ui::vertical_scrollbar(
                 "ai-ws-messages-sb",
                 self.ai_messages_scroll.clone(),
-            ));
+            ))
+            .when_some(
+                self.render_ai_scroll_to_bottom("ai-ws-scroll-bottom", cx),
+                gpui::ParentElement::child,
+            );
 
         let composer_footer = div()
             .w_full()
@@ -695,7 +787,7 @@ impl LiteConnectGpuiApp {
                     .px(px(24.0))
                     .pt(px(6.0))
                     .pb(px(14.0))
-                    .child(self.render_ai_ws_composer(cx)),
+                    .child(self.render_ai_ws_composer(false, cx)),
             );
 
         div()
@@ -1597,6 +1689,7 @@ impl LiteConnectGpuiApp {
             .h(px(44.0))
             .flex_shrink_0()
             .px(px(20.0))
+            .bg(bg_secondary())
             .border_b_1()
             .border_color(border_subtle())
             .child(
@@ -1734,6 +1827,7 @@ impl LiteConnectGpuiApp {
         idx: usize,
         msg: &AiChatBubble,
         is_last: bool,
+        compact: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         if msg.role == AiRole::User {
@@ -1743,11 +1837,13 @@ impl LiteConnectGpuiApp {
                 .w_full()
                 .child(
                     div()
-                        .max_w(px(560.0))
+                        .max_w(px(if compact { 290.0 } else { 560.0 }))
                         .px(px(14.0))
                         .py(px(9.0))
                         .rounded(px(14.0))
                         .bg(bg_tertiary())
+                        .border_1()
+                        .border_color(border_subtle())
                         .text_size(px(13.0))
                         .line_height(px(20.0))
                         .text_color(text_primary())
@@ -2006,7 +2102,7 @@ impl LiteConnectGpuiApp {
                     }
                     AiChatSegment::Tool(run_id) => {
                         if let Some(run) = all_runs.iter().find(|r| &r.id == run_id) {
-                            let arg_preview = truncate_chars_simple(run.args.trim(), 120);
+                            let (action_label, hint) = format_tool_run_display(run);
                             let out_preview = truncate_chars_simple(run.output.trim(), 480);
                             let dot_color = match run.status {
                                 AiToolRunStatus::Running => accent(),
@@ -2034,11 +2130,10 @@ impl LiteConnectGpuiApp {
                                             .child(div().size(px(6.0)).rounded_full().bg(dot_color))
                                             .child(
                                                 div()
-                                                    .font_family(metrics::MONO_FONT)
-                                                    .text_size(px(11.0))
+                                                    .text_size(px(11.5))
                                                     .font_weight(FontWeight::MEDIUM)
                                                     .text_color(text_primary())
-                                                    .child(run.name.clone()),
+                                                    .child(action_label),
                                             )
                                             .when(!run.host_label.is_empty(), |d| {
                                                 d.child(badge_pill(
@@ -2047,13 +2142,13 @@ impl LiteConnectGpuiApp {
                                                 ))
                                             }),
                                     )
-                                    .when(!arg_preview.is_empty(), |d| {
+                                    .when(!hint.is_empty(), |d| {
                                         d.child(
                                             div()
                                                 .font_family(metrics::MONO_FONT)
                                                 .text_size(px(10.5))
                                                 .text_color(text_secondary())
-                                                .child(arg_preview),
+                                                .child(hint),
                                         )
                                     })
                                     .when(!out_preview.is_empty(), |d| {
@@ -2321,9 +2416,21 @@ impl LiteConnectGpuiApp {
     }
 
     #[allow(clippy::too_many_lines)]
-    fn render_ai_ws_composer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    #[allow(clippy::too_many_lines)]
+    fn render_ai_ws_composer(
+        &self,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let is_streaming = self.ai_active_request_id.is_some();
         let host_count = self.ai_workspace_hosts.len();
+        let kb_hosts = self.current_ai_host_ids();
+        let has_kb = !kb_hosts.is_empty();
+        let kb_count = self.ai_knowledge_total_count;
+        let kb_mode = self.ai_knowledge_mode;
+        let can_distill = !is_streaming && !self.ai_messages.is_empty();
+        let (ctx_used, ctx_window, ctx_pct) =
+            estimate_context_usage(&self.ai_messages, &self.ai_profile.model);
 
         div()
             .flex()
@@ -2335,7 +2442,88 @@ impl LiteConnectGpuiApp {
             .bg(bg_primary())
             .border_1()
             .border_color(border_color())
-            .shadow_xs()
+            .shadow_sm()
+            .when(has_kb, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .pb(px(6.0))
+                        .border_b_1()
+                        .border_color(border_subtle())
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .id("ai-ws-kb-open")
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(4.0))
+                                        .px(px(6.0))
+                                        .py(px(2.0))
+                                        .rounded(px(4.0))
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(bg_hover()))
+                                        .text_size(px(11.0))
+                                        .text_color(text_secondary())
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.open_ai_knowledge_modal(cx);
+                                            cx.notify();
+                                        }))
+                                        .child(format!("知识文档 {kb_count}")),
+                                )
+                                .child(
+                                    div()
+                                        .id("ai-ws-kb-mode")
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(4.0))
+                                        .px(px(7.0))
+                                        .py(px(2.0))
+                                        .rounded(px(4.0))
+                                        .bg(bg_tertiary())
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(bg_hover()))
+                                        .tooltip(crate::ui::make_tooltip(
+                                            "切换知识库 AI 使用模式：关闭 / 只读 / 读写",
+                                        ))
+                                        .text_size(px(10.5))
+                                        .text_color(match kb_mode {
+                                            AiKnowledgeMode::Off => text_secondary(),
+                                            AiKnowledgeMode::Read => text_primary(),
+                                            AiKnowledgeMode::ReadWrite => accent(),
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.cycle_ai_knowledge_mode();
+                                            cx.notify();
+                                        }))
+                                        .child(format!("AI 使用: {}", kb_mode.label())),
+                                ),
+                        )
+                        .when(can_distill, |r| {
+                            r.child(
+                                div()
+                                    .id("ai-ws-kb-distill")
+                                    .px(px(6.0))
+                                    .py(px(2.0))
+                                    .rounded(px(4.0))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(bg_hover()).text_color(text_primary()))
+                                    .text_size(px(11.0))
+                                    .text_color(text_secondary())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.distill_ai_conversation_knowledge();
+                                        cx.notify();
+                                    }))
+                                    .child("提炼对话知识"),
+                            )
+                        }),
+                )
+            })
             .child(self.input_view(InputId::AiPrompt))
             .child(
                 div()
@@ -2348,7 +2536,29 @@ impl LiteConnectGpuiApp {
                             .flex()
                             .items_center()
                             .gap(px(8.0))
-                            .child(self.render_ai_model_badge(cx))
+                            .child(self.render_ai_model_badge(compact, cx))
+                            .when(!compact && ctx_used > 0, |d| {
+                                let meter_color = if ctx_pct >= 90.0 {
+                                    danger()
+                                } else if ctx_pct >= 75.0 {
+                                    accent()
+                                } else {
+                                    text_secondary()
+                                };
+                                d.child(
+                                    div()
+                                        .id("ai-ws-ctx-meter")
+                                        .px(px(6.0))
+                                        .py(px(2.0))
+                                        .rounded(px(4.0))
+                                        .text_size(px(10.5))
+                                        .text_color(meter_color)
+                                        .tooltip(crate::ui::make_tooltip(format!(
+                                            "约 {ctx_used} / {ctx_window} tokens"
+                                        )))
+                                        .child(format!("上下文 {ctx_pct:.1}%")),
+                                )
+                            })
                             .child(
                                 div()
                                     .id("ai-ws-perm-toggle")
@@ -2375,13 +2585,25 @@ impl LiteConnectGpuiApp {
                                         };
                                         cx.notify();
                                     }))
+                                    .child(
+                                        svg()
+                                            .path("icons/shield.svg")
+                                            .size(px(10.5))
+                                            .text_color(if self.ai_tool_permission
+                                                == AiToolPermission::ReadOnly
+                                            {
+                                                accent()
+                                            } else {
+                                                icon_muted()
+                                            }),
+                                    )
                                     .child(if self.ai_tool_permission == AiToolPermission::AutoExec {
-                                        "自动执行"
+                                        if compact { "自动" } else { "自动执行" }
                                     } else {
                                         "只读"
                                     }),
                             )
-                            .when(host_count > 0, |d| {
+                            .when(!compact && host_count > 0, |d| {
                                 d.child(
                                     div()
                                         .text_size(px(11.0))
@@ -2439,6 +2661,408 @@ impl LiteConnectGpuiApp {
                             ),
                     ),
             )
+    }
+
+    fn render_ai_scroll_to_bottom(
+        &self,
+        id: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Stateful<gpui::Div>> {
+        let max_y = f32::from(self.ai_messages_scroll.max_offset().y);
+        let cur_y = (-f32::from(self.ai_messages_scroll.offset().y)).max(0.0);
+        if max_y <= 24.0 || max_y - cur_y <= 80.0 {
+            return None;
+        }
+        Some(
+            div()
+                .id(id)
+                .absolute()
+                .bottom(px(12.0))
+                .right(px(20.0))
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .px(px(10.0))
+                .h(px(28.0))
+                .rounded_full()
+                .bg(bg_primary())
+                .border_1()
+                .border_color(border_color())
+                .shadow_md()
+                .cursor_pointer()
+                .text_size(px(11.5))
+                .text_color(text_secondary())
+                .hover(|s| s.bg(bg_hover()).text_color(text_primary()))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let target_max = f32::from(this.ai_messages_scroll.max_offset().y).max(0.0);
+                    this.ai_messages_scroll
+                        .set_offset(gpui::Point::new(px(0.0), px(-target_max)));
+                    cx.notify();
+                }))
+                .child(
+                    svg()
+                        .path("icons/chevron-down.svg")
+                        .size(px(12.0))
+                        .text_color(text_secondary()),
+                )
+                .child("回到底部"),
+        )
+    }
+
+    #[allow(clippy::too_many_lines)]
+    pub(crate) fn render_ai_knowledge_modal(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let host_ids = self.current_ai_host_ids();
+        let active_host = self.ai_knowledge_host_id.as_deref();
+        let mode = self.ai_knowledge_mode;
+        let selected_id = self.ai_knowledge_selected_id.as_deref();
+        let always = self.ai_knowledge_always_include;
+        let has_selected = selected_id.is_some();
+
+        let mut host_tabs = div().flex().flex_wrap().gap(px(4.0));
+        for (hi, cid) in host_ids.iter().enumerate() {
+            let label = self
+                .connections
+                .iter()
+                .find(|c| &c.profile.id == cid)
+                .map_or_else(|| cid.clone(), |c| c.profile.name.clone());
+            let is_cur = active_host == Some(cid.as_str());
+            let cid_click = cid.clone();
+            host_tabs = host_tabs.child(
+                div()
+                    .id(("kb-host-tab", hi))
+                    .px(px(8.0))
+                    .py(px(3.0))
+                    .rounded(px(4.0))
+                    .cursor_pointer()
+                    .text_size(px(11.0))
+                    .when(is_cur, |d| {
+                        d.bg(bg_active_pill())
+                            .text_color(text_primary())
+                            .font_weight(FontWeight::MEDIUM)
+                    })
+                    .when(!is_cur, |d| {
+                        d.bg(bg_tertiary()).text_color(text_secondary())
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.ai_knowledge_host_id = Some(cid_click.clone());
+                        this.refresh_ai_knowledge();
+                        this.new_ai_knowledge_doc(cx);
+                        cx.notify();
+                    }))
+                    .child(label),
+            );
+        }
+
+        let mut doc_list = div()
+            .id("kb-docs-scroll")
+            .track_scroll(&self.ai_knowledge_list_scroll)
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .gap(px(4.0))
+            .overflow_y_scroll();
+
+        if self.ai_knowledge_docs.is_empty() {
+            doc_list = doc_list.child(
+                div()
+                    .py(px(24.0))
+                    .text_size(px(11.5))
+                    .text_color(text_secondary())
+                    .child("暂无知识文档，点击上方新建或用「提炼对话知识」自动生成。"),
+            );
+        } else {
+            for (di, doc) in self.ai_knowledge_docs.iter().enumerate() {
+                let is_sel = selected_id == Some(doc.id.as_str());
+                let doc_id = doc.id.clone();
+                doc_list = doc_list.child(
+                    div()
+                        .id(("kb-doc-row", di))
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .px(px(9.0))
+                        .py(px(7.0))
+                        .rounded(px(6.0))
+                        .cursor_pointer()
+                        .when(is_sel, |d| {
+                            d.bg(bg_active_pill()).border_1().border_color(accent())
+                        })
+                        .when(!is_sel, |d| {
+                            d.bg(bg_panel())
+                                .border_1()
+                                .border_color(border_subtle())
+                                .hover(|s| s.bg(bg_hover()))
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.select_ai_knowledge_doc(&doc_id, cx);
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(4.0))
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .text_color(text_primary())
+                                        .truncate()
+                                        .child(doc.title.clone()),
+                                )
+                                .when(doc.always_include, |d| {
+                                    d.child(badge_pill("常驻", accent()))
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(text_secondary())
+                                .child(format!(
+                                    "rev {} · {} 字",
+                                    doc.revision,
+                                    doc.content.chars().count()
+                                )),
+                        ),
+                );
+            }
+        }
+
+        let card = div()
+            .id("ai-knowledge-modal-card")
+            .flex()
+            .flex_col()
+            .w(px(860.0))
+            .h(px(560.0))
+            .rounded(px(12.0))
+            .bg(bg_primary())
+            .border_1()
+            .border_color(border_color())
+            .shadow_lg()
+            .overflow_hidden()
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px(px(16.0))
+                    .h(px(46.0))
+                    .flex_shrink_0()
+                    .bg(bg_panel())
+                    .border_b_1()
+                    .border_color(border_subtle())
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(
+                                div()
+                                    .text_size(px(14.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(text_primary())
+                                    .child("服务器知识库"),
+                            )
+                            .child(host_tabs),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .id("kb-modal-mode-toggle")
+                                    .px(px(8.0))
+                                    .py(px(3.0))
+                                    .rounded(px(5.0))
+                                    .bg(bg_tertiary())
+                                    .cursor_pointer()
+                                    .text_size(px(11.5))
+                                    .text_color(match mode {
+                                        AiKnowledgeMode::Off => text_secondary(),
+                                        AiKnowledgeMode::Read => text_primary(),
+                                        AiKnowledgeMode::ReadWrite => accent(),
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.cycle_ai_knowledge_mode();
+                                        cx.notify();
+                                    }))
+                                    .child(format!("AI 使用: {}", mode.label())),
+                            )
+                            .child(
+                                icon_btn(
+                                    "kb-modal-close",
+                                    "icons/close.svg",
+                                    26.0,
+                                    13.0,
+                                    false,
+                                    icon_muted(),
+                                )
+                                .tooltip(crate::ui::make_tooltip("关闭"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.ai_knowledge_open = false;
+                                    this.blur_inputs(window, cx);
+                                    cx.notify();
+                                })),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .w(px(240.0))
+                            .flex_shrink_0()
+                            .p(px(12.0))
+                            .gap(px(8.0))
+                            .bg(bg_secondary())
+                            .border_r_1()
+                            .border_color(border_subtle())
+                            .child(
+                                div()
+                                    .id("kb-new-doc")
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .h(px(30.0))
+                                    .rounded(px(6.0))
+                                    .bg(bg_tertiary())
+                                    .border_1()
+                                    .border_color(border_color())
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(bg_hover()))
+                                    .text_size(px(12.0))
+                                    .text_color(text_primary())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.new_ai_knowledge_doc(cx);
+                                        cx.notify();
+                                    }))
+                                    .child("+ 新建文档"),
+                            )
+                            .child(
+                                div()
+                                    .relative()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .child(doc_list)
+                                    .child(crate::ui::vertical_scrollbar(
+                                        "kb-docs-sb",
+                                        self.ai_knowledge_list_scroll.clone(),
+                                    )),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .p(px(14.0))
+                            .gap(px(10.0))
+                            .child(self.input_view(InputId::KnowledgeTitle))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(8.0))
+                                    .child(
+                                        div()
+                                            .id("kb-always-include")
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .px(px(8.0))
+                                            .py(px(3.0))
+                                            .rounded(px(4.0))
+                                            .cursor_pointer()
+                                            .bg(if always {
+                                                bg_active_pill()
+                                            } else {
+                                                bg_tertiary()
+                                            })
+                                            .text_size(px(11.5))
+                                            .text_color(if always {
+                                                accent()
+                                            } else {
+                                                text_secondary()
+                                            })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.ai_knowledge_always_include =
+                                                    !this.ai_knowledge_always_include;
+                                                cx.notify();
+                                            }))
+                                            .child(if always {
+                                                "始终注入上下文: 开"
+                                            } else {
+                                                "始终注入上下文: 关"
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .when(has_selected, |d| {
+                                                d.child(
+                                                    div()
+                                                        .id("kb-delete-doc")
+                                                        .px(px(10.0))
+                                                        .py(px(4.0))
+                                                        .rounded(px(5.0))
+                                                        .bg(bg_tertiary())
+                                                        .cursor_pointer()
+                                                        .text_size(px(11.5))
+                                                        .text_color(danger())
+                                                        .hover(|s| s.bg(bg_hover()))
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.delete_ai_knowledge_doc(cx);
+                                                        }))
+                                                        .child("删除"),
+                                                )
+                                            })
+                                            .child(
+                                                div()
+                                                    .id("kb-save-doc")
+                                                    .px(px(14.0))
+                                                    .py(px(4.0))
+                                                    .rounded(px(5.0))
+                                                    .bg(accent())
+                                                    .cursor_pointer()
+                                                    .text_size(px(11.5))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(accent_text())
+                                                    .hover(|s| s.opacity(0.9))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.save_ai_knowledge_doc(cx);
+                                                    }))
+                                                    .child("保存"),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .child(self.input_view(InputId::KnowledgeContent)),
+                            ),
+                    ),
+            );
+
+        crate::ui::modal_backdrop("ai-knowledge-modal-backdrop").child(card)
     }
 
     fn render_ai_workspace_empty(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -2516,15 +3140,27 @@ impl LiteConnectGpuiApp {
 
     pub(crate) fn render_ai_drawer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let header = self.render_ai_header(cx);
-        let threads_card = self
-            .ai_show_threads
-            .then(|| self.render_ai_threads_panel(cx).into_any_element());
-        let model_picker_card = self
-            .ai_show_model_picker
-            .then(|| self.render_ai_model_picker(cx).into_any_element());
-        let config_card = self
-            .ai_show_config
-            .then(|| self.render_ai_config_panel(cx).into_any_element());
+        let threads_card = self.ai_show_threads.then(|| {
+            div()
+                .px(px(12.0))
+                .pt(px(8.0))
+                .child(self.render_ai_threads_panel(cx))
+                .into_any_element()
+        });
+        let model_picker_card = self.ai_show_model_picker.then(|| {
+            div()
+                .px(px(12.0))
+                .pt(px(8.0))
+                .child(self.render_ai_model_picker(cx))
+                .into_any_element()
+        });
+        let config_card = self.ai_show_config.then(|| {
+            div()
+                .px(px(12.0))
+                .pt(px(8.0))
+                .child(self.render_ai_config_panel(cx))
+                .into_any_element()
+        });
 
         let total_msgs = self.ai_messages.len();
         let start_idx = total_msgs.saturating_sub(self.ai_messages_limit);
@@ -2533,8 +3169,8 @@ impl LiteConnectGpuiApp {
             .flex()
             .flex_col()
             .w_full()
-            .py(px(10.0))
-            .pr(px(10.0))
+            .px(px(14.0))
+            .py(px(12.0))
             .gap(px(14.0));
 
         if total_msgs == 0 {
@@ -2568,7 +3204,7 @@ impl LiteConnectGpuiApp {
             }
             for (idx, msg) in self.ai_messages.iter().enumerate().skip(start_idx) {
                 let is_last = idx + 1 == total_msgs;
-                inner = inner.child(self.render_ai_ws_message(idx, msg, is_last, cx));
+                inner = inner.child(self.render_ai_ws_message(idx, msg, is_last, true, cx));
             }
         }
 
@@ -2593,17 +3229,24 @@ impl LiteConnectGpuiApp {
             .child(crate::ui::vertical_scrollbar(
                 "ai-drawer-messages-sb",
                 self.ai_messages_scroll.clone(),
-            ));
+            ))
+            .when_some(
+                self.render_ai_scroll_to_bottom("ai-drawer-scroll-bottom", cx),
+                gpui::ParentElement::child,
+            );
 
         let composer = div()
             .flex_shrink_0()
+            .px(px(12.0))
             .pt(px(6.0))
-            .child(self.render_ai_ws_composer(cx));
+            .pb(px(12.0))
+            .child(self.render_ai_ws_composer(true, cx));
 
         div()
             .flex()
             .flex_col()
             .size_full()
+            .bg(bg_primary())
             .child(header)
             .children(threads_card)
             .children(model_picker_card)
@@ -2612,7 +3255,11 @@ impl LiteConnectGpuiApp {
             .child(composer)
     }
 
-    fn render_ai_model_badge(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_ai_model_badge(
+        &self,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let model_label = if self.ai_profile.model.trim().is_empty() {
             "未配置模型".to_owned()
         } else {
@@ -2625,7 +3272,7 @@ impl LiteConnectGpuiApp {
             .flex()
             .items_center()
             .gap(px(2.0))
-            .max_w(px(180.0))
+            .max_w(px(if compact { 126.0 } else { 180.0 }))
             .px(px(7.0))
             .py(px(2.5))
             .rounded(px(4.0))
@@ -2648,7 +3295,8 @@ impl LiteConnectGpuiApp {
                 div()
                     .overflow_hidden()
                     .whitespace_nowrap()
-                    .text_size(px(10.0))
+                    .truncate()
+                    .text_size(px(10.5))
                     .text_color(if self.ai_show_model_picker {
                         accent()
                     } else {
@@ -2688,8 +3336,11 @@ impl LiteConnectGpuiApp {
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(6.0))
-            .pb(px(8.0))
+            .gap(px(8.0))
+            .h(px(44.0))
+            .flex_shrink_0()
+            .px(px(14.0))
+            .bg(bg_secondary())
             .border_b_1()
             .border_color(border_subtle())
             .child(
@@ -2840,7 +3491,7 @@ impl LiteConnectGpuiApp {
                 )
                 .tooltip(crate::ui::make_tooltip("关闭 AI 助手"))
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.close_dock_panel();
+                    this.close_ai_drawer();
                     cx.notify();
                 })),
             )
@@ -3581,5 +4232,94 @@ mod tests {
             assert!(plain.is_char_boundary(r.start) && plain.is_char_boundary(r.end));
             prev_end = r.end;
         }
+    }
+
+    #[test]
+    fn formats_tool_run_display_with_human_labels_and_json_hints() {
+        use super::{AiToolRunItem, AiToolRunStatus, format_tool_run_display};
+        let run = AiToolRunItem {
+            id: "r1".to_owned(),
+            name: "exec".to_owned(),
+            args: r#"{"command":"systemctl status nginx","timeout":10}"#.to_owned(),
+            host_label: "10.0.0.1".to_owned(),
+            output: String::new(),
+            status: AiToolRunStatus::Done,
+            is_error: false,
+        };
+        assert_eq!(
+            format_tool_run_display(&run),
+            ("执行命令".to_owned(), "systemctl status nginx".to_owned())
+        );
+
+        let read_run = AiToolRunItem {
+            id: "r2".to_owned(),
+            name: "read_file".to_owned(),
+            args: r#"{"remotePath":"/etc/hosts"}"#.to_owned(),
+            host_label: String::new(),
+            output: String::new(),
+            status: AiToolRunStatus::Done,
+            is_error: false,
+        };
+        assert_eq!(
+            format_tool_run_display(&read_run),
+            ("读取文件".to_owned(), "/etc/hosts".to_owned())
+        );
+
+        let fallback_run = AiToolRunItem {
+            id: "r3".to_owned(),
+            name: "custom_mcp_tool".to_owned(),
+            args: "raw arg text".to_owned(),
+            host_label: String::new(),
+            output: String::new(),
+            status: AiToolRunStatus::Done,
+            is_error: false,
+        };
+        assert_eq!(
+            format_tool_run_display(&fallback_run),
+            ("custom_mcp_tool".to_owned(), "raw arg text".to_owned())
+        );
+    }
+
+    #[test]
+    fn estimates_ai_context_usage_from_actual_and_fallback() {
+        use super::{AiChatBubble, AiRole, AiUsage, estimate_context_usage};
+        use std::collections::HashSet;
+
+        let empty = estimate_context_usage(&[], "deepseek-chat");
+        assert_eq!(empty.0, 0);
+        assert_eq!(empty.1, 64_000);
+
+        let fallback_msgs = vec![AiChatBubble {
+            role: AiRole::User,
+            content: "a".repeat(200),
+            reasoning: String::new(),
+            tool_runs: Vec::new(),
+            segments: Vec::new(),
+            expanded_segments: HashSet::new(),
+            usage: None,
+            streaming: false,
+        }];
+        let (used, win, pct) = estimate_context_usage(&fallback_msgs, "claude-sonnet-4");
+        assert_eq!(used, 100);
+        assert_eq!(win, 200_000);
+        assert!(pct > 0.0 && pct < 1.0);
+
+        let actual_msgs = vec![AiChatBubble {
+            role: AiRole::Assistant,
+            content: "ok".to_owned(),
+            reasoning: String::new(),
+            tool_runs: Vec::new(),
+            segments: Vec::new(),
+            expanded_segments: HashSet::new(),
+            usage: Some(AiUsage {
+                input_tokens: Some(400),
+                output_tokens: Some(100),
+                total_tokens: Some(500),
+            }),
+            streaming: false,
+        }];
+        let (used2, win2, _) = estimate_context_usage(&actual_msgs, "gemini-2.5-pro");
+        assert_eq!(used2, 500);
+        assert_eq!(win2, 1_000_000);
     }
 }

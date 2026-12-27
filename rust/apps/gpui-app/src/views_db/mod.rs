@@ -7,8 +7,9 @@ use crate::app::LiteConnectGpuiApp;
 use crate::backend::UiEvent;
 use crate::inputs::InputId;
 use crate::theme::{
-    accent, bg_active_pill, bg_hover, bg_primary, bg_secondary, bg_tertiary, border_color,
-    border_subtle, danger, icon_muted, success, text_primary, text_secondary, warning,
+    accent, bg_active_pill, bg_hover, bg_panel, bg_primary, bg_secondary, bg_tertiary,
+    border_color, border_subtle, danger, icon_muted, success, text_primary, text_secondary,
+    warning,
 };
 use crate::ui::{IconButton, make_tooltip, metrics, pill_btn};
 use gpui::{Context, Window, div, prelude::*, px, svg};
@@ -1642,7 +1643,58 @@ impl LiteConnectGpuiApp {
                     .min_h_0()
                     .overflow_hidden()
                     .when(self.db_ui.nav_visible, |d| {
-                        d.child(self.render_db_nav_panel(cx))
+                        let nav_w = self.db_nav_width;
+                        let resizing = matches!(
+                            self.resize_drag,
+                            Some(crate::ui::ResizeDrag::DbNav { .. })
+                        );
+                        d.child(self.render_db_nav_panel(cx)).child(
+                            div()
+                                .id("db-nav-resizer")
+                                .group("db-nav-resizer")
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .w(px(6.0))
+                                .h_full()
+                                .flex_shrink_0()
+                                .cursor_col_resize()
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        if ev.click_count >= 2 {
+                                            this.db_nav_width = 268.0;
+                                            this.resize_drag = None;
+                                        } else {
+                                            this.resize_drag =
+                                                Some(crate::ui::ResizeDrag::DbNav {
+                                                    start_x: f32::from(ev.position.x),
+                                                    start_width: nav_w,
+                                                });
+                                        }
+                                        cx.notify();
+                                    }),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .w_full()
+                                        .h_full()
+                                        .child(div().w(px(3.0)).h_full().bg(bg_panel()))
+                                        .child(
+                                            div()
+                                                .w(px(if resizing { 2.0 } else { 1.0 }))
+                                                .h_full()
+                                                .bg(if resizing { accent() } else { border_subtle() })
+                                                .group_hover("db-nav-resizer", |s| {
+                                                    s.w(px(2.0)).bg(accent())
+                                                }),
+                                        )
+                                        .child(div().flex_1().h_full()),
+                                ),
+                        )
                     })
                     .child(
                         div()

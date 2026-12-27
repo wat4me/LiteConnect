@@ -245,7 +245,7 @@ impl LiteConnectGpuiApp {
         cx.notify();
     }
 
-    fn filtered_and_sorted_connections(&self) -> (usize, Vec<Connection>, usize) {
+    pub(crate) fn filtered_and_sorted_connections(&self) -> (usize, Vec<Connection>, usize) {
         let group_matches: Vec<&Connection> = self
             .connections
             .iter()
@@ -418,7 +418,19 @@ impl LiteConnectGpuiApp {
                 .pb(px(12.0))
                 .child(toolbar)
                 .when_some(cross_hint, gpui::ParentElement::child)
-                .child(list_col)
+                .child(
+                    div()
+                        .relative()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .child(list_col)
+                        .child(crate::ui::vertical_scrollbar(
+                            "conn-list-scrollbar",
+                            self.conn_scroll.clone(),
+                        )),
+                )
                 .when_some(multi_bar, gpui::ParentElement::child),
         )
     }
@@ -512,6 +524,7 @@ impl LiteConnectGpuiApp {
 
         let mut scroll_col = div()
             .id("conn-group-panel-scroll")
+            .track_scroll(&self.group_panel_scroll)
             .min_h_0()
             .flex()
             .flex_col()
@@ -692,7 +705,12 @@ impl LiteConnectGpuiApp {
             let is_renaming = self.group_rename_id.as_deref() == Some(g.id.as_str());
             let indent_px = px(f32::from(u16::try_from(depth).unwrap_or(8)) * 12.0 + 4.0);
             let gid_toggle = g.id.clone();
+            let gid_drop = g.id.clone();
             let g_ctx_right = g.clone();
+            let is_drag_group_target = self
+                .conn_drag
+                .as_ref()
+                .is_some_and(|d| d.active && d.hover_group_id.as_deref() == Some(g.id.as_str()));
 
             let row = div()
                 .id(("grp-tree-row", idx))
@@ -706,14 +724,31 @@ impl LiteConnectGpuiApp {
                 .rounded(px(5.0))
                 .border_1()
                 .cursor_pointer()
-                .when(active, |d| {
+                .when(is_drag_group_target, |d| {
+                    d.bg(bg_active_pill()).border_color(accent())
+                })
+                .when(!is_drag_group_target && active, |d| {
                     d.bg(bg_active_pill()).border_color(gpui::transparent_black())
                 })
-                .when(!active, |d| {
+                .when(!is_drag_group_target && !active, |d| {
                     d.border_color(gpui::transparent_black())
                         .hover(|s| s.bg(Hsla::from(bg_hover()).alpha(0.55)))
                 })
                 .tooltip(make_tooltip("右键可重命名/新建子分组/设为默认/删除"))
+                .on_mouse_move(cx.listener(move |this, ev: &gpui::MouseMoveEvent, _, cx| {
+                    if ev.dragging()
+                        && let Some(drag) = this.conn_drag.as_mut()
+                        && drag.active
+                    {
+                        if drag.hover_group_id.as_deref() != Some(gid_drop.as_str())
+                            || drag.hover_conn.is_some()
+                        {
+                            drag.hover_group_id = Some(gid_drop.clone());
+                            drag.hover_conn = None;
+                            cx.notify();
+                        }
+                    }
+                }))
                 .on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
@@ -934,7 +969,19 @@ impl LiteConnectGpuiApp {
             .child(ai_divider)
             .child(nav_label)
             .child(group_search_box)
-            .child(scroll_col)
+            .child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .child(scroll_col)
+                    .child(crate::ui::vertical_scrollbar(
+                        "conn-group-panel-sb",
+                        self.group_panel_scroll.clone(),
+                    )),
+            )
             .child(new_group_footer)
     }
 
@@ -1617,6 +1664,9 @@ impl LiteConnectGpuiApp {
         let test_badge = self.conn_test_badges.get(&conn.profile.id).cloned();
 
         let conn_id_row = conn.profile.id.clone();
+        let conn_id_drag = conn.profile.id.clone();
+        let conn_id_hover = conn.profile.id.clone();
+        let conn_drag_label = conn.profile.name.clone();
         let conn_id_check = conn.profile.id.clone();
         let conn_id_connect = conn.profile.id.clone();
         let conn_id_ai = conn.profile.id.clone();
@@ -1933,6 +1983,20 @@ impl LiteConnectGpuiApp {
                     ),
             );
 
+        let row_bounds_cell =
+            std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::<gpui::Pixels>::default()));
+        let row_bounds_move = row_bounds_cell.clone();
+        let drag_marker = self
+            .conn_drag
+            .as_ref()
+            .filter(|d| d.active)
+            .and_then(|d| {
+                d.hover_conn
+                    .as_ref()
+                    .filter(|(id, _)| id == &conn.profile.id)
+                    .map(|(_, after)| *after)
+            });
+
         div()
             .id(("conn-card", idx))
             .when(self.conn_cursor.as_ref() == Some(&conn.profile.id), |d| d.border_1().border_color(accent()))
@@ -1947,6 +2011,12 @@ impl LiteConnectGpuiApp {
             .rounded(px(metrics::RADIUS))
             .border_b_1()
             .border_color(if self.conn_cursor.as_ref() == Some(&conn.profile.id) { Hsla::from(accent()) } else { Hsla::from(border_subtle()).alpha(0.65) })
+            .when(drag_marker == Some(false), |d| {
+                d.border_t_2().border_color(accent())
+            })
+            .when(drag_marker == Some(true), |d| {
+                d.border_b_2().border_color(accent())
+            })
             .bg(if is_selected {
                 Hsla::from(accent()).alpha(0.10)
             } else {
@@ -1960,6 +2030,16 @@ impl LiteConnectGpuiApp {
                     s.bg(Hsla::from(bg_hover()).alpha(0.50))
                 }
             })
+            .child(
+                gpui::canvas(
+                    move |bounds, _, _| {
+                        row_bounds_cell.set(bounds);
+                    },
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
             .when(is_selected, |d| {
                 d.child(
                     div()
@@ -1972,6 +2052,24 @@ impl LiteConnectGpuiApp {
                         .bg(accent()),
                 )
             })
+            .on_mouse_move(cx.listener(move |this, ev: &gpui::MouseMoveEvent, _, cx| {
+                if ev.dragging()
+                    && this.conn_sort_mode == ConnSortMode::Default
+                    && let Some(drag) = this.conn_drag.as_mut()
+                    && drag.active
+                    && drag.conn_id != conn_id_hover
+                {
+                    let b = row_bounds_move.get();
+                    let mid_y = f32::from(b.origin.y) + f32::from(b.size.height) * 0.5;
+                    let after = f32::from(ev.position.y) >= mid_y;
+                    let next = Some((conn_id_hover.clone(), after));
+                    if drag.hover_conn != next || drag.hover_group_id.is_some() {
+                        drag.hover_conn = next;
+                        drag.hover_group_id = None;
+                        cx.notify();
+                    }
+                }
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
@@ -1981,9 +2079,19 @@ impl LiteConnectGpuiApp {
                     this.conn_sort_dropdown_open = false;
                     this.conn_cursor = Some(conn_id_row.clone());
                     if ev.click_count >= 2 {
+                        this.conn_drag = None;
                         "正在建立 SSH 连接…".clone_into(&mut this.status_line);
                         this.backend.connect_saved(conn_id_row.clone(), 120, 36);
                     } else {
+                        this.conn_drag = Some(crate::ui::ConnDragState {
+                            conn_id: conn_id_drag.clone(),
+                            label: conn_drag_label.clone(),
+                            start: ev.position,
+                            current: ev.position,
+                            active: false,
+                            hover_conn: None,
+                            hover_group_id: None,
+                        });
                         let multi_active = this.conn_selected_ids.len() > 1;
                         let ctrl = ev.modifiers.control || ev.modifiers.platform || multi_active;
                         let shift = ev.modifiers.shift;
