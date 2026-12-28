@@ -681,16 +681,6 @@ impl LiteConnectGpuiApp {
                 )
                 .into_any_element()
         });
-        let model_picker_card = self.ai_show_model_picker.then(|| {
-            div()
-                .w_full()
-                .max_w(px(780.0))
-                .mx_auto()
-                .px(px(24.0))
-                .pt(px(8.0))
-                .child(self.render_ai_model_picker(cx))
-                .into_any_element()
-        });
         let config_card = self.ai_show_config.then(|| {
             div()
                 .w_full()
@@ -810,7 +800,6 @@ impl LiteConnectGpuiApp {
                     .overflow_hidden()
                     .child(header)
                     .children(host_picker_card)
-                    .children(model_picker_card)
                     .children(config_card)
                     .child(msg_area)
                     .child(composer_footer),
@@ -2546,7 +2535,7 @@ impl LiteConnectGpuiApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let is_streaming = self.ai_active_request_id.is_some();
-        let host_count = self.ai_workspace_hosts.len();
+        let has_prompt = !self.ai_prompt.trim().is_empty();
         let kb_hosts = self.current_ai_host_ids();
         let has_kb = !kb_hosts.is_empty();
         let kb_count = self.ai_knowledge_total_count;
@@ -2554,14 +2543,17 @@ impl LiteConnectGpuiApp {
         let can_distill = !is_streaming && !self.ai_messages.is_empty();
         let (ctx_used, ctx_window, ctx_pct) =
             estimate_context_usage(&self.ai_messages, &self.ai_profile.model);
+        let ctx_ring_pct = (ctx_pct.round().clamp(0.0, 100.0)) as u32;
 
         div()
+            .relative()
             .flex()
             .flex_col()
-            .gap(px(8.0))
+            .gap(px(6.0))
             .w_full()
-            .p(px(10.0))
-            .rounded(px(12.0))
+            .px(px(14.0))
+            .py(px(10.0))
+            .rounded(px(14.0))
             .bg(bg_primary())
             .border_1()
             .border_color(border_color())
@@ -2572,59 +2564,81 @@ impl LiteConnectGpuiApp {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .pb(px(6.0))
-                        .border_b_1()
-                        .border_color(border_subtle())
                         .child(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(8.0))
+                                .gap(px(10.0))
                                 .child(
                                     div()
                                         .id("ai-ws-kb-open")
                                         .flex()
                                         .items_center()
-                                        .gap(px(4.0))
-                                        .px(px(6.0))
+                                        .gap(px(6.0))
+                                        .px(px(4.0))
                                         .py(px(2.0))
-                                        .rounded(px(4.0))
+                                        .rounded(px(5.0))
                                         .cursor_pointer()
-                                        .hover(|s| s.bg(bg_hover()))
-                                        .text_size(px(11.0))
+                                        .hover(|s| s.bg(bg_hover()).text_color(text_primary()))
+                                        .text_size(px(11.5))
                                         .text_color(text_secondary())
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.open_ai_knowledge_modal(cx);
                                             cx.notify();
                                         }))
-                                        .child(format!("知识文档 {kb_count}")),
+                                        .child("知识文档")
+                                        .child(
+                                            div()
+                                                .text_color(text_primary())
+                                                .child(kb_count.to_string()),
+                                        ),
                                 )
                                 .child(
                                     div()
-                                        .id("ai-ws-kb-mode")
                                         .flex()
                                         .items_center()
-                                        .gap(px(4.0))
-                                        .px(px(7.0))
-                                        .py(px(2.0))
-                                        .rounded(px(4.0))
-                                        .bg(bg_tertiary())
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(bg_hover()))
-                                        .tooltip(crate::ui::make_tooltip(
-                                            "切换知识库 AI 使用模式：关闭 / 只读 / 读写",
-                                        ))
-                                        .text_size(px(10.5))
-                                        .text_color(match kb_mode {
-                                            AiKnowledgeMode::Off => text_secondary(),
-                                            AiKnowledgeMode::Read => text_primary(),
-                                            AiKnowledgeMode::ReadWrite => accent(),
-                                        })
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.cycle_ai_knowledge_mode();
-                                            cx.notify();
-                                        }))
-                                        .child(format!("AI 使用: {}", kb_mode.label())),
+                                        .gap(px(6.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(11.5))
+                                                .text_color(text_secondary())
+                                                .child("AI 使用"),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("ai-ws-kb-mode")
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(6.0))
+                                                .h(px(24.0))
+                                                .px(px(8.0))
+                                                .rounded(px(6.0))
+                                                .bg(bg_tertiary())
+                                                .border_1()
+                                                .border_color(border_color())
+                                                .cursor_pointer()
+                                                .hover(|s| s.bg(bg_hover()))
+                                                .tooltip(crate::ui::make_tooltip(
+                                                    "切换知识库 AI 使用模式：关闭 / 只读 / 读写",
+                                                ))
+                                                .text_size(px(11.0))
+                                                .text_color(match kb_mode {
+                                                    AiKnowledgeMode::Off => text_secondary(),
+                                                    AiKnowledgeMode::Read => text_primary(),
+                                                    AiKnowledgeMode::ReadWrite => accent(),
+                                                })
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.cycle_ai_knowledge_mode();
+                                                    cx.notify();
+                                                }))
+                                                .child(kb_mode.label())
+                                                .child(
+                                                    svg()
+                                                        .path("icons/chevron-down.svg")
+                                                        .size(px(10.0))
+                                                        .text_color(icon_muted()),
+                                                ),
+                                        ),
                                 ),
                         )
                         .when(can_distill, |r| {
@@ -2633,10 +2647,10 @@ impl LiteConnectGpuiApp {
                                     .id("ai-ws-kb-distill")
                                     .px(px(6.0))
                                     .py(px(2.0))
-                                    .rounded(px(4.0))
+                                    .rounded(px(5.0))
                                     .cursor_pointer()
                                     .hover(|s| s.bg(bg_hover()).text_color(text_primary()))
-                                    .text_size(px(11.0))
+                                    .text_size(px(11.5))
                                     .text_color(text_secondary())
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.distill_ai_conversation_knowledge();
@@ -2654,11 +2668,14 @@ impl LiteConnectGpuiApp {
                     .items_center()
                     .justify_between()
                     .gap(px(8.0))
+                    .pt(px(8.0))
+                    .border_t_1()
+                    .border_color(border_subtle())
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(8.0))
+                            .gap(px(12.0))
                             .child(self.render_ai_model_badge(compact, cx))
                             .when(!compact && ctx_used > 0, |d| {
                                 let meter_color = if ctx_pct >= 90.0 {
@@ -2671,14 +2688,22 @@ impl LiteConnectGpuiApp {
                                 d.child(
                                     div()
                                         .id("ai-ws-ctx-meter")
-                                        .px(px(6.0))
-                                        .py(px(2.0))
-                                        .rounded(px(4.0))
-                                        .text_size(px(10.5))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(5.0))
+                                        .text_size(px(11.5))
                                         .text_color(meter_color)
                                         .tooltip(crate::ui::make_tooltip(format!(
                                             "约 {ctx_used} / {ctx_window} tokens"
                                         )))
+                                        .child(
+                                            svg()
+                                                .path(SharedString::from(format!(
+                                                    "icons/ctx-ring/{ctx_ring_pct}.svg"
+                                                )))
+                                                .size(px(14.0))
+                                                .text_color(meter_color),
+                                        )
                                         .child(format!("上下文 {ctx_pct:.1}%")),
                                 )
                             })
@@ -2687,20 +2712,21 @@ impl LiteConnectGpuiApp {
                                     .id("ai-ws-perm-toggle")
                                     .flex()
                                     .items_center()
-                                    .gap(px(4.0))
-                                    .px(px(7.0))
-                                    .py(px(2.5))
-                                    .rounded(px(4.0))
-                                    .bg(bg_tertiary())
+                                    .gap(px(4.5))
+                                    .px(px(6.0))
+                                    .py(px(3.0))
+                                    .rounded(px(6.0))
                                     .cursor_pointer()
                                     .hover(|s| s.bg(bg_hover()))
                                     .tooltip(crate::ui::make_tooltip("切换工具权限：自动执行 / 只读"))
-                                    .text_size(px(10.5))
-                                    .text_color(if self.ai_tool_permission == AiToolPermission::ReadOnly {
-                                        accent()
-                                    } else {
-                                        text_secondary()
-                                    })
+                                    .text_size(px(11.5))
+                                    .text_color(
+                                        if self.ai_tool_permission == AiToolPermission::ReadOnly {
+                                            accent()
+                                        } else {
+                                            text_secondary()
+                                        },
+                                    )
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.ai_tool_permission = match this.ai_tool_permission {
                                             AiToolPermission::AutoExec => AiToolPermission::ReadOnly,
@@ -2711,29 +2737,29 @@ impl LiteConnectGpuiApp {
                                     .child(
                                         svg()
                                             .path("icons/shield.svg")
-                                            .size(px(10.5))
-                                            .text_color(if self.ai_tool_permission
-                                                == AiToolPermission::ReadOnly
-                                            {
-                                                accent()
-                                            } else {
-                                                icon_muted()
-                                            }),
+                                            .size(px(12.5))
+                                            .text_color(
+                                                if self.ai_tool_permission
+                                                    == AiToolPermission::ReadOnly
+                                                {
+                                                    accent()
+                                                } else {
+                                                    icon_muted()
+                                                },
+                                            ),
                                     )
                                     .child(if self.ai_tool_permission == AiToolPermission::AutoExec {
                                         if compact { "自动" } else { "自动执行" }
                                     } else {
                                         "只读"
-                                    }),
-                            )
-                            .when(!compact && host_count > 0, |d| {
-                                d.child(
-                                    div()
-                                        .text_size(px(11.0))
-                                        .text_color(text_secondary())
-                                        .child(format!("已关联 {host_count} 台主机")),
-                                )
-                            }),
+                                    })
+                                    .child(
+                                        svg()
+                                            .path("icons/chevron-down.svg")
+                                            .size(px(10.0))
+                                            .text_color(icon_muted()),
+                                    ),
+                            ),
                     )
                     .child(
                         div()
@@ -2741,18 +2767,22 @@ impl LiteConnectGpuiApp {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .size(px(30.0))
-                            .rounded(px(8.0))
+                            .size(px(34.0))
+                            .rounded_full()
                             .bg(if is_streaming {
                                 bg_active_pill()
-                            } else {
+                            } else if has_prompt {
                                 accent()
+                            } else {
+                                bg_tertiary()
                             })
                             .hover(|s| {
                                 s.bg(if is_streaming {
                                     bg_hover()
-                                } else {
+                                } else if has_prompt {
                                     accent_hover()
+                                } else {
+                                    bg_hover()
                                 })
                             })
                             .cursor_pointer()
@@ -2772,15 +2802,30 @@ impl LiteConnectGpuiApp {
                                     } else {
                                         "icons/send.svg"
                                     })
-                                    .size(px(14.0))
+                                    .size(px(15.0))
                                     .text_color(if is_streaming {
                                         danger()
-                                    } else {
+                                    } else if has_prompt {
                                         accent_text()
+                                    } else {
+                                        text_secondary()
                                     }),
                             ),
                     ),
             )
+            .when(self.ai_show_model_picker, |d| {
+                d.child(gpui::deferred(
+                    div()
+                        .absolute()
+                        .left(px(0.0))
+                        .bottom(px(52.0))
+                        .occlude()
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .child(self.render_ai_model_picker(cx)),
+                ))
+            })
     }
 
     fn render_ai_scroll_to_bottom(
@@ -3554,13 +3599,6 @@ impl LiteConnectGpuiApp {
                 .child(self.render_ai_threads_panel(cx))
                 .into_any_element()
         });
-        let model_picker_card = self.ai_show_model_picker.then(|| {
-            div()
-                .px(px(12.0))
-                .pt(px(8.0))
-                .child(self.render_ai_model_picker(cx))
-                .into_any_element()
-        });
         let config_card = self.ai_show_config.then(|| {
             div()
                 .px(px(12.0))
@@ -3659,7 +3697,6 @@ impl LiteConnectGpuiApp {
             .bg(bg_primary())
             .child(header)
             .children(threads_card)
-            .children(model_picker_card)
             .children(config_card)
             .child(msg_area)
             .child(composer)
@@ -3675,22 +3712,17 @@ impl LiteConnectGpuiApp {
         } else {
             self.ai_profile.model.clone()
         };
-        let has_models = !self.ai_discovered_models.is_empty();
 
         div()
             .id("ai-model-badge")
             .flex()
             .items_center()
-            .gap(px(2.0))
-            .max_w(px(if compact { 126.0 } else { 180.0 }))
-            .px(px(7.0))
-            .py(px(2.5))
-            .rounded(px(4.0))
-            .bg(if self.ai_show_model_picker {
-                bg_active_pill()
-            } else {
-                bg_tertiary()
-            })
+            .gap(px(4.5))
+            .max_w(px(if compact { 126.0 } else { 190.0 }))
+            .px(px(6.0))
+            .py(px(3.0))
+            .rounded(px(6.0))
+            .when(self.ai_show_model_picker, |d| d.bg(bg_active_pill()))
             .hover(|s| s.bg(bg_hover()))
             .cursor_pointer()
             .on_click(cx.listener(|this, _, _, cx| {
@@ -3706,26 +3738,26 @@ impl LiteConnectGpuiApp {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .truncate()
-                    .text_size(px(10.5))
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::MEDIUM)
                     .text_color(if self.ai_show_model_picker {
                         accent()
                     } else {
-                        text_secondary()
+                        text_primary()
                     })
                     .child(model_label),
             )
-            .when(has_models, |d| {
-                d.child(
-                    svg()
-                        .path("icons/chevron-down.svg")
-                        .size(px(9.0))
-                        .text_color(if self.ai_show_model_picker {
-                            accent()
-                        } else {
-                            icon_muted()
-                        }),
-                )
-            })
+            .child(
+                svg()
+                    .path("icons/chevron-down.svg")
+                    .size(px(10.5))
+                    .flex_shrink_0()
+                    .text_color(if self.ai_show_model_picker {
+                        accent()
+                    } else {
+                        icon_muted()
+                    }),
+            )
     }
 
     fn render_ai_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -4047,48 +4079,206 @@ impl LiteConnectGpuiApp {
             .child(rows)
     }
 
+    #[allow(clippy::too_many_lines)]
     fn render_ai_model_picker(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let body = if self.ai_discovered_models.is_empty() {
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(6.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .text_size(px(11.0))
-                        .text_color(text_secondary())
-                        .child("暂无模型列表，请点击「设置 → 拉取模型」获取"),
-                )
-                .child(
-                    pill_btn("ai-picker-open-cfg", "打开设置", false)
-                        .px(px(6.0))
-                        .py(px(2.0))
-                        .text_size(px(10.5))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.ai_show_model_picker = false;
-                            this.ai_show_config = true;
-                            cx.notify();
-                        })),
-                )
+        let cur_proto = self.ai_profile.protocol;
+        let proto_options: Vec<(AiProtocol, &'static str)> = if cur_proto == AiProtocol::Anthropic {
+            vec![
+                (AiProtocol::OpenAiChat, "Chat Completions"),
+                (AiProtocol::OpenAiResponses, "Responses"),
+                (AiProtocol::Anthropic, "Anthropic"),
+            ]
         } else {
-            let mut chips = div().flex().flex_wrap().gap(px(4.0));
+            vec![
+                (AiProtocol::OpenAiChat, "Chat Completions"),
+                (AiProtocol::OpenAiResponses, "Responses"),
+            ]
+        };
+
+        let mut proto_section = div().flex().flex_col().child(
+            div()
+                .px(px(12.0))
+                .py(px(4.0))
+                .text_size(px(10.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(text_secondary())
+                .child("本会话接口"),
+        );
+        for (idx, (proto, label)) in proto_options.into_iter().enumerate() {
+            let active = cur_proto == proto;
+            proto_section = proto_section.child(
+                div()
+                    .id(("ai-picker-proto", idx))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .px(px(12.0))
+                    .py(px(6.0))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(bg_hover()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.ai_profile.protocol = proto;
+                        this.ai_show_model_picker = false;
+                        match this.backend.save_ai_profile(&this.ai_profile) {
+                            Ok(()) => {
+                                this.ai_provider_groups = this.backend.load_ai_provider_groups();
+                                this.status_line = format!("已切换接口：{label}");
+                            }
+                            Err(err) => {
+                                this.status_line = format!("保存接口失败: {err}");
+                            }
+                        }
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .font_family(metrics::mono_font())
+                            .text_size(px(12.0))
+                            .text_color(text_primary())
+                            .child(label),
+                    )
+                    .when(active, |d| {
+                        d.child(
+                            svg()
+                                .path("icons/check.svg")
+                                .size(px(13.0))
+                                .flex_shrink_0()
+                                .text_color(text_primary()),
+                        )
+                    }),
+            );
+        }
+
+        let has_grouped_models = self.ai_provider_groups.iter().any(|g| !g.models.is_empty());
+        let mut models_scroll = div()
+            .id("ai-picker-models-scroll")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll();
+
+        if has_grouped_models {
+            let mut row_seq = 0usize;
+            let mut first_group = true;
+            for group in &self.ai_provider_groups {
+                if group.models.is_empty() {
+                    continue;
+                }
+                if !first_group {
+                    models_scroll = models_scroll.child(
+                        div().h(px(1.0)).mx(px(8.0)).my(px(4.0)).bg(border_subtle()),
+                    );
+                }
+                first_group = false;
+                models_scroll = models_scroll.child(
+                    div()
+                        .px(px(12.0))
+                        .pt(px(4.0))
+                        .pb(px(3.0))
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(text_secondary())
+                        .child(group.name.clone()),
+                );
+                for model in &group.models {
+                    let provider_id = group.id.clone();
+                    let model_id = model.clone();
+                    let active = group.is_active && self.ai_profile.model == *model;
+                    let item_id = row_seq;
+                    row_seq += 1;
+                    models_scroll = models_scroll.child(
+                        div()
+                            .id(("ai-picker-model", item_id))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
+                            .px(px(12.0))
+                            .py(px(6.0))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(bg_hover()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.ai_show_model_picker = false;
+                                match this
+                                    .backend
+                                    .switch_ai_provider_model(&provider_id, &model_id)
+                                {
+                                    Ok(profile) => {
+                                        this.ai_profile = profile;
+                                        this.set_input_value(
+                                            InputId::AiModel,
+                                            model_id.clone(),
+                                            cx,
+                                        );
+                                        this.ai_provider_groups =
+                                            this.backend.load_ai_provider_groups();
+                                        this.ai_discovered_models =
+                                            this.backend.load_ai_configured_models();
+                                        this.status_line = format!("已切换模型：{model_id}");
+                                    }
+                                    Err(err) => {
+                                        this.status_line = format!("保存模型失败: {err}");
+                                    }
+                                }
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_family(metrics::mono_font())
+                                    .text_size(px(12.0))
+                                    .text_color(text_primary())
+                                    .child(model.clone()),
+                            )
+                            .when(active, |d| {
+                                d.child(
+                                    svg()
+                                        .path("icons/check.svg")
+                                        .size(px(13.0))
+                                        .flex_shrink_0()
+                                        .text_color(text_primary()),
+                                )
+                            }),
+                    );
+                }
+            }
+        } else if !self.ai_discovered_models.is_empty() {
+            models_scroll = models_scroll.child(
+                div()
+                    .px(px(12.0))
+                    .pt(px(4.0))
+                    .pb(px(3.0))
+                    .text_size(px(10.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(text_secondary())
+                    .child("可用模型"),
+            );
             for (idx, model) in self.ai_discovered_models.iter().enumerate() {
                 let model_id = model.clone();
                 let active = self.ai_profile.model == *model;
-                chips = chips.child(
-                    chip_pill(("ai-quick-model", idx), model.clone(), active)
-                        .px(px(7.0))
-                        .py(px(3.0))
-                        .rounded(px(4.0))
-                        .text_size(px(10.5))
+                models_scroll = models_scroll.child(
+                    div()
+                        .id(("ai-picker-model-fb", idx))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .px(px(12.0))
+                        .py(px(6.0))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(bg_hover()))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.ai_profile.model.clone_from(&model_id);
                             this.set_input_value(InputId::AiModel, model_id.clone(), cx);
                             this.ai_show_model_picker = false;
                             match this.backend.save_ai_profile(&this.ai_profile) {
                                 Ok(()) => {
+                                    this.ai_provider_groups =
+                                        this.backend.load_ai_provider_groups();
                                     this.status_line = format!("已切换模型：{model_id}");
                                 }
                                 Err(err) => {
@@ -4096,46 +4286,100 @@ impl LiteConnectGpuiApp {
                                 }
                             }
                             cx.notify();
-                        })),
+                        }))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .font_family(metrics::mono_font())
+                                .text_size(px(12.0))
+                                .text_color(text_primary())
+                                .child(model.clone()),
+                        )
+                        .when(active, |d| {
+                            d.child(
+                                svg()
+                                    .path("icons/check.svg")
+                                    .size(px(13.0))
+                                    .flex_shrink_0()
+                                    .text_color(text_primary()),
+                            )
+                        }),
                 );
             }
-            chips
-        };
+        } else {
+            models_scroll = models_scroll.child(
+                div()
+                    .px(px(12.0))
+                    .py(px(8.0))
+                    .text_size(px(11.0))
+                    .text_color(text_secondary())
+                    .child("暂无模型列表，点击下方拉取或设置"),
+            );
+        }
 
         div()
             .flex()
             .flex_col()
-            .gap(px(6.0))
-            .my(px(8.0))
-            .p(px(9.0))
-            .rounded(px(8.0))
+            .w(px(240.0))
+            .max_h(px(360.0))
+            .py(px(6.0))
+            .rounded(px(12.0))
             .bg(bg_primary())
             .border_1()
             .border_color(border_color())
+            .shadow_lg()
+            .overflow_hidden()
+            .child(proto_section)
+            .child(div().h(px(1.0)).mx(px(8.0)).my(px(4.0)).bg(border_subtle()))
+            .child(models_scroll)
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
+                    .px(px(10.0))
+                    .pt(px(6.0))
+                    .mt(px(4.0))
+                    .border_t_1()
+                    .border_color(border_subtle())
+                    .flex_shrink_0()
                     .child(
                         div()
+                            .id("ai-picker-refresh-models")
+                            .px(px(6.0))
+                            .py(px(3.0))
+                            .rounded(px(5.0))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(bg_hover()).text_color(text_primary()))
                             .text_size(px(11.0))
                             .text_color(text_secondary())
-                            .child("快速切换模型"),
-                    )
-                    .child(
-                        pill_btn("ai-picker-refresh-models", "拉取模型", false)
-                            .px(px(6.0))
-                            .py(px(2.0))
-                            .text_size(px(10.0))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 "正在拉取模型列表…".clone_into(&mut this.status_line);
                                 this.backend.discover_ai_models(this.ai_profile.clone());
                                 cx.notify();
-                            })),
+                            }))
+                            .child("拉取模型"),
+                    )
+                    .child(
+                        div()
+                            .id("ai-picker-open-cfg")
+                            .px(px(6.0))
+                            .py(px(3.0))
+                            .rounded(px(5.0))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(bg_hover()).text_color(text_primary()))
+                            .text_size(px(11.0))
+                            .text_color(text_secondary())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.ai_show_model_picker = false;
+                                this.ai_show_config = true;
+                                cx.notify();
+                            }))
+                            .child("设置"),
                     ),
             )
-            .child(body)
     }
 
     fn render_ai_empty_state(cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -4460,6 +4704,8 @@ impl LiteConnectGpuiApp {
                 |this, _, window, cx| {
                     match this.backend.save_ai_profile(&this.ai_profile) {
                         Ok(()) => {
+                            this.ai_provider_groups = this.backend.load_ai_provider_groups();
+                            this.ai_discovered_models = this.backend.load_ai_configured_models();
                             this.ai_show_config = false;
                             this.focus_input(InputId::AiPrompt, window, cx);
                             "AI 配置已保存".clone_into(&mut this.status_line);

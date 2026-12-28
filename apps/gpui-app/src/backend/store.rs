@@ -1,6 +1,6 @@
 use super::{
-    AiChatSegment, AiKnowledgeDoc, AiKnowledgeMode, AiProviderProfile, AiToolRunItem,
-    AiToolRunStatus, AppPreferences, GpuiBackend, LoadedAiMessage,
+    AiChatSegment, AiKnowledgeDoc, AiKnowledgeMode, AiProviderGroup, AiProviderProfile,
+    AiToolRunItem, AiToolRunStatus, AppPreferences, GpuiBackend, LoadedAiMessage,
 };
 use lc_store::AppDatabase;
 use crate::views_ai::AiThreadSummary;
@@ -1137,6 +1137,104 @@ impl GpuiBackend {
             }
         }
         out
+    }
+
+    pub fn load_ai_provider_groups(&self) -> Vec<AiProviderGroup> {
+        let Some(val) = self.load_ai_settings_value() else {
+            return Vec::new();
+        };
+        let active_id = val.get("activeProviderId").and_then(Value::as_str);
+        let Some(arr) = val.get("providers").and_then(Value::as_array) else {
+            return Vec::new();
+        };
+        let mut groups = Vec::with_capacity(arr.len());
+        for (idx, p) in arr.iter().enumerate() {
+            let id = p
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("default")
+                .to_owned();
+            let protocol = match p.get("protocol").and_then(Value::as_str) {
+                Some("openai-responses") => AiProtocol::OpenAiResponses,
+                Some("anthropic") => AiProtocol::Anthropic,
+                _ => AiProtocol::OpenAiChat,
+            };
+            let fallback_name = match protocol {
+                AiProtocol::OpenAiChat => "OpenAI",
+                AiProtocol::OpenAiResponses => "OpenAI Responses",
+                AiProtocol::Anthropic => "Anthropic",
+            };
+            let name = p
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(fallback_name)
+                .to_owned();
+            let mut models = Vec::new();
+            if let Some(m_arr) = p.get("models").and_then(Value::as_array) {
+                for m in m_arr {
+                    let mid = m
+                        .as_str()
+                        .or_else(|| m.get("id").and_then(Value::as_str))
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    if let Some(mid) = mid
+                        && !models.iter().any(|existing: &String| existing == mid)
+                    {
+                        models.push(mid.to_owned());
+                    }
+                }
+            }
+            let is_active = active_id.is_some_and(|aid| aid == id) || (active_id.is_none() && idx == 0);
+            groups.push(AiProviderGroup {
+                id,
+                name,
+                models,
+                is_active,
+            });
+        }
+        groups
+    }
+
+    pub fn switch_ai_provider_model(
+        &self,
+        provider_id: &str,
+        model: &str,
+    ) -> LcResult<AiProviderProfile> {
+        let model_id = model.trim();
+        {
+            let db = self
+                .db
+                .lock()
+                .map_err(|_| LcError::Internal("db lock poisoned".to_owned()))?;
+            let mut settings = db
+                .get_singleton::<Value>(lc_store::Singletons::SETTINGS)
+                .ok()
+                .flatten()
+                .filter(Value::is_object)
+                .unwrap_or_else(|| json!({}));
+            let mut ai = settings
+                .get("ai")
+                .cloned()
+                .filter(Value::is_object)
+                .or_else(|| db.get_singleton::<Value>("ai-settings").ok().flatten())
+                .unwrap_or_else(|| json!({ "providers": [] }));
+            if let Some(obj) = ai.as_object_mut() {
+                obj.insert(
+                    "activeProviderId".to_owned(),
+                    Value::String(provider_id.to_owned()),
+                );
+                obj.insert("activeModel".to_owned(), Value::String(model_id.to_owned()));
+            }
+            if let Some(s_obj) = settings.as_object_mut() {
+                s_obj.insert("ai".to_owned(), ai);
+            }
+            db.set_singleton(lc_store::Singletons::SETTINGS, &settings)?;
+        }
+        Ok(self.load_ai_profile())
     }
 
     pub fn load_ai_profile(&self) -> AiProviderProfile {

@@ -347,6 +347,13 @@ const ICONS: &[(&str, &str)] = &[
 
 impl AssetSource for EmbeddedAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if let Some(rest) = path.strip_prefix("icons/ctx-ring/")
+            && let Some(pct_str) = rest.strip_suffix(".svg")
+            && let Ok(raw_pct) = pct_str.parse::<u32>()
+        {
+            let svg = render_ctx_ring_svg(raw_pct.min(100));
+            return Ok(Some(Cow::Owned(svg.into_bytes())));
+        }
         for (key, svg) in ICONS {
             if *key == path {
                 return Ok(Some(Cow::Borrowed(svg.as_bytes())));
@@ -361,6 +368,42 @@ impl AssetSource for EmbeddedAssets {
             .filter(|(key, _)| key.starts_with(path))
             .map(|(key, _)| SharedString::from(*key))
             .collect())
+    }
+}
+
+fn render_ctx_ring_svg(pct: u32) -> String {
+    use std::fmt::Write as _;
+    let mut svg = String::from(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><circle cx="12" cy="12" r="8.5" opacity="0.26"/>"#,
+    );
+    if pct >= 100 {
+        svg.push_str(r#"<circle cx="12" cy="12" r="8.5"/>"#);
+    } else if pct > 0 {
+        let angle = (f64::from(pct) / 100.0) * std::f64::consts::TAU - std::f64::consts::FRAC_PI_2;
+        let x = 12.0 + 8.5 * angle.cos();
+        let y = 12.0 + 8.5 * angle.sin();
+        let large_arc = i32::from(pct > 50);
+        let _ = write!(
+            svg,
+            r#"<path d="M12 3.5 A8.5 8.5 0 {large_arc} 1 {x:.2} {y:.2}"/>"#
+        );
+    }
+    svg.push_str("</svg>");
+    svg
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generates_valid_ctx_ring_svgs_for_bounds() {
+        let s0 = EmbeddedAssets.load("icons/ctx-ring/0.svg");
+        let s47 = EmbeddedAssets.load("icons/ctx-ring/47.svg");
+        let s100 = EmbeddedAssets.load("icons/ctx-ring/100.svg");
+        assert!(matches!(s0, Ok(Some(ref b)) if b.starts_with(b"<svg") && !String::from_utf8_lossy(b).contains("<path")));
+        assert!(matches!(s47, Ok(Some(ref b)) if String::from_utf8_lossy(b).contains("A8.5 8.5 0 0 1")));
+        assert!(matches!(s100, Ok(Some(ref b)) if String::from_utf8_lossy(b).contains(r#"<circle cx="12" cy="12" r="8.5"/>"#)));
     }
 }
 

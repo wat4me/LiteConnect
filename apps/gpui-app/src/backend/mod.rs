@@ -144,6 +144,14 @@ pub struct AiKnowledgeDoc {
 }
 
 #[derive(Debug, Clone)]
+pub struct AiProviderGroup {
+    pub id: String,
+    pub name: String,
+    pub models: Vec<String>,
+    pub is_active: bool,
+}
+
+#[derive(Debug, Clone)]
 pub struct AiTargetHost {
     pub connection_id: String,
     pub name: String,

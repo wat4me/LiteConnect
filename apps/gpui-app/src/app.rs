@@ -327,6 +327,7 @@ pub struct LiteConnectGpuiApp {
     pub(crate) ai_show_threads: bool,
     pub(crate) ai_show_model_picker: bool,
     pub(crate) ai_discovered_models: Vec<String>,
+    pub(crate) ai_provider_groups: Vec<crate::backend::AiProviderGroup>,
     pub(crate) ai_messages: Vec<AiChatBubble>,
     pub(crate) ai_prompt: String,
     pub(crate) ai_active_request_id: Option<String>,
@@ -421,6 +422,7 @@ impl LiteConnectGpuiApp {
             .collect();
         let ai_profile = backend.load_ai_profile();
         let ai_discovered_models = backend.load_ai_configured_models();
+        let ai_provider_groups = backend.load_ai_provider_groups();
         let mut ai_threads = backend.list_ai_workspace_threads(&connections);
         let (ai_active_scope_id, ai_active_thread_id, ai_workspace_hosts, ai_messages) =
             if let Some(first) = ai_threads.iter().find(|t| !t.archived) {
@@ -734,6 +736,7 @@ impl LiteConnectGpuiApp {
             ai_show_threads: false,
             ai_show_model_picker: false,
             ai_discovered_models,
+            ai_provider_groups,
             ai_messages,
             ai_prompt: String::new(),
             ai_active_request_id: None,
@@ -1414,6 +1417,7 @@ impl LiteConnectGpuiApp {
             },
             UiEvent::AiModelsDiscovered(models) => {
                 self.ai_discovered_models = models;
+                self.ai_provider_groups = self.backend.load_ai_provider_groups();
             }
             UiEvent::AiHostStatus {
                 connection_id,
@@ -1568,6 +1572,11 @@ impl LiteConnectGpuiApp {
             }
         }
         if ks.key == "escape" {
+            if self.ai_show_model_picker {
+                self.ai_show_model_picker = false;
+                cx.notify();
+                return;
+            }
             if self.ai_task_panel_open {
                 self.ai_task_panel_open = false;
                 cx.notify();
