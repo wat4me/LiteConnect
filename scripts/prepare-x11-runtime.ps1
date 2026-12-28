@@ -15,7 +15,8 @@ if ($ActualHash -ne $ExpectedHash) {
     throw "VcXsrv installer checksum mismatch: expected $ExpectedHash, got $ActualHash"
 }
 
-if (Test-Path (Join-Path $Runtime "vcxsrv.exe")) {
+$Stamp = Join-Path $Runtime ".ready"
+if ((Test-Path (Join-Path $Runtime "vcxsrv.exe")) -and (Test-Path $Stamp)) {
     Write-Host "Portable VcXsrv runtime already prepared at $Runtime"
     exit 0
 }
@@ -30,10 +31,26 @@ if (-not $SevenZip) {
     throw "7z.exe is required to extract the NSIS VcXsrv installer (install 7-Zip and re-run)."
 }
 
-New-Item -ItemType Directory -Force -Path $Runtime | Out-Null
-& $SevenZip x $Installer "-o$Runtime" '-x!$PLUGINSDIR' '-x!uninstall.exe' -y | Out-Null
-if ($LASTEXITCODE -ne 0) {
-    throw "7-Zip extraction failed with exit code $LASTEXITCODE"
+$Staging = "$Runtime.staging-$([guid]::NewGuid().ToString('N'))"
+New-Item -ItemType Directory -Force -Path $Staging | Out-Null
+try {
+    & $SevenZip x $Installer "-o$Staging" '-x!$PLUGINSDIR' '-x!uninstall.exe' -y
+    if ($LASTEXITCODE -ne 0) {
+        throw "7-Zip extraction failed with exit code $LASTEXITCODE"
+    }
+    if (-not (Test-Path (Join-Path $Staging "vcxsrv.exe"))) {
+        throw "Extracted runtime is missing vcxsrv.exe"
+    }
+    Set-Content -Path (Join-Path $Staging ".ready") -Value $ActualHash -NoNewline
+    if (Test-Path $Runtime) {
+        Remove-Item -Recurse -Force $Runtime
+    }
+    Move-Item -Path $Staging -Destination $Runtime
+} catch {
+    if (Test-Path $Staging) {
+        Remove-Item -Recurse -Force $Staging -ErrorAction SilentlyContinue
+    }
+    throw
 }
 
 Write-Host "Prepared portable VcXsrv runtime at $Runtime (no system installation)."

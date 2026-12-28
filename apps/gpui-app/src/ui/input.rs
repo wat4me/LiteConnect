@@ -249,16 +249,19 @@ impl TextInput {
                 cx.notify();
             }
             "left" => {
+                self.marked_range = None;
                 self.move_left(ks.modifiers.shift);
                 cx.stop_propagation();
                 cx.notify();
             }
             "right" => {
+                self.marked_range = None;
                 self.move_right(ks.modifiers.shift);
                 cx.stop_propagation();
                 cx.notify();
             }
             "home" => {
+                self.marked_range = None;
                 self.selected_range = if ks.modifiers.shift {
                     0..self.selected_range.end
                 } else {
@@ -268,6 +271,7 @@ impl TextInput {
                 cx.notify();
             }
             "end" => {
+                self.marked_range = None;
                 let end = self.value.len();
                 self.selected_range = if ks.modifiers.shift {
                     self.selected_range.start..end
@@ -748,7 +752,9 @@ fn offset_to_utf16(text: &str, byte_offset: usize) -> usize {
 }
 
 fn range_from_utf16(text: &str, range: &Range<usize>) -> Range<usize> {
-    offset_from_utf16(text, range.start)..offset_from_utf16(text, range.end)
+    let a = offset_from_utf16(text, range.start);
+    let b = offset_from_utf16(text, range.end);
+    a.min(b)..a.max(b)
 }
 
 fn range_to_utf16(text: &str, range: &Range<usize>) -> Range<usize> {

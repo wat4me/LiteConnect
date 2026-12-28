@@ -65,17 +65,17 @@ pub fn verify_host_key(
     port: u16,
     actual_fingerprint: &str,
 ) -> Result<(), HostKeyReject> {
-    let normalized_host = host.trim();
-    match store.lookup_fingerprint(normalized_host, port) {
+    let normalized_host = host.trim().to_ascii_lowercase();
+    match store.lookup_fingerprint(&normalized_host, port) {
         Ok(Some(expected)) if expected == actual_fingerprint => Ok(()),
         Ok(Some(expected)) => Err(HostKeyReject::Mismatch {
-            host: normalized_host.to_owned(),
+            host: normalized_host,
             port,
             expected_fingerprint: expected,
             actual_fingerprint: actual_fingerprint.to_owned(),
         }),
         Ok(None) => Err(HostKeyReject::Unknown {
-            host: normalized_host.to_owned(),
+            host: normalized_host,
             port,
             fingerprint: actual_fingerprint.to_owned(),
         }),
@@ -96,7 +96,10 @@ impl InMemoryHostKeyStore {
 
     pub fn trust(&self, host: &str, port: u16, fingerprint: impl Into<String>) {
         if let Ok(mut guard) = self.entries.write() {
-            guard.insert((host.trim().to_owned(), port), fingerprint.into());
+            guard.insert(
+                (host.trim().to_ascii_lowercase(), port),
+                fingerprint.into(),
+            );
         }
     }
 }
@@ -107,6 +110,8 @@ impl HostKeyStore for InMemoryHostKeyStore {
             .entries
             .read()
             .map_err(|_| LcError::Internal("host key store lock poisoned".to_owned()))?;
-        Ok(guard.get(&(host.trim().to_owned(), port)).cloned())
+        Ok(guard
+            .get(&(host.trim().to_ascii_lowercase(), port))
+            .cloned())
     }
 }

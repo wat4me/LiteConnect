@@ -526,6 +526,7 @@ impl LiteConnectGpuiApp {
             let mut db_children = div().flex().flex_col().pl(px(12.0)).gap(px(1.0));
             let default_qdb = db_ui.default_query_db_of(&conn.id);
             let engine = live.session.engine;
+            let mut tbl_row_seq: usize = 0;
 
             for (di, db_name) in live.databases.iter().enumerate() {
                 if !db_ui.show_system_dbs && is_system_database(engine, db_name) {
@@ -657,7 +658,8 @@ impl LiteConnectGpuiApp {
                                     && d.table == tbl.name
                         );
                         let row_badge = tbl.rows.and_then(format_row_count);
-                        let tbl_row_id = db_row_id.saturating_mul(1_000).saturating_add(ti);
+                        let tbl_row_id = key_seq.saturating_mul(100_000).saturating_add(tbl_row_seq);
+                        tbl_row_seq = tbl_row_seq.saturating_add(1);
 
                         tbl_list = tbl_list.child(
                             div()
@@ -725,7 +727,7 @@ impl LiteConnectGpuiApp {
                                     d.child(
                                         div()
                                             .flex_shrink_0()
-                                            .font_family(metrics::MONO_FONT)
+                                            .font_family(metrics::mono_font())
                                             .text_size(px(9.5))
                                             .text_color(text_secondary())
                                             .child(cnt),

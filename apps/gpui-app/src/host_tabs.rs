@@ -33,8 +33,9 @@ impl HostTabs {
     }
 
     pub fn select(&mut self, cid: &str, sid: &SessionId) {
-        if let Some(host) = self.0.iter_mut().find(|h| h.connection_id == cid) {
-            debug_assert!(host.terminals.contains(sid));
+        if let Some(host) = self.0.iter_mut().find(|h| h.connection_id == cid)
+            && host.terminals.contains(sid)
+        {
             host.active = sid.clone();
         }
     }

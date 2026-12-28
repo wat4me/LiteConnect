@@ -1045,7 +1045,9 @@ impl LiteConnectGpuiApp {
             }
             UiEvent::SftpFileSaved { path, result } => match result {
                 SftpEditorSaveResult::Saved { revision, .. } => {
-                    if let Some(ed) = &mut self.sftp_editor {
+                    if let Some(ed) = &mut self.sftp_editor
+                        && ed.path == path
+                    {
                         ed.revision = revision;
                     }
                     self.status_line = format!("已安全保存远程文件 {path}");
@@ -2936,6 +2938,10 @@ impl LiteConnectGpuiApp {
             }
             self.clear_split();
             self.clear_term_matches();
+            self.sftp_inline_op = None;
+            self.sftp_mkdir_open = false;
+            self.sftp_context_menu = None;
+            self.sftp_more_menu_open = false;
         }
         self.active_session_idx = Some(idx);
         self.home_active = false;
@@ -4486,7 +4492,7 @@ impl LiteConnectGpuiApp {
                     )
                     .child(
                         div()
-                            .font_family(metrics::MONO_FONT)
+                            .font_family(metrics::mono_font())
                             .text_size(px(11.0))
                             .text_color(text_secondary())
                             .max_w(px(180.0))
@@ -4790,7 +4796,7 @@ impl LiteConnectGpuiApp {
             .when(!match_label.is_empty(), |d| {
                 d.child(
                     div()
-                        .font_family(metrics::MONO_FONT)
+                        .font_family(metrics::mono_font())
                         .text_size(px(11.0))
                         .text_color(accent())
                         .child(match_label),

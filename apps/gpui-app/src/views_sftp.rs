@@ -907,7 +907,7 @@ impl LiteConnectGpuiApp {
                         .rounded(px(4.0))
                         .cursor_pointer()
                         .hover(|s| s.bg(bg_hover()))
-                        .font_family(metrics::MONO_FONT)
+                        .font_family(metrics::mono_font())
                         .text_size(px(11.0))
                         .text_color(if cur_dir == "/" {
                             text_primary()
@@ -952,7 +952,7 @@ impl LiteConnectGpuiApp {
                         .rounded(px(4.0))
                         .cursor_pointer()
                         .hover(|s| s.bg(bg_hover()))
-                        .font_family(metrics::MONO_FONT)
+                        .font_family(metrics::mono_font())
                         .text_size(px(11.0))
                         .text_color(if is_last {
                             text_primary()
@@ -1096,10 +1096,13 @@ impl LiteConnectGpuiApp {
         let dir_for_global = cur_dir.to_owned();
 
         let mut box_el = div()
+            .id("sftp-bookmarks-scroll")
             .flex()
             .flex_col()
             .gap(px(4.0))
             .p(px(6.0))
+            .max_h(px(180.0))
+            .overflow_y_scroll()
             .rounded(px(metrics::RADIUS))
             .bg(bg_secondary())
             .border_1()
@@ -1171,7 +1174,7 @@ impl LiteConnectGpuiApp {
                                 .id(("sftp-bm-go", bi))
                                 .flex_1()
                                 .cursor_pointer()
-                                .font_family(metrics::MONO_FONT)
+                                .font_family(metrics::mono_font())
                                 .text_size(px(11.0))
                                 .text_color(text_primary())
                                 .overflow_hidden()
@@ -1229,7 +1232,7 @@ impl LiteConnectGpuiApp {
                                 .id(("sftp-gbm-go", gi))
                                 .flex_1()
                                 .cursor_pointer()
-                                .font_family(metrics::MONO_FONT)
+                                .font_family(metrics::mono_font())
                                 .text_size(px(11.0))
                                 .text_color(accent())
                                 .overflow_hidden()
@@ -1759,7 +1762,7 @@ impl LiteConnectGpuiApp {
                                         .when(!size_label.is_empty(), |d| {
                                             d.child(
                                                 div()
-                                                    .font_family(metrics::MONO_FONT)
+                                                    .font_family(metrics::mono_font())
                                                     .text_size(px(10.0))
                                                     .text_color(text_secondary())
                                                     .child(size_label),
@@ -2233,7 +2236,7 @@ impl LiteConnectGpuiApp {
                         )
                         .child(
                             div()
-                                .font_family(metrics::MONO_FONT)
+                                .font_family(metrics::mono_font())
                                 .text_size(px(10.5))
                                 .text_color(match item.status {
                                     TransferItemStatus::Completed => success(),
@@ -2377,7 +2380,7 @@ impl LiteConnectGpuiApp {
                     .border_color(border_subtle())
                     .child(
                         div()
-                            .font_family(metrics::MONO_FONT)
+                            .font_family(metrics::mono_font())
                             .text_size(px(11.0))
                             .text_color(text_secondary())
                             .overflow_hidden()
@@ -2700,14 +2703,14 @@ impl LiteConnectGpuiApp {
                             .bg(bg_secondary())
                             .child(
                                 div()
-                                    .font_family(metrics::MONO_FONT)
+                                    .font_family(metrics::mono_font())
                                     .text_size(px(11.0))
                                     .text_color(text_secondary())
                                     .child(format!("路径: {}", props.entry.path)),
                             )
                             .child(
                                 div()
-                                    .font_family(metrics::MONO_FONT)
+                                    .font_family(metrics::mono_font())
                                     .text_size(px(11.0))
                                     .text_color(text_secondary())
                                     .child(format!(
@@ -2738,7 +2741,7 @@ impl LiteConnectGpuiApp {
                                     .py(px(2.0))
                                     .rounded(px(5.0))
                                     .bg(bg_tertiary())
-                                    .font_family(metrics::MONO_FONT)
+                                    .font_family(metrics::mono_font())
                                     .text_size(px(metrics::BODY))
                                     .text_color(accent())
                                     .child(format!("0{octal}")),
@@ -2898,7 +2901,7 @@ impl LiteConnectGpuiApp {
                                     .bg(bg_secondary())
                                     .border_1()
                                     .border_color(border_subtle())
-                                    .font_family(metrics::MONO_FONT)
+                                    .font_family(metrics::mono_font())
                                     .text_size(px(12.0))
                                     .text_color(text_primary())
                                     .child(remote_dir.clone()),
@@ -2929,7 +2932,7 @@ impl LiteConnectGpuiApp {
                                             .bg(bg_secondary())
                                             .border_1()
                                             .border_color(border_subtle())
-                                            .font_family(metrics::MONO_FONT)
+                                            .font_family(metrics::mono_font())
                                             .text_size(px(metrics::CAPTION))
                                             .text_color(if modal.local_dir.is_empty() {
                                                 text_secondary()

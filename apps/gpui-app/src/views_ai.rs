@@ -2145,7 +2145,7 @@ impl LiteConnectGpuiApp {
                                     .when(!hint.is_empty(), |d| {
                                         d.child(
                                             div()
-                                                .font_family(metrics::MONO_FONT)
+                                                .font_family(metrics::mono_font())
                                                 .text_size(px(10.5))
                                                 .text_color(text_secondary())
                                                 .child(hint),
@@ -2154,7 +2154,7 @@ impl LiteConnectGpuiApp {
                                     .when(!out_preview.is_empty(), |d| {
                                         d.child(
                                             div()
-                                                .font_family(metrics::MONO_FONT)
+                                                .font_family(metrics::mono_font())
                                                 .text_size(px(10.5))
                                                 .text_color(if run.is_error {
                                                     danger()
@@ -2415,7 +2415,6 @@ impl LiteConnectGpuiApp {
         col
     }
 
-    #[allow(clippy::too_many_lines)]
     #[allow(clippy::too_many_lines)]
     fn render_ai_ws_composer(
         &self,
@@ -3940,7 +3939,7 @@ impl LiteConnectGpuiApp {
                     .border_color(border_subtle())
                     .child(
                         div()
-                            .font_family(metrics::MONO_FONT)
+                            .font_family(metrics::mono_font())
                             .text_size(px(10.5))
                             .text_color(text_secondary())
                             .child(lang_label),
@@ -3951,7 +3950,7 @@ impl LiteConnectGpuiApp {
                 div()
                     .px(px(12.0))
                     .py(px(9.0))
-                    .font_family(metrics::MONO_FONT)
+                    .font_family(metrics::mono_font())
                     .text_size(px(11.5))
                     .line_height(px(18.0))
                     .text_color(text_primary())

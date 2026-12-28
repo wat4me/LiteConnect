@@ -202,11 +202,11 @@ impl GpuiTerminal {
     pub fn feed_bytes(&mut self, bytes: &[u8]) {
         self.search_hit = None;
         self.search_current = false;
-        self.selection = None;
         self.parser.process(bytes);
         if self.scroll_offset > 0 {
             self.parser.screen_mut().set_scrollback(self.scroll_offset);
         }
+        self.scroll_offset = self.parser.screen().scrollback();
     }
 
     pub fn resize_if_needed(&mut self, cols: u16, rows: u16) -> Option<(u32, u32)> {
@@ -223,6 +223,7 @@ impl GpuiTerminal {
         if let (Some(r), Some(c)) = (NonZeroU16::new(rows), NonZeroU16::new(cols)) {
             self.parser.set_size(r, c);
         }
+        self.scroll_offset = self.parser.screen().scrollback();
         Some((u32::from(cols), u32::from(rows)))
     }
 
@@ -468,6 +469,14 @@ fn build_styled_row(
     if has_cursor && cursor_col < cols {
         last_used_col = Some(last_used_col.map_or(cursor_col, |last| last.max(cursor_col)));
     }
+    if selected.start < selected.end && selected.end > 0 {
+        let sel_last = selected.end.saturating_sub(1).min(cols.saturating_sub(1));
+        last_used_col = Some(last_used_col.map_or(sel_last, |last| last.max(sel_last)));
+    }
+    if matched.start < matched.end && matched.end > 0 {
+        let m_last = matched.end.saturating_sub(1).min(cols.saturating_sub(1));
+        last_used_col = Some(last_used_col.map_or(m_last, |last| last.max(m_last)));
+    }
     let Some(end_col) = last_used_col else {
         return (" ".to_owned(), highlights);
     };
@@ -531,11 +540,64 @@ pub fn translate_gpui_key(event: &KeyDownEvent, application_cursor: bool) -> Opt
 
     if mods.control && !mods.alt && !mods.platform {
         let k = ks.key.as_str();
+        if k == "space" {
+            return Some(Bytes::from_static(b"\x00"));
+        }
         if k.len() == 1 {
             let b = k.as_bytes()[0].to_ascii_lowercase();
             if b.is_ascii_lowercase() {
                 return Some(Bytes::from(vec![b - b'a' + 1]));
             }
+            let ctrl_punct = match b {
+                b'[' => Some(0x1bu8),
+                b'\\' => Some(0x1c),
+                b']' => Some(0x1d),
+                b'^' | b'6' => Some(0x1e),
+                b'_' | b'-' => Some(0x1f),
+                _ => None,
+            };
+            if let Some(code) = ctrl_punct {
+                return Some(Bytes::from(vec![code]));
+            }
+        }
+        let ctrl_arrow: Option<&[u8]> = match k {
+            "up" => Some(b"\x1b[1;5A"),
+            "down" => Some(b"\x1b[1;5B"),
+            "right" => Some(b"\x1b[1;5C"),
+            "left" => Some(b"\x1b[1;5D"),
+            _ => None,
+        };
+        if let Some(seq) = ctrl_arrow {
+            return Some(Bytes::from_static(seq));
+        }
+    }
+
+    if mods.alt && !mods.control && !mods.platform {
+        let alt_seq: Option<&[u8]> = match ks.key.as_str() {
+            "backspace" => Some(b"\x1b\x7f"),
+            "left" => Some(b"\x1bb"),
+            "right" => Some(b"\x1bf"),
+            "up" => Some(b"\x1b[1;3A"),
+            "down" => Some(b"\x1b[1;3B"),
+            _ => None,
+        };
+        if let Some(seq) = alt_seq {
+            return Some(Bytes::from_static(seq));
+        }
+        if let Some(ch) = ks.key_char.as_deref()
+            && !ch.is_empty()
+        {
+            let mut out = Vec::with_capacity(1 + ch.len());
+            out.push(0x1b);
+            out.extend_from_slice(ch.as_bytes());
+            return Some(Bytes::from(out));
+        }
+        if ks.key.len() == 1 && ks.key.as_bytes()[0].is_ascii_graphic() {
+            let mut out = vec![0x1b, ks.key.as_bytes()[0].to_ascii_lowercase()];
+            if mods.shift {
+                out[1] = out[1].to_ascii_uppercase();
+            }
+            return Some(Bytes::from(out));
         }
     }
 
@@ -590,7 +652,8 @@ pub fn translate_gpui_key(event: &KeyDownEvent, application_cursor: bool) -> Opt
         return Some(Bytes::from_static(bytes));
     }
 
-    if !mods.control
+    // Allow plain printable input and Windows AltGr (control && alt).
+    if (!mods.control || mods.alt)
         && !mods.platform
         && let Some(ch) = ks.key_char.as_deref()
         && !ch.is_empty()

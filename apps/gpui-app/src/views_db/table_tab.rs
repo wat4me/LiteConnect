@@ -123,7 +123,7 @@ impl LiteConnectGpuiApp {
                             .border_1()
                             .border_color(border_subtle())
                             .cursor_pointer()
-                            .font_family(metrics::MONO_FONT)
+                            .font_family(metrics::mono_font())
                             .text_size(px(11.0))
                             .text_color(text_primary())
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -144,7 +144,7 @@ impl LiteConnectGpuiApp {
                             .border_1()
                             .border_color(border_subtle())
                             .cursor_pointer()
-                            .font_family(metrics::MONO_FONT)
+                            .font_family(metrics::mono_font())
                             .text_size(px(11.0))
                             .text_color(accent())
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -214,7 +214,7 @@ impl LiteConnectGpuiApp {
                             .border_1()
                             .border_color(gpui::Hsla::from(accent()).alpha(0.3))
                             .cursor_pointer()
-                            .font_family(metrics::MONO_FONT)
+                            .font_family(metrics::mono_font())
                             .text_size(px(10.5))
                             .text_color(accent())
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -398,7 +398,7 @@ impl LiteConnectGpuiApp {
             div()
                 .flex_1()
                 .p(px(14.0))
-                .font_family(metrics::MONO_FONT)
+                .font_family(metrics::mono_font())
                 .text_size(px(12.0))
                 .text_color(danger())
                 .child(err.clone())
@@ -529,7 +529,7 @@ impl LiteConnectGpuiApp {
             .flex_1()
             .min_h_0()
             .overflow_scroll()
-            .font_family(metrics::MONO_FONT)
+            .font_family(metrics::mono_font())
             .text_size(px(metrics::CAPTION))
             .child(hdr);
 
@@ -925,7 +925,7 @@ impl LiteConnectGpuiApp {
             .border_1()
             .border_color(border_subtle())
             .overflow_hidden()
-            .font_family(metrics::MONO_FONT)
+            .font_family(metrics::mono_font())
             .text_size(px(11.5))
             .child(
                 div()
@@ -967,7 +967,7 @@ impl LiteConnectGpuiApp {
             .border_1()
             .border_color(border_subtle())
             .overflow_hidden()
-            .font_family(metrics::MONO_FONT)
+            .font_family(metrics::mono_font())
             .text_size(px(11.5))
             .child(
                 div()
@@ -1062,7 +1062,7 @@ impl LiteConnectGpuiApp {
                     .bg(bg_secondary())
                     .border_1()
                     .border_color(border_subtle())
-                    .font_family(metrics::MONO_FONT)
+                    .font_family(metrics::mono_font())
                     .text_size(px(12.0))
                     .text_color(text_primary())
                     .child(if tab.create_sql.is_empty() {

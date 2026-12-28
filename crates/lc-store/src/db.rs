@@ -762,7 +762,7 @@ struct StoredHostKeyEntry {
 }
 
 pub fn known_host_key(host: &str, port: u16) -> String {
-    format!("[{}]:{port}", host.trim())
+    format!("[{}]:{port}", host.trim().to_ascii_lowercase())
 }
 
 fn parse_known_host_key(key: &str) -> Option<(String, u16)> {

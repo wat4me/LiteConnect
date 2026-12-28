@@ -211,7 +211,7 @@ impl GpuiBackend {
                 });
                 return;
             };
-            let (x11_auto_start, x11_executable) = {
+            let (x11_auto_start, x11_executable, global_keepalive) = {
                 let prefs = db
                     .lock()
                     .ok()
@@ -222,17 +222,27 @@ impl GpuiBackend {
                     });
                 let auto = prefs
                     .as_ref()
-                    .and_then(|v| v.get("x11AutoStart"))
+                    .and_then(|v| {
+                        v.get("x11AutoStartEnabled")
+                            .or_else(|| v.get("x11AutoStart"))
+                    })
                     .and_then(serde_json::Value::as_bool)
                     .unwrap_or(true);
                 let exe = prefs
                     .as_ref()
-                    .and_then(|v| v.get("x11ExecutablePath"))
+                    .and_then(|v| {
+                        v.get("x11ServerPath")
+                            .or_else(|| v.get("x11ExecutablePath"))
+                    })
                     .and_then(serde_json::Value::as_str)
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(str::to_owned);
-                (auto, exe)
+                let ka = prefs
+                    .as_ref()
+                    .and_then(|v| v.get("keepaliveInterval"))
+                    .and_then(serde_json::Value::as_u64);
+                (auto, exe, ka)
             };
             let title = conn.profile.name.clone();
             let req = SshConnectRequest {
@@ -245,7 +255,11 @@ impl GpuiBackend {
                 passphrase: None,
                 cols,
                 rows,
-                keepalive_interval_secs: conn.profile.keepalive_interval.map(u64::from),
+                keepalive_interval_secs: conn
+                    .profile
+                    .keepalive_interval
+                    .map(u64::from)
+                    .or(global_keepalive),
                 connect_timeout_secs: Some(15),
                 x11_forwarding: conn.profile.x11_forwarding,
                 x11_mode: conn.profile.x11_mode,
@@ -1134,8 +1148,10 @@ impl GpuiBackend {
     pub fn open_local_in_explorer(local_path: &str) {
         #[cfg(target_os = "windows")]
         {
+            let win_path = local_path.replace('/', "\\");
             let _ = std::process::Command::new("explorer")
-                .arg(format!("/select,{local_path}"))
+                .arg("/select,")
+                .arg(win_path)
                 .spawn();
         }
         #[cfg(not(target_os = "windows"))]
@@ -1221,7 +1237,8 @@ fn sanitize_single_filename(raw: &str) -> Result<String, String> {
 }
 
 fn normalize_sftp_path(raw: &str) -> String {
-    let trimmed = raw.trim().trim_end_matches('/');
+    let converted = raw.trim().replace('\\', "/");
+    let trimmed = converted.trim_end_matches('/');
     if trimmed.is_empty() {
         "/".to_owned()
     } else if trimmed.starts_with('/') {

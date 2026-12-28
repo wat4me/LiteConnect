@@ -80,7 +80,7 @@ impl LiteConnectGpuiApp {
             ))
             .child(
                 div()
-                    .font_family(metrics::MONO_FONT)
+                    .font_family(metrics::mono_font())
                     .text_size(px(11.0))
                     .text_color(text_secondary())
                     .child(format!(
@@ -125,7 +125,7 @@ impl LiteConnectGpuiApp {
         for p in &data.processes {
             body = body.child(
                 div()
-                    .font_family(metrics::MONO_FONT)
+                    .font_family(metrics::mono_font())
                     .text_size(px(11.0))
                     .text_color(text_primary())
                     .child(format!("{:>5.1}%  {:>4.1}%  {}", p.cpu, p.mem, p.command)),
@@ -575,7 +575,7 @@ impl LiteConnectGpuiApp {
                                     .gap(px(2.0))
                                     .child(
                                         div()
-                                            .font_family(metrics::MONO_FONT)
+                                            .font_family(metrics::mono_font())
                                             .text_size(px(10.5))
                                             .text_color(text_primary())
                                             .truncate()
@@ -972,7 +972,7 @@ impl LiteConnectGpuiApp {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .font_family(metrics::MONO_FONT)
+                        .font_family(metrics::mono_font())
                         .text_size(px(11.5))
                         .text_color(text_primary())
                         .child(value),
@@ -1120,7 +1120,7 @@ impl LiteConnectGpuiApp {
                 };
                 rows = rows.child(
                     div()
-                        .font_family(metrics::MONO_FONT)
+                        .font_family(metrics::mono_font())
                         .text_size(px(11.0))
                         .text_color(text_primary())
                         .child(mapping),
@@ -1164,7 +1164,7 @@ impl LiteConnectGpuiApp {
                         .gap(px(8.0))
                         .child(
                             div()
-                                .font_family(metrics::MONO_FONT)
+                                .font_family(metrics::mono_font())
                                 .text_size(px(11.0))
                                 .text_color(text_primary())
                                 .min_w_0()
@@ -1352,7 +1352,7 @@ impl LiteConnectGpuiApp {
             .p(px(12.0))
             .gap(px(2.0))
             .bg(bg_primary())
-            .font_family(metrics::MONO_FONT)
+            .font_family(metrics::mono_font())
             .text_size(px(11.5))
             .text_color(text_primary())
             .overflow_y_scroll();
@@ -1707,7 +1707,7 @@ impl LiteConnectGpuiApp {
             .min_h_0()
             .p(px(12.0))
             .bg(bg_primary())
-            .font_family(metrics::MONO_FONT)
+            .font_family(metrics::mono_font())
             .text_size(px(11.0))
             .text_color(text_primary())
             .overflow_y_scroll()

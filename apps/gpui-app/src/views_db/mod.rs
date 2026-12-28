@@ -1527,6 +1527,10 @@ impl LiteConnectGpuiApp {
         database: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        if self.db_ui.script_job_id.is_some() {
+            "已有 SQL 脚本正在执行，请等待完成或先取消".clone_into(&mut self.status_line);
+            return;
+        }
         let Some(live) = self.db_ui.live_sessions.get(&connection_id) else {
             "请先连接数据库".clone_into(&mut self.status_line);
             return;

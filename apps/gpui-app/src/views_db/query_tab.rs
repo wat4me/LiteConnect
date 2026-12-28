@@ -278,7 +278,7 @@ impl LiteConnectGpuiApp {
                                 d.cursor_pointer().hover(|s| s.bg(bg_hover()))
                             })
                             .when(tab.in_transaction || !alive, |d| d.opacity(0.6))
-                            .font_family(metrics::MONO_FONT)
+                            .font_family(metrics::mono_font())
                             .text_size(px(11.0))
                             .text_color(text_primary())
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -659,7 +659,7 @@ impl LiteConnectGpuiApp {
                         .flex_1()
                         .p(px(14.0))
                         .overflow_y_scroll()
-                        .font_family(metrics::MONO_FONT)
+                        .font_family(metrics::mono_font())
                         .text_size(px(12.0))
                         .text_color(danger())
                         .child(err.clone())
@@ -772,7 +772,7 @@ impl LiteConnectGpuiApp {
             .flex_1()
             .min_h_0()
             .overflow_scroll()
-            .font_family(metrics::MONO_FONT)
+            .font_family(metrics::mono_font())
             .text_size(px(metrics::CAPTION))
             .child(hdr);
 
@@ -982,7 +982,7 @@ impl LiteConnectGpuiApp {
                                         })
                                         .child(
                                             div()
-                                                .font_family(metrics::MONO_FONT)
+                                                .font_family(metrics::mono_font())
                                                 .text_size(px(10.5))
                                                 .text_color(text_secondary())
                                                 .child(format!(
@@ -1046,7 +1046,7 @@ impl LiteConnectGpuiApp {
                         )
                         .child(
                             div()
-                                .font_family(metrics::MONO_FONT)
+                                .font_family(metrics::mono_font())
                                 .text_size(px(11.5))
                                 .text_color(text_primary())
                                 .truncate()
@@ -1103,7 +1103,7 @@ impl LiteConnectGpuiApp {
                     .bg(if active { bg_active_pill() } else { bg_primary() })
                     .hover(|s| s.bg(bg_hover()))
                     .cursor_pointer()
-                    .font_family(metrics::MONO_FONT)
+                    .font_family(metrics::mono_font())
                     .text_size(px(11.5))
                     .text_color(text_primary())
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1205,7 +1205,7 @@ impl LiteConnectGpuiApp {
                                 .child(
                                     div()
                                         .truncate()
-                                        .font_family(metrics::MONO_FONT)
+                                        .font_family(metrics::mono_font())
                                         .text_size(px(10.0))
                                         .text_color(text_secondary())
                                         .child(item.sql.clone()),

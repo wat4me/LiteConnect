@@ -313,7 +313,7 @@ impl LiteConnectGpuiApp {
                             .rounded(px(metrics::RADIUS))
                             .border_1()
                             .border_color(rgb(theme.border_subtle))
-                            .font_family(metrics::MONO_FONT)
+                            .font_family(metrics::mono_font())
                             .text_size(px(metrics::CAPTION))
                             .child(
                                 div()
@@ -838,7 +838,7 @@ impl LiteConnectGpuiApp {
                                         div()
                                             .w(px(52.0))
                                             .text_center()
-                                            .font_family(metrics::MONO_FONT)
+                                            .font_family(metrics::mono_font())
                                             .text_size(px(metrics::BODY))
                                             .text_color(text_primary())
                                             .child(format!("{cur_fs:.1} px")),
@@ -1001,7 +1001,7 @@ impl LiteConnectGpuiApp {
                             .bg(bg_secondary())
                             .border_1()
                             .border_color(border_subtle())
-                            .font_family(metrics::MONO_FONT)
+                            .font_family(metrics::mono_font())
                             .text_size(px(12.0))
                             .text_color(text_primary())
                             .child(dir_display),
@@ -1555,7 +1555,7 @@ impl LiteConnectGpuiApp {
                                 )
                                 .child(
                                     div()
-                                        .font_family(metrics::MONO_FONT)
+                                        .font_family(metrics::mono_font())
                                         .text_size(px(11.0))
                                         .text_color(text_secondary())
                                         .overflow_hidden()
@@ -1680,7 +1680,7 @@ impl LiteConnectGpuiApp {
                             .bg(bg_tertiary())
                             .border_1()
                             .border_color(border_color())
-                            .font_family(metrics::MONO_FONT)
+                            .font_family(metrics::mono_font())
                             .text_size(px(metrics::CAPTION))
                             .text_color(accent())
                             .child(keys),
@@ -1788,7 +1788,7 @@ impl LiteConnectGpuiApp {
             )
             .child(
                 div()
-                    .font_family(metrics::MONO_FONT)
+                    .font_family(metrics::mono_font())
                     .text_size(px(14.0))
                     .text_color(success())
                     .child(value),
@@ -1890,7 +1890,7 @@ impl LiteConnectGpuiApp {
             )
             .child(
                 div()
-                    .font_family(metrics::MONO_FONT)
+                    .font_family(metrics::mono_font())
                     .text_size(px(metrics::CAPTION))
                     .text_color(text_primary())
                     .child(value),
@@ -1940,7 +1940,7 @@ impl LiteConnectGpuiApp {
                             .py(px(2.0))
                             .rounded(px(4.0))
                             .bg(bg_tertiary())
-                            .font_family(metrics::MONO_FONT)
+                            .font_family(metrics::mono_font())
                             .text_size(px(11.0))
                             .text_color(accent())
                             .child(keys),
@@ -1949,14 +1949,21 @@ impl LiteConnectGpuiApp {
         }
 
         div()
+            .id("shortcuts-backdrop")
             .absolute()
             .inset_0()
+            .occlude()
             .flex()
             .items_center()
             .justify_center()
             .bg(gpui::rgba(0x0c0a_08a0))
+            .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| {
+                this.show_shortcuts = false;
+                cx.notify();
+            }))
             .child(
                 div()
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .flex()
                     .flex_col()
                     .w(px(560.0))
@@ -2072,7 +2079,7 @@ impl LiteConnectGpuiApp {
                     )
                     .child(
                         div()
-                            .font_family(metrics::MONO_FONT)
+                            .font_family(metrics::mono_font())
                             .text_size(px(11.0))
                             .text_color(text_secondary())
                             .child(subtitle),
@@ -2139,15 +2146,23 @@ impl LiteConnectGpuiApp {
         }
 
         div()
+            .id("jump-backdrop")
             .absolute()
             .inset_0()
+            .occlude()
             .flex()
             .items_start()
             .justify_center()
             .pt(px(90.0))
             .bg(gpui::rgba(0x0c0a_0890))
+            .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, window, cx| {
+                this.jump_open = false;
+                this.blur_inputs(window, cx);
+                cx.notify();
+            }))
             .child(
                 div()
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .flex()
                     .flex_col()
                     .w(px(520.0))

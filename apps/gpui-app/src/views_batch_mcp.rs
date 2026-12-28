@@ -154,7 +154,7 @@ impl LiteConnectGpuiApp {
                                 )
                                 .child(
                                     div()
-                                        .font_family(metrics::MONO_FONT)
+                                        .font_family(metrics::mono_font())
                                         .text_size(px(10.5))
                                         .text_color(if res.ok { success() } else { danger() })
                                         .child(code_txt),
@@ -162,7 +162,7 @@ impl LiteConnectGpuiApp {
                         )
                         .child(
                             div()
-                                .font_family(metrics::MONO_FONT)
+                                .font_family(metrics::mono_font())
                                 .text_size(px(11.0))
                                 .text_color(text_secondary())
                                 .child(if res.output.trim().is_empty() {
@@ -351,7 +351,7 @@ impl LiteConnectGpuiApp {
                                     .py(px(1.0))
                                     .rounded_full()
                                     .bg(bg_tertiary())
-                                    .font_family(metrics::MONO_FONT)
+                                    .font_family(metrics::mono_font())
                                     .text_size(px(10.5))
                                     .text_color(if active { accent() } else { text_secondary() })
                                     .child(format!("{selected_count}/{total}")),
@@ -625,7 +625,7 @@ impl LiteConnectGpuiApp {
                                 .bg(bg_secondary())
                                 .child(
                                     div()
-                                        .font_family(metrics::MONO_FONT)
+                                        .font_family(metrics::mono_font())
                                         .text_size(px(metrics::CAPTION))
                                         .text_color(accent())
                                         .child(format!("Endpoint: {}", self.mcp_status.url)),
@@ -672,7 +672,7 @@ impl LiteConnectGpuiApp {
                                 .bg(bg_secondary())
                                 .child(
                                     div()
-                                        .font_family(metrics::MONO_FONT)
+                                        .font_family(metrics::mono_font())
                                         .text_size(px(metrics::CAPTION))
                                         .text_color(text_secondary())
                                         .overflow_hidden()
@@ -743,7 +743,7 @@ impl LiteConnectGpuiApp {
                                     .when(!client_path.is_empty(), |d| {
                                         d.child(
                                             div()
-                                                .font_family(metrics::MONO_FONT)
+                                                .font_family(metrics::mono_font())
                                                 .text_size(px(11.0))
                                                 .text_color(text_secondary())
                                                 .child(client_path),
@@ -788,7 +788,7 @@ impl LiteConnectGpuiApp {
                             .bg(bg_secondary())
                             .border_1()
                             .border_color(border_subtle())
-                            .font_family(metrics::MONO_FONT)
+                            .font_family(metrics::mono_font())
                             .text_size(px(metrics::CAPTION))
                             .text_color(text_primary())
                             .child(snippet),

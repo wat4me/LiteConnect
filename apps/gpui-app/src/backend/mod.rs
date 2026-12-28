@@ -619,7 +619,7 @@ impl GpuiBackend {
         let _ = self.rt.block_on(async move {
             let _ = tokio::time::timeout(std::time::Duration::from_secs(4), async {
                 db_mgr.shutdown_all().await;
-                ssh.shutdown_all().await;
+                let _ = ssh.shutdown_all().await;
             })
             .await;
         });

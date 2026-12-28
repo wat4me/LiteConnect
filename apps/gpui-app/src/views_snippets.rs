@@ -84,8 +84,13 @@ impl LiteConnectGpuiApp {
                     .child(crate::ui::form_field("命令", self.input_view(InputId::SnippetCmd)))
                     .child(div().flex().justify_end().child(
                         pill_btn("snippet-save-btn", "保存", true).on_click(cx.listener(
-                            |this, _, _, cx| {
+                            |this, _, window, cx| {
                                 this.submit_new_snippet();
+                                if !this.snippet_add_open {
+                                    this.set_input_value(InputId::SnippetName, "", cx);
+                                    this.set_input_value(InputId::SnippetCmd, "", cx);
+                                    this.blur_inputs(window, cx);
+                                }
                                 cx.notify();
                             },
                         )),
@@ -182,7 +187,7 @@ impl LiteConnectGpuiApp {
                         )
                         .child(
                             div()
-                                .font_family(metrics::MONO_FONT)
+                                .font_family(metrics::mono_font())
                                 .text_size(px(11.0))
                                 .text_color(text_secondary())
                                 .overflow_hidden()

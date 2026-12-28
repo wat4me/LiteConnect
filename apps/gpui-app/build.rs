@@ -2,7 +2,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn main() {
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows")
+        || std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc")
+    {
         return;
     }
 
@@ -43,6 +45,7 @@ fn main() {
 
     let status = Command::new(&rc_exe)
         .arg("/nologo")
+        .arg("/c65001")
         .arg("/fo")
         .arg(&res_file)
         .arg(&rc_file)
@@ -78,19 +81,27 @@ fn find_rc_exe() -> Option<PathBuf> {
         return Some(PathBuf::from("rc.exe"));
     }
 
-    let kits_bin = Path::new(r"C:\Program Files (x86)\Windows Kits\10\bin");
-    let Ok(entries) = std::fs::read_dir(kits_bin) else {
+    let pf86 = std::env::var_os("ProgramFiles(x86)")
+        .map_or_else(|| PathBuf::from(r"C:\Program Files (x86)"), PathBuf::from);
+    let kits_bin = pf86.join(r"Windows Kits\10\bin");
+    let Ok(entries) = std::fs::read_dir(&kits_bin) else {
         return None;
     };
 
-    let mut versions: Vec<String> = entries
+    let mut versions: Vec<(Vec<u32>, String)> = entries
         .filter_map(Result::ok)
         .filter_map(|e| e.file_name().into_string().ok())
+        .map(|s| {
+            let nums = s
+                .split('.')
+                .filter_map(|p| p.parse::<u32>().ok())
+                .collect::<Vec<_>>();
+            (nums, s)
+        })
         .collect();
-    versions.sort();
-    versions.reverse();
+    versions.sort_by(|a, b| b.0.cmp(&a.0));
 
-    for ver in versions {
+    for (_, ver) in versions {
         let candidate = kits_bin.join(ver).join("x64").join("rc.exe");
         if candidate.is_file() {
             return Some(candidate);

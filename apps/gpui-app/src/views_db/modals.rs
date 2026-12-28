@@ -434,7 +434,7 @@ impl LiteConnectGpuiApp {
                         div()
                             .flex_1()
                             .truncate()
-                            .font_family(metrics::MONO_FONT)
+                            .font_family(metrics::mono_font())
                             .text_size(px(11.5))
                             .text_color(text_primary())
                             .child(summary),
@@ -1690,7 +1690,7 @@ fn url_preview_box(url: String) -> gpui::Div {
             div()
                 .flex_1()
                 .truncate()
-                .font_family(metrics::MONO_FONT)
+                .font_family(metrics::mono_font())
                 .text_size(px(11.5))
                 .text_color(text_primary())
                 .child(url),

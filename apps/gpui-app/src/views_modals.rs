@@ -30,14 +30,14 @@ impl LiteConnectGpuiApp {
                         .justify_between()
                         .child(
                             div()
-                                .font_family(metrics::MONO_FONT)
+                                .font_family(metrics::mono_font())
                                 .text_size(px(13.0))
                                 .text_color(text_primary())
                                 .child(format!("在线编辑 · {}", ed.path)),
                         )
                         .child(
                             div()
-                                .font_family(metrics::MONO_FONT)
+                                .font_family(metrics::mono_font())
                                 .text_size(px(10.5))
                                 .text_color(text_secondary())
                                 .child(format!(
@@ -401,7 +401,7 @@ impl LiteConnectGpuiApp {
                         .bg(bg_secondary())
                         .border_1()
                         .border_color(border_subtle())
-                        .font_family(metrics::MONO_FONT)
+                        .font_family(metrics::mono_font())
                         .text_size(px(metrics::CAPTION))
                         .when_some(pending.existing_fingerprint.clone(), |d, old_fp| {
                             d.child(
