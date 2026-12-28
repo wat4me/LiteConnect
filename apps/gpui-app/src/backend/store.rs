@@ -2124,4 +2124,16 @@ mod tests {
         let (_, remaining) = load_knowledge_state_in_db(&db, &scope);
         assert!(remaining.is_empty());
     }
+
+    #[test]
+    fn parses_and_serializes_electron_knowledge_modes() {
+        assert_eq!(AiKnowledgeMode::from_str_lossy("readonly"), AiKnowledgeMode::Read);
+        assert_eq!(AiKnowledgeMode::from_str_lossy("read"), AiKnowledgeMode::Read);
+        assert_eq!(AiKnowledgeMode::from_str_lossy("readwrite"), AiKnowledgeMode::ReadWrite);
+        assert_eq!(AiKnowledgeMode::from_str_lossy("read-write"), AiKnowledgeMode::ReadWrite);
+        assert_eq!(AiKnowledgeMode::from_str_lossy("off"), AiKnowledgeMode::Off);
+        assert_eq!(AiKnowledgeMode::Read.as_str(), "readonly");
+        assert_eq!(AiKnowledgeMode::ReadWrite.as_str(), "readwrite");
+        assert_eq!(AiKnowledgeMode::Off.as_str(), "off");
+    }
 }

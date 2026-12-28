@@ -809,6 +809,7 @@ impl LiteConnectGpuiApp {
         let (inputs, subs) = crate::inputs::init_inputs(&app, window, cx);
         app.inputs = inputs;
         app.input_subs = subs;
+        app.refresh_ai_knowledge();
         app
     }
 
@@ -2328,6 +2329,7 @@ impl LiteConnectGpuiApp {
         self.ai_show_archived = false;
         self.ai_show_threads = false;
         self.ai_confirm_exec_key = None;
+        self.refresh_ai_knowledge();
     }
 
     pub(crate) fn switch_ai_thread(&mut self, scope_id: String, thread_id: String) {
@@ -2371,6 +2373,7 @@ impl LiteConnectGpuiApp {
         self.ai_messages_scroll.scroll_to_item(last_vis);
         self.ai_show_threads = false;
         self.ai_confirm_exec_key = None;
+        self.refresh_ai_knowledge();
     }
 
     pub(crate) fn toggle_pin_ai_thread(&mut self, scope_id: &str, thread_id: &str) {
@@ -2432,6 +2435,7 @@ impl LiteConnectGpuiApp {
                 self.ai_messages.clear();
                 self.new_ai_thread();
             }
+            self.refresh_ai_knowledge();
         }
     }
 
@@ -3939,6 +3943,7 @@ impl LiteConnectGpuiApp {
             .backend
             .ensure_ai_scope_for_hosts(std::slice::from_ref(&conn_id), &self.connections);
         if self.ai_active_scope_id == scope_id {
+            self.refresh_ai_knowledge();
             return;
         }
         if let Some(existing) = self
@@ -3952,6 +3957,7 @@ impl LiteConnectGpuiApp {
             self.ai_workspace_hosts = vec![conn_id];
             self.new_ai_thread();
         }
+        self.refresh_ai_knowledge();
     }
 
     fn toggle_panel(&mut self, idx: usize, panel: DockPanel) {

@@ -103,8 +103,8 @@ impl AiKnowledgeMode {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Off => "off",
-            Self::Read => "read",
-            Self::ReadWrite => "read-write",
+            Self::Read => "readonly",
+            Self::ReadWrite => "readwrite",
         }
     }
 
@@ -118,8 +118,8 @@ impl AiKnowledgeMode {
 
     pub fn from_str_lossy(s: &str) -> Self {
         match s {
-            "read" => Self::Read,
-            "read-write" => Self::ReadWrite,
+            "readonly" | "read" => Self::Read,
+            "readwrite" | "read-write" => Self::ReadWrite,
             _ => Self::Off,
         }
     }
