@@ -1,6 +1,6 @@
 use crate::decode::decode_mysql_rows;
 use crate::sql_util::{
-    build_order_clause, build_where_clause, format_sql_value, looks_like_result_query,
+    build_order_clause, build_where_clause, format_sql_value_for, looks_like_result_query,
     quote_mysql_ident,
 };
 use crate::types::{
@@ -328,7 +328,10 @@ pub async fn insert_row(
         quote_mysql_ident(table)
     );
     let cols: Vec<String> = values.keys().map(|k| quote_mysql_ident(k)).collect();
-    let vals: Vec<String> = values.values().map(format_sql_value).collect();
+    let vals: Vec<String> = values
+        .values()
+        .map(|v| format_sql_value_for(DbEngine::Mysql, v))
+        .collect();
     let sql = format!("INSERT INTO {fq} ({}) VALUES ({})", cols.join(", "), vals.join(", "));
     let done = sqlx::query(&sql)
         .execute(pool)
@@ -357,7 +360,13 @@ pub async fn update_row(
     );
     let sets: Vec<String> = updates
         .iter()
-        .map(|(k, v)| format!("{} = {}", quote_mysql_ident(k), format_sql_value(v)))
+        .map(|(k, v)| {
+            format!(
+                "{} = {}",
+                quote_mysql_ident(k),
+                format_sql_value_for(DbEngine::Mysql, v)
+            )
+        })
         .collect();
     let preds: Vec<String> = pk_values
         .iter()
@@ -366,7 +375,7 @@ pub async fn update_row(
             if v.is_null() {
                 format!("{col} IS NULL")
             } else {
-                format!("{col} = {}", format_sql_value(v))
+                format!("{col} = {}", format_sql_value_for(DbEngine::Mysql, v))
             }
         })
         .collect();
@@ -408,7 +417,7 @@ pub async fn delete_rows(
                 if v.is_null() {
                     format!("{col} IS NULL")
                 } else {
-                    format!("{col} = {}", format_sql_value(v))
+                    format!("{col} = {}", format_sql_value_for(DbEngine::Mysql, v))
                 }
             })
             .collect();

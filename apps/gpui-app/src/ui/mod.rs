@@ -67,7 +67,8 @@ fn scrollbar_geometry(
 ) -> ScrollbarMetrics {
     let track_top = f32::from(bounds.top()) + 4.0;
     let track_h = (f32::from(bounds.size.height) - 8.0).max(1.0);
-    let thumb_h = (thumb_fraction * track_h).clamp(28.0, track_h);
+    let min_thumb = 28.0_f32.min(track_h);
+    let thumb_h = (thumb_fraction * track_h).clamp(min_thumb, track_h);
     let scrollable_track = (track_h - thumb_h).max(1.0);
     let thumb_y = track_top + position_ratio.clamp(0.0, 1.0) * scrollable_track;
     ScrollbarMetrics {

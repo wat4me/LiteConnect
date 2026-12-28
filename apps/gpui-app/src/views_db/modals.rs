@@ -1,6 +1,6 @@
 use super::{
-    DbCellContextMenu, DbConfirmDropModal, DbCreateDbModal, DbModalTab, DbNavContextMenu,
-    DbTablePanel, DropTargetKind, engine_label, is_system_database,
+    DbCellContextMenu, DbConfirmDropModal, DbCreateDbModal, DbDangerousSqlModal, DbModalTab,
+    DbNavContextMenu, DbTablePanel, DropTargetKind, engine_label, is_system_database,
 };
 use crate::app::LiteConnectGpuiApp;
 use crate::inputs::InputId;
@@ -782,6 +782,71 @@ impl LiteConnectGpuiApp {
         )
     }
 
+    pub(super) fn render_db_dangerous_sql_modal(
+        &self,
+        m: &DbDangerousSqlModal,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let _ = self;
+        let sql_preview: String = m.sql.chars().take(240).collect();
+        let sql_exec = m.sql.clone();
+        let is_explain = m.is_explain;
+        modal_backdrop("db-danger-backdrop").child(
+            modal_card(
+                "db-danger-card",
+                "db-danger-close",
+                460.0,
+                "确认执行高危 SQL",
+                cx.listener(|this, _, _, cx| {
+                    this.db_ui.dangerous_sql_modal = None;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(danger())
+                    .child("检测到 DROP / TRUNCATE / ALTER 或无 WHERE 的 DELETE/UPDATE 语句，是否继续执行？"),
+            )
+            .child(
+                div()
+                    .p(px(8.0))
+                    .rounded(px(6.0))
+                    .bg(bg_primary())
+                    .border_1()
+                    .border_color(border_subtle())
+                    .font_family(metrics::mono_font())
+                    .text_size(px(11.5))
+                    .text_color(text_primary())
+                    .child(sql_preview),
+            )
+            .child(
+                modal_footer().child(div()).child(
+                    div()
+                        .flex()
+                        .gap(px(8.0))
+                        .child(
+                            Button::new("db-danger-cancel", "取消")
+                                .variant(ButtonVariant::Ghost)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.db_ui.dangerous_sql_modal = None;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("db-danger-ok", "确认执行")
+                                .variant(ButtonVariant::Danger)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.db_ui.dangerous_sql_modal = None;
+                                    this.execute_sql_dispatch(sql_exec.clone(), is_explain);
+                                    cx.notify();
+                                })),
+                        ),
+                ),
+            ),
+        )
+    }
+
     pub(super) fn render_db_drop_confirm_modal(
         &self,
         m: &DbConfirmDropModal,
@@ -912,9 +977,7 @@ impl LiteConnectGpuiApp {
                 let eng = conn.engine;
                 let host_str = format!("{}:{}", conn.host, conn.resolved_port());
                 let cfg_edit = conn.clone();
-                let mut cfg_dup = conn.clone();
-                cfg_dup.id = uuid::Uuid::new_v4().to_string();
-                cfg_dup.name = format!("{} (副本)", conn.name);
+                let cid_dup = conn.id.clone();
 
                 let mut c = menu_container("db-ctx-conn", 220.0, viewport)
                     .child(menu_header(conn.name.clone()));
@@ -1008,9 +1071,14 @@ impl LiteConnectGpuiApp {
                         false,
                         cx.listener(move |this, _, _, cx| {
                             this.db_ui.nav_menu = None;
-                            if this.backend.save_db_connection(&cfg_dup).is_ok() {
-                                this.db_ui.connections = this.backend.list_db_connections();
-                                "已复制数据库连接配置".clone_into(&mut this.status_line);
+                            match this.backend.duplicate_db_connection(&cid_dup) {
+                                Ok(_) => {
+                                    this.db_ui.connections = this.backend.list_db_connections();
+                                    "已复制数据库连接配置".clone_into(&mut this.status_line);
+                                }
+                                Err(err) => {
+                                    this.status_line = format!("复制数据库连接失败: {err}");
+                                }
                             }
                             cx.notify();
                         }),
@@ -1194,7 +1262,9 @@ impl LiteConnectGpuiApp {
                     DbEngine::Mysql => format!("DESCRIBE {qualified};"),
                     DbEngine::Postgres | DbEngine::Oracle => {
                         let (s, t) = split_pg_table(&table.name);
-                        format!("SELECT column_name, data_type, is_nullable FROM information_schema.columns WHERE table_schema = '{s}' AND table_name = '{t}';")
+                        let qs = lc_db::sql_util::quote_sql_literal_for(engine, s);
+                        let qt = lc_db::sql_util::quote_sql_literal_for(engine, t);
+                        format!("SELECT column_name, data_type, is_nullable FROM information_schema.columns WHERE table_schema = {qs} AND table_name = {qt};")
                     }
                 };
                 let cid_d = connection_id.clone();

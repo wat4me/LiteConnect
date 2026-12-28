@@ -15,7 +15,10 @@ const X11_START_COOLDOWN: Duration = Duration::from_secs(120);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct X11AuthPair {
     pub remote_cookie: [u8; 16],
-    pub local_cookie: [u8; 16],
+    /// If `Some(local_cookie)`, rewrites the incoming auth cookie to `local_cookie`.
+    /// If `None`, verifies `remote_cookie` and strips auth bytes (for custom X11 servers
+    /// without matching local authority cookies).
+    pub local_cookie: Option<[u8; 16]>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -198,7 +201,14 @@ pub fn rewrite_x11_setup_prefix(
         return Err("Invalid X11 session cookie");
     }
     let mut out = packet.to_vec();
-    out[cookie_off..cookie_off + data_len].copy_from_slice(&auth.local_cookie);
+    if let Some(local_cookie) = auth.local_cookie {
+        out[cookie_off..cookie_off + data_len].copy_from_slice(&local_cookie);
+    } else {
+        // Verified remote_cookie; strip auth name/data for custom target.
+        out[6..8].copy_from_slice(&0u16.to_le_bytes());
+        out[8..10].copy_from_slice(&0u16.to_le_bytes());
+        out.drain(12..total);
+    }
     Ok(Some(out))
 }
 
@@ -489,7 +499,7 @@ pub async fn prepare_x11_target(
                         remote_cookie_hex: encode_cookie_hex(&remote_cookie),
                         auth_rewrite: Some(X11AuthPair {
                             remote_cookie,
-                            local_cookie: managed.local_cookie,
+                            local_cookie: Some(managed.local_cookie),
                         }),
                         executable_path: Some(managed.executable_path),
                     })
@@ -511,7 +521,10 @@ pub async fn prepare_x11_target(
                     port,
                     display: display_num,
                     remote_cookie_hex: encode_cookie_hex(&remote_cookie),
-                    auth_rewrite: None,
+                    auth_rewrite: Some(X11AuthPair {
+                        remote_cookie,
+                        local_cookie: None,
+                    }),
                     executable_path: None,
                 })
             } else {
@@ -567,7 +580,7 @@ mod tests {
         let local = [0x33u8; 16];
         let auth = X11AuthPair {
             remote_cookie: remote,
-            local_cookie: local,
+            local_cookie: Some(local),
         };
 
         // Little-endian setup + trailing payload

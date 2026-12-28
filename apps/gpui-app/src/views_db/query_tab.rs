@@ -166,6 +166,7 @@ impl LiteConnectGpuiApp {
         let qid_cancel = tab.query_id.clone();
         let is_saved = tab.saved_query_id.is_some();
 
+        let is_loading = tab.loading;
         div()
             .flex()
             .items_center()
@@ -232,12 +233,14 @@ impl LiteConnectGpuiApp {
                             .into_any_element()
                     })
                     .child(
-                        pill_btn("db-q-explain-btn", "EXPLAIN", false).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.execute_explain_sql();
-                                cx.notify();
-                            },
-                        )),
+                        pill_btn("db-q-explain-btn", "EXPLAIN", false)
+                            .when(is_loading, |d| d.opacity(0.45))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if !is_loading {
+                                    this.execute_explain_sql();
+                                    cx.notify();
+                                }
+                            })),
                     )
                     .child(div().h(px(14.0)).w(px(1.0)).bg(border_subtle()))
                     .child(

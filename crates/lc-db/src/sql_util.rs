@@ -15,13 +15,28 @@ pub fn split_pg_table(table: &str) -> (&str, &str) {
     table.split_once('.').unwrap_or(("public", table))
 }
 
-/// Escapes a SQL single-quoted string literal safely.
+/// Escapes a SQL single-quoted string literal safely (ANSI standard: doubles `'`).
 pub fn quote_sql_literal(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 
-/// Formats a JSON cell value into a SQL literal expression.
-pub fn format_sql_value(value: &serde_json::Value) -> String {
+/// Escapes a SQL single-quoted string literal for the target database engine.
+/// For `MySQL` (default `NO_BACKSLASH_ESCAPES=OFF`), also escapes `\` and `\0`.
+pub fn quote_sql_literal_for(engine: DbEngine, value: &str) -> String {
+    match engine {
+        DbEngine::Mysql => {
+            let escaped = value
+                .replace('\\', "\\\\")
+                .replace('\'', "''")
+                .replace('\0', "\\0");
+            format!("'{escaped}'")
+        }
+        DbEngine::Postgres | DbEngine::Oracle => quote_sql_literal(value),
+    }
+}
+
+/// Formats a JSON cell value into a SQL literal expression for `engine`.
+pub fn format_sql_value_for(engine: DbEngine, value: &serde_json::Value) -> String {
     match value {
         serde_json::Value::Null => "NULL".to_owned(),
         serde_json::Value::Bool(b) => {
@@ -32,9 +47,14 @@ pub fn format_sql_value(value: &serde_json::Value) -> String {
             }
         }
         serde_json::Value::Number(n) => n.to_string(),
-        serde_json::Value::String(s) => quote_sql_literal(s),
-        other => quote_sql_literal(&other.to_string()),
+        serde_json::Value::String(s) => quote_sql_literal_for(engine, s),
+        other => quote_sql_literal_for(engine, &other.to_string()),
     }
+}
+
+/// Formats a JSON cell value into a SQL literal expression (ANSI quoting).
+pub fn format_sql_value(value: &serde_json::Value) -> String {
+    format_sql_value_for(DbEngine::Postgres, value)
 }
 
 /// Splits a SQL script into `(1-based start_line, trimmed_statement)` pairs,
@@ -226,28 +246,132 @@ fn strip_leading_sql_comments(sql: &str) -> &str {
     }
 }
 
-/// Returns true if the SQL statement appears to be read-only.
+/// Returns true if every SQL statement in `sql` is strictly read-only.
 pub fn is_read_only_sql(sql: &str) -> bool {
-    let trimmed = strip_leading_sql_comments(sql).trim_start_matches('(');
-    let first = trimmed
-        .split_whitespace()
-        .next()
-        .unwrap_or_default()
-        .to_ascii_uppercase();
-    match first.as_str() {
-        "SELECT" | "SHOW" | "DESCRIBE" | "DESC" | "EXPLAIN" | "TABLE" | "VALUES" => true,
-        "WITH" => {
-            let upper = trimmed.to_ascii_uppercase();
-            !upper.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').any(|tok| {
-                matches!(
-                    tok,
-                    "INSERT" | "UPDATE" | "DELETE" | "REPLACE" | "MERGE" | "DROP" | "ALTER"
-                        | "CREATE" | "TRUNCATE"
-                )
-            })
+    let stmts = split_sql_statements(sql);
+    if stmts.is_empty() {
+        return false;
+    }
+    stmts.iter().all(|(_, stmt)| is_single_statement_read_only(stmt))
+}
+
+fn sql_keywords(stmt: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut cur = String::new();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut in_backtick = false;
+    let mut chars = stmt.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if in_single {
+            if ch == '\\' {
+                let _ = chars.next();
+            } else if ch == '\'' {
+                if chars.peek() == Some(&'\'') {
+                    let _ = chars.next();
+                } else {
+                    in_single = false;
+                }
+            }
+            continue;
         }
+        if in_double {
+            if ch == '"' {
+                if chars.peek() == Some(&'"') {
+                    let _ = chars.next();
+                } else {
+                    in_double = false;
+                }
+            }
+            continue;
+        }
+        if in_backtick {
+            if ch == '`' {
+                if chars.peek() == Some(&'`') {
+                    let _ = chars.next();
+                } else {
+                    in_backtick = false;
+                }
+            }
+            continue;
+        }
+        match ch {
+            '\'' => in_single = true,
+            '"' => in_double = true,
+            '`' => in_backtick = true,
+            c if c.is_ascii_alphanumeric() || c == '_' => cur.push(c.to_ascii_uppercase()),
+            _ => {
+                if !cur.is_empty() {
+                    tokens.push(std::mem::take(&mut cur));
+                }
+            }
+        }
+    }
+    if !cur.is_empty() {
+        tokens.push(cur);
+    }
+    tokens
+}
+
+fn has_mutating_keyword(tokens: &[String]) -> bool {
+    tokens.iter().any(|tok| {
+        matches!(
+            tok.as_str(),
+            "INSERT"
+                | "UPDATE"
+                | "DELETE"
+                | "REPLACE"
+                | "MERGE"
+                | "DROP"
+                | "ALTER"
+                | "CREATE"
+                | "TRUNCATE"
+                | "CALL"
+                | "COPY"
+                | "DO"
+                | "GRANT"
+                | "REVOKE"
+                | "SET"
+                | "LOCK"
+        )
+    })
+}
+
+fn is_single_statement_read_only(sql: &str) -> bool {
+    let trimmed = strip_leading_sql_comments(sql).trim_start_matches('(');
+    let tokens = sql_keywords(trimmed);
+    let Some(first) = tokens.first().map(String::as_str) else {
+        return false;
+    };
+    let has_select_into = first == "SELECT"
+        && tokens.windows(2).any(|w| {
+            w[0] == "INTO"
+                || (w[0] == "FOR" && matches!(w[1].as_str(), "UPDATE" | "SHARE"))
+        });
+    match first {
+        "SHOW" | "DESCRIBE" | "DESC" | "TABLE" | "VALUES" => true,
+        "SELECT" => !has_select_into,
+        "EXPLAIN" => {
+            !tokens.iter().any(|t| t == "ANALYZE") && !has_mutating_keyword(&tokens[1..])
+        }
+        "WITH" => !has_mutating_keyword(&tokens[1..]),
         _ => false,
     }
+}
+
+/// Returns true if `sql` contains a potentially destructive or bulk-mutating statement.
+pub fn is_dangerous_sql(sql: &str) -> bool {
+    split_sql_statements(sql).iter().any(|(_, stmt)| {
+        let tokens = sql_keywords(strip_leading_sql_comments(stmt));
+        let Some(first) = tokens.first().map(String::as_str) else {
+            return false;
+        };
+        match first {
+            "DROP" | "TRUNCATE" | "ALTER" => true,
+            "DELETE" | "UPDATE" => !tokens.iter().any(|t| t == "WHERE"),
+            _ => false,
+        }
+    })
 }
 
 /// Builds a safe WHERE clause from structured column filters + optional raw user WHERE expression.
@@ -284,13 +408,13 @@ fn format_filter(engine: DbEngine, filter: &DbColumnFilter) -> Option<String> {
     };
     let val = filter.value.as_deref().unwrap_or_default();
     match filter.op.as_str() {
-        "eq" => Some(format!("{col} = {}", quote_sql_literal(val))),
-        "ne" => Some(format!("{col} <> {}", quote_sql_literal(val))),
-        "like" => Some(format!("{col} LIKE {}", quote_sql_literal(val))),
-        "gt" => Some(format!("{col} > {}", quote_sql_literal(val))),
-        "lt" => Some(format!("{col} < {}", quote_sql_literal(val))),
-        "gte" => Some(format!("{col} >= {}", quote_sql_literal(val))),
-        "lte" => Some(format!("{col} <= {}", quote_sql_literal(val))),
+        "eq" => Some(format!("{col} = {}", quote_sql_literal_for(engine, val))),
+        "ne" => Some(format!("{col} <> {}", quote_sql_literal_for(engine, val))),
+        "like" => Some(format!("{col} LIKE {}", quote_sql_literal_for(engine, val))),
+        "gt" => Some(format!("{col} > {}", quote_sql_literal_for(engine, val))),
+        "lt" => Some(format!("{col} < {}", quote_sql_literal_for(engine, val))),
+        "gte" => Some(format!("{col} >= {}", quote_sql_literal_for(engine, val))),
+        "lte" => Some(format!("{col} <= {}", quote_sql_literal_for(engine, val))),
         "is_null" => Some(format!("{col} IS NULL")),
         "is_not_null" => Some(format!("{col} IS NOT NULL")),
         _ => None,
@@ -407,8 +531,27 @@ mod tests {
         assert!(is_read_only_sql("EXPLAIN SELECT 1"));
         assert!(is_read_only_sql("WITH cte AS (SELECT 1) SELECT * FROM cte"));
         assert!(!is_read_only_sql("WITH cte AS (SELECT 1) DELETE FROM users"));
+        assert!(!is_read_only_sql("SELECT 1; DELETE FROM users;"));
+        assert!(!is_read_only_sql("EXPLAIN ANALYZE DELETE FROM users"));
+        assert!(!is_read_only_sql("SELECT * INTO OUTFILE '/tmp/x' FROM users"));
+        assert!(!is_read_only_sql("SELECT * FROM users FOR UPDATE"));
         assert!(!is_read_only_sql("UPDATE users SET a = 1"));
         assert!(!is_read_only_sql("INSERT INTO users VALUES (1)"));
         assert!(!is_read_only_sql("DROP TABLE users"));
+        assert!(is_dangerous_sql("DROP TABLE users"));
+        assert!(is_dangerous_sql("DELETE FROM users"));
+        assert!(!is_dangerous_sql("DELETE FROM users WHERE id = 1"));
+        assert_eq!(
+            quote_sql_literal_for(DbEngine::Mysql, r"C:\temp\a'b"),
+            r"'C:\\temp\\a''b'"
+        );
+        assert_eq!(
+            quote_sql_literal_for(DbEngine::Mysql, "\\' OR 1=1 -- "),
+            r"'\\'' OR 1=1 -- '"
+        );
+        assert_eq!(
+            quote_sql_literal_for(DbEngine::Mysql, "a\0b"),
+            r"'a\0b'"
+        );
     }
 }

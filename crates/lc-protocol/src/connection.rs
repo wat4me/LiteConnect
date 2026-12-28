@@ -148,6 +148,10 @@ impl Connection {
         copy.profile.private_key = None;
         copy.profile.jump_password = None;
         copy.profile.jump_private_key = None;
+        copy.encrypted = Some(false);
+        copy.private_key_encrypted = Some(false);
+        copy.jump_password_encrypted = Some(false);
+        copy.jump_private_key_encrypted = Some(false);
         copy.has_private_key = Some(had_private_key || copy.has_private_key.unwrap_or(false));
         copy.has_jump_password = Some(had_jump_password || copy.has_jump_password.unwrap_or(false));
         copy.has_jump_private_key =

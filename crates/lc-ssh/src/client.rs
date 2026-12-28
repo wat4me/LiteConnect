@@ -25,7 +25,7 @@ pub struct SshClientHandler {
     port: u16,
     host_key_store: Arc<dyn HostKeyStore>,
     rejected_host_key: Arc<Mutex<Option<HostKeyReject>>>,
-    x11_target: Option<Arc<X11ForwardTarget>>,
+    x11_target: Arc<Mutex<Option<Arc<X11ForwardTarget>>>>,
 }
 
 impl client::Handler for SshClientHandler {
@@ -67,7 +67,12 @@ impl client::Handler for SshClientHandler {
         reply: client::ChannelOpenHandle,
         _session: &mut client::Session,
     ) -> Result<(), Self::Error> {
-        let Some(target) = self.x11_target.clone() else {
+        let target = self
+            .x11_target
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone());
+        let Some(target) = target else {
             reply
                 .reject(russh::ChannelOpenFailure::AdministrativelyProhibited)
                 .await;
@@ -196,12 +201,13 @@ pub(crate) async fn connect_and_open_pty(
     };
 
     let rejected_host_key: Arc<Mutex<Option<HostKeyReject>>> = Arc::new(Mutex::new(None));
+    let active_x11_target: Arc<Mutex<Option<Arc<X11ForwardTarget>>>> = Arc::new(Mutex::new(None));
     let handler = SshClientHandler {
         host: host.to_owned(),
         port: req.port,
         host_key_store,
         rejected_host_key: Arc::clone(&rejected_host_key),
-        x11_target: x11_target.clone(),
+        x11_target: Arc::clone(&active_x11_target),
     };
 
     let timeout_secs = req
@@ -251,8 +257,8 @@ pub(crate) async fn connect_and_open_pty(
         .await
         .map_err(|err| LcError::Ssh(format!("failed to allocate PTY: {err}")))?;
 
-    if let Some(target) = &x11_target
-        && let Err(err) = channel
+    if let Some(target) = x11_target {
+        match channel
             .request_x11(
                 true,
                 false,
@@ -261,8 +267,16 @@ pub(crate) async fn connect_and_open_pty(
                 0,
             )
             .await
-    {
-        tracing::warn!(%err, "remote server rejected X11 forwarding; continuing plain shell");
+        {
+            Ok(()) => {
+                if let Ok(mut guard) = active_x11_target.lock() {
+                    *guard = Some(target);
+                }
+            }
+            Err(err) => {
+                tracing::warn!(%err, "remote server rejected X11 forwarding; continuing plain shell");
+            }
+        }
     }
 
     channel
@@ -381,7 +395,7 @@ pub async fn diagnose_connection(
         port: req.port,
         host_key_store,
         rejected_host_key: Arc::clone(&rejected_host_key),
-        x11_target: None,
+        x11_target: Arc::new(Mutex::new(None)),
     };
 
     let connect_result = tokio::time::timeout(

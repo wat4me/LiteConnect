@@ -276,6 +276,12 @@ pub struct DbCellContextMenu {
     pub value: Value,
 }
 
+#[derive(Debug, Clone)]
+pub struct DbDangerousSqlModal {
+    pub sql: String,
+    pub is_explain: bool,
+}
+
 #[derive(Debug)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct DbWorkbenchState {
@@ -303,6 +309,7 @@ pub struct DbWorkbenchState {
     pub modal: DbConnectionModal,
     pub create_db_modal: Option<DbCreateDbModal>,
     pub drop_confirm_modal: Option<DbConfirmDropModal>,
+    pub dangerous_sql_modal: Option<DbDangerousSqlModal>,
     pub nav_menu: Option<DbNavContextMenu>,
     pub cell_menu: Option<DbCellContextMenu>,
     pub tab_menu: Option<(String, gpui::Point<gpui::Pixels>)>,
@@ -402,6 +409,7 @@ impl DbWorkbenchState {
             },
             create_db_modal: None,
             drop_confirm_modal: None,
+            dangerous_sql_modal: None,
             nav_menu: None,
             cell_menu: None,
             tab_menu: None,
@@ -1180,6 +1188,9 @@ impl LiteConnectGpuiApp {
         let Some(DbTab::Query(tab)) = self.db_ui.active_tab() else {
             return;
         };
+        if tab.loading {
+            return;
+        }
         let sql = tab.sql.trim().to_owned();
         if sql.is_empty() {
             return;
@@ -1188,43 +1199,23 @@ impl LiteConnectGpuiApp {
             "只读模式下禁止执行写操作 SQL".clone_into(&mut self.status_line);
             return;
         }
-        let cid = tab.connection_id.clone();
-        let tab_id = tab.id.clone();
-        let db = tab.database.clone();
-        let max_rows = tab.max_rows;
-        let timeout_ms = tab.timeout_ms;
-        let tx_id = tab.in_transaction.then(|| tab.id.clone());
-        let Some(live) = self.db_ui.live_sessions.get(&cid) else {
-            "当前连接已断开，请重新连接".clone_into(&mut self.status_line);
+        if self.prefs.db_confirm_dangerous_sql && lc_db::sql_util::is_dangerous_sql(&sql) {
+            self.db_ui.dangerous_sql_modal = Some(DbDangerousSqlModal {
+                sql,
+                is_explain: false,
+            });
             return;
-        };
-        let sid = live.session.session_id.clone();
-        let query_id = Uuid::new_v4().to_string();
-
-        if let Some(q) = self.db_ui.active_query_tab_mut() {
-            q.loading = true;
-            q.error = None;
-            q.query_id = Some(query_id.clone());
-            q.dirty = false;
         }
-        self.backend.run_db_query(
-            tab_id,
-            sid,
-            sql,
-            lc_db::DbQueryOptions {
-                max_rows: Some(max_rows),
-                timeout_ms: Some(timeout_ms),
-                query_id: Some(query_id),
-                database: db,
-                tx_id,
-            },
-        );
+        self.execute_sql_dispatch(sql, false);
     }
 
     pub(crate) fn execute_explain_sql(&mut self) {
         let Some(DbTab::Query(tab)) = self.db_ui.active_tab() else {
             return;
         };
+        if tab.loading {
+            return;
+        }
         let raw = tab.sql.trim().trim_end_matches(';').trim().to_owned();
         if raw.is_empty() {
             "请先输入 SQL 语句".clone_into(&mut self.status_line);
@@ -1239,28 +1230,44 @@ impl LiteConnectGpuiApp {
         } else {
             format!("EXPLAIN {raw}")
         };
+        if tab.read_only && !lc_db::sql_util::is_read_only_sql(&explain_sql) {
+            "只读模式下禁止执行该 EXPLAIN 语句".clone_into(&mut self.status_line);
+            return;
+        }
+        self.execute_sql_dispatch(explain_sql, true);
+    }
+
+    pub(crate) fn execute_sql_dispatch(&mut self, sql: String, is_explain: bool) {
+        let Some(DbTab::Query(tab)) = self.db_ui.active_tab() else {
+            return;
+        };
         let cid = tab.connection_id.clone();
         let tab_id = tab.id.clone();
         let db = tab.database.clone();
+        let max_rows = if is_explain { 500 } else { tab.max_rows };
         let timeout_ms = tab.timeout_ms;
         let tx_id = tab.in_transaction.then(|| tab.id.clone());
         let Some(live) = self.db_ui.live_sessions.get(&cid) else {
-            "当前连接已断开".clone_into(&mut self.status_line);
+            "当前连接已断开，请重新连接".clone_into(&mut self.status_line);
             return;
         };
         let sid = live.session.session_id.clone();
         let query_id = Uuid::new_v4().to_string();
+
         if let Some(q) = self.db_ui.active_query_tab_mut() {
             q.loading = true;
             q.error = None;
             q.query_id = Some(query_id.clone());
+            if !is_explain {
+                q.dirty = false;
+            }
         }
         self.backend.run_db_query(
             tab_id,
             sid,
-            explain_sql,
+            sql,
             lc_db::DbQueryOptions {
-                max_rows: Some(500),
+                max_rows: Some(max_rows),
                 timeout_ms: Some(timeout_ms),
                 query_id: Some(query_id),
                 database: db,
@@ -2413,6 +2420,9 @@ impl LiteConnectGpuiApp {
         }
         if let Some(m) = &self.db_ui.drop_confirm_modal {
             out.push(self.render_db_drop_confirm_modal(m, cx).into_any_element());
+        }
+        if let Some(m) = &self.db_ui.dangerous_sql_modal {
+            out.push(self.render_db_dangerous_sql_modal(m, cx).into_any_element());
         }
         out
     }

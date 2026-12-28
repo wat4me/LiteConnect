@@ -333,8 +333,9 @@ impl TerminalPwdTracker {
             }
             let before_at = &body[..at_idx];
             let user_start = before_at
-                .rfind(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')))
-                .map_or(0, |pos| pos + 1);
+                .char_indices()
+                .rfind(|(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')))
+                .map_or(0, |(pos, ch)| pos + ch.len_utf8());
             let user = &before_at[user_start..];
             if user.is_empty() {
                 continue;
@@ -477,11 +478,10 @@ fn find_osc_terminator(s: &str) -> Option<(usize, usize)> {
 }
 
 fn parse_osc7_uri(uri: &str) -> Option<String> {
-    let rest = if uri.len() >= 7 && uri[..7].eq_ignore_ascii_case("file://") {
-        &uri[7..]
-    } else {
-        return None;
-    };
+    let rest = uri
+        .get(..7)
+        .filter(|p| p.eq_ignore_ascii_case("file://"))
+        .and_then(|_| uri.get(7..))?;
     let slash_idx = rest.find('/')?;
     let encoded_path = &rest[slash_idx..];
     let decoded = percent_decode(encoded_path);
@@ -952,5 +952,31 @@ mod tests {
         assert_eq!(pwd3.as_deref(), Some("/srv/www/app"));
         assert_eq!(tracker.current_pwd(), Some("/srv/www/app"));
         assert_eq!(String::from_utf8_lossy(&vis3), "\r\nroot@host:/# ");
+    }
+
+    #[test]
+    fn handles_non_ascii_prompts_and_multibyte_osc7_without_panicking() {
+        let mut tracker = TerminalPwdTracker::new();
+        tracker.init_home("/root");
+        // Non-ASCII prefix before user@host must advance by ch.len_utf8(), not 1 byte.
+        assert_eq!(
+            tracker.feed_pty_output("❯root@box:/etc# ".as_bytes()).as_deref(),
+            Some("/etc")
+        );
+        assert_eq!(
+            tracker
+                .feed_pty_output("┌──(root@kali)-[/tmp]$ ".as_bytes())
+                .as_deref(),
+            None
+        );
+        // Multi-byte UTF-8 straddling byte 7 of OSC 7 payload must not panic.
+        assert!(tracker.feed_pty_output("\x1b]7;中文路径/test\x07".as_bytes()).is_none());
+        // Valid OSC 7 still parses properly.
+        assert_eq!(
+            tracker
+                .feed_pty_output(b"\x1b]7;file://host/var/log\x07")
+                .as_deref(),
+            Some("/var/log")
+        );
     }
 }

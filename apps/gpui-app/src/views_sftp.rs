@@ -2553,6 +2553,7 @@ impl LiteConnectGpuiApp {
 
         let path_ren = path.clone();
         let name_ren = name;
+        let sid_ren = sid.clone();
         let sid_props = sid.clone();
         let dir_props = parent_dir.clone();
         let delete_sid = sid;
@@ -2568,7 +2569,7 @@ impl LiteConnectGpuiApp {
                 false,
                 cx.listener(move |this, _, window, cx| {
                     this.sftp_context_menu = None;
-                    this.open_sftp_rename(path_ren.clone(), name_ren.clone());
+                    this.open_sftp_rename(sid_ren.clone(), path_ren.clone(), name_ren.clone());
                     this.set_input_value(InputId::SftpRename, name_ren.clone(), cx);
                     this.focus_input(InputId::SftpRename, window, cx);
                     cx.notify();

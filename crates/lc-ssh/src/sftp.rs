@@ -180,7 +180,11 @@ impl SftpClient {
             match self.raw.readdir(handle.clone()).await {
                 Ok(name_pkt) => {
                     for file in name_pkt.files {
-                        if file.filename == "." || file.filename == ".." {
+                        if file.filename == "."
+                            || file.filename == ".."
+                            || file.filename.is_empty()
+                            || file.filename.contains(['/', '\\', '\0'])
+                        {
                             continue;
                         }
                         let full_path = if normalized_dir.is_empty() {
@@ -652,6 +656,17 @@ impl SftpClient {
 
     pub async fn delete_path(&self, remote_path: &str, is_directory: bool) -> LcResult<()> {
         if !is_directory {
+            self.raw
+                .remove(remote_path)
+                .await
+                .map_err(|err| map_sftp_err("remove", err))?;
+            return Ok(());
+        }
+        // Check lstat so deleting a symlink to a directory unlinks the symlink
+        // rather than recursively deleting the target directory's contents.
+        if let Ok(meta) = self.raw.lstat(remote_path).await
+            && meta.attrs.is_symlink()
+        {
             self.raw
                 .remove(remote_path)
                 .await

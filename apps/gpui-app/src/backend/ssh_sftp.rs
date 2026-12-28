@@ -880,13 +880,27 @@ impl GpuiBackend {
         let ssh = self.ssh.clone();
         let transfers = self.transfers.clone();
         let tx = self.ui_tx.clone();
-        let file_name = remote_path
+        let raw_name = remote_path
             .rsplit('/')
             .next()
             .filter(|s| !s.is_empty())
-            .unwrap_or("download.bin")
-            .to_owned();
+            .unwrap_or("download.bin");
+        let file_name = match sanitize_single_filename(raw_name) {
+            Ok(name) => name,
+            Err(err) => {
+                let _ = tx.try_send(UiEvent::SftpError {
+                    message: format!("拒绝不安全的远端文件名: {err}"),
+                });
+                return;
+            }
+        };
         let dest = download_dir.join(&file_name);
+        if !dest.starts_with(download_dir) {
+            let _ = tx.try_send(UiEvent::SftpError {
+                message: "拒绝写入下载目录之外的路径".to_owned(),
+            });
+            return;
+        }
         let transfer_id = format!("dl-{}", uuid::Uuid::new_v4());
         let _ = tx.try_send(UiEvent::TransferStarted {
             id: transfer_id.clone(),
@@ -1015,14 +1029,28 @@ impl GpuiBackend {
         let ssh = self.ssh.clone();
         let transfers = self.transfers.clone();
         let tx = self.ui_tx.clone();
-        let root_name = remote_dir
+        let raw_root_name = remote_dir
             .trim_end_matches('/')
             .rsplit('/')
             .next()
             .filter(|s| !s.is_empty())
-            .unwrap_or("folder")
-            .to_owned();
+            .unwrap_or("folder");
+        let root_name = match sanitize_single_filename(raw_root_name) {
+            Ok(name) => name,
+            Err(err) => {
+                let _ = tx.try_send(UiEvent::SftpError {
+                    message: format!("拒绝不安全的远端目录名: {err}"),
+                });
+                return;
+            }
+        };
         let local_root = local_parent_dir.join(&root_name);
+        if !local_root.starts_with(local_parent_dir) {
+            let _ = tx.try_send(UiEvent::SftpError {
+                message: "拒绝写入目标目录之外的路径".to_owned(),
+            });
+            return;
+        }
 
         self.rt.spawn(async move {
             let Ok(sftp) = ssh.open_sftp(session_id).await else {
@@ -1039,7 +1067,13 @@ impl GpuiBackend {
                     continue;
                 };
                 for entry in entries {
-                    let child_local = cur_local.join(&entry.name);
+                    let Ok(safe_name) = sanitize_single_filename(&entry.name) else {
+                        continue;
+                    };
+                    let child_local = cur_local.join(&safe_name);
+                    if !child_local.starts_with(&local_root) {
+                        continue;
+                    }
                     if entry.is_dir {
                         let _ = std::fs::create_dir_all(&child_local);
                         dirs_to_walk.push((entry.path, child_local));
@@ -1153,6 +1187,17 @@ async fn run_connect(
             });
         }
     }
+}
+
+fn sanitize_single_filename(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        return Err(format!("invalid filename `{raw}`"));
+    }
+    if trimmed.contains(['/', '\\', ':', '\0']) || trimmed.chars().any(char::is_control) {
+        return Err(format!("unsafe characters in filename `{raw}`"));
+    }
+    Ok(trimmed.to_owned())
 }
 
 fn normalize_sftp_path(raw: &str) -> String {

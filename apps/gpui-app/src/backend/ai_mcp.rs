@@ -220,7 +220,10 @@ fn build_ssh_tools(
                 Vec::new(),
             ),
         },
-        AiToolDefinition {
+    ];
+
+    if permission == AiToolPermission::AutoExec {
+        tools.push(AiToolDefinition {
             name: "download_file".to_owned(),
             description: "Download a remote file over SFTP to a local path on the operator's PC.".to_owned(),
             parameters: with_host(
@@ -230,10 +233,7 @@ fn build_ssh_tools(
                 }),
                 vec!["remotePath", "localPath"],
             ),
-        },
-    ];
-
-    if permission == AiToolPermission::AutoExec {
+        });
         tools.push(AiToolDefinition {
             name: "write_file".to_owned(),
             description: "Write UTF-8 text content to a remote file over SFTP on a connected target server.".to_owned(),
@@ -580,6 +580,19 @@ async fn execute_ssh_tool(
             if cmd.is_empty() {
                 return (host_label, "INVALID_ARGUMENTS: command is required".to_owned(), true);
             }
+            if permission == AiToolPermission::ReadOnly {
+                let classification = lc_mcp::classify_bash_command(cmd);
+                if classification.risk != lc_mcp::BashRiskLevel::ReadOnly {
+                    return (
+                        host_label,
+                        format!(
+                            "READONLY_MODE: blocked command classified as {:?} ({})",
+                            classification.risk, classification.reason
+                        ),
+                        true,
+                    );
+                }
+            }
             let timeout_secs = args
                 .get("timeoutSec")
                 .and_then(Value::as_u64)
@@ -727,6 +740,13 @@ async fn execute_ssh_tool(
             }
         }
         "download_file" => {
+            if permission == AiToolPermission::ReadOnly {
+                return (
+                    host_label,
+                    "READONLY_MODE: download_file is disabled in read-only mode".to_owned(),
+                    true,
+                );
+            }
             let remote = args
                 .get("remotePath")
                 .and_then(Value::as_str)
@@ -741,6 +761,17 @@ async fn execute_ssh_tool(
                 return (
                     host_label,
                     "INVALID_ARGUMENTS: remotePath and localPath are required".to_owned(),
+                    true,
+                );
+            }
+            let local_path = std::path::Path::new(local);
+            let has_parent_dir = local_path
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir));
+            if has_parent_dir {
+                return (
+                    host_label,
+                    "INVALID_ARGUMENTS: localPath must not contain '..' traversal".to_owned(),
                     true,
                 );
             }

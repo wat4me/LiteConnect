@@ -96,7 +96,12 @@ pub(crate) const COLOR_TAG_SWATCHES: &[(&str, &str, u32)] = &[
 
 #[derive(Debug, Clone)]
 pub(crate) enum SftpInlineOp {
-    Rename { path: String, value: String },
+    Rename {
+        session_id: SessionId,
+        parent_dir: String,
+        path: String,
+        value: String,
+    },
 }
 
 pub(crate) struct SftpEditorModal {
@@ -1446,6 +1451,7 @@ impl LiteConnectGpuiApp {
                 || self.db_ui.modal.open
                 || self.db_ui.create_db_modal.is_some()
                 || self.db_ui.drop_confirm_modal.is_some()
+                || self.db_ui.dangerous_sql_modal.is_some()
             {
                 self.dismiss_connection_form(window, cx);
                 return;
@@ -1849,6 +1855,10 @@ impl LiteConnectGpuiApp {
     }
 
     pub(crate) fn dismiss_connection_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.db_ui.dangerous_sql_modal.is_some() {
+            self.db_ui.dangerous_sql_modal = None;
+            return;
+        }
         if self.db_ui.drop_confirm_modal.is_some() {
             self.db_ui.drop_confirm_modal = None;
         } else if self.db_ui.create_db_modal.is_some() {
@@ -1973,19 +1983,14 @@ impl LiteConnectGpuiApp {
     }
 
     pub(crate) fn duplicate_connection(&mut self, conn: &Connection) {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(0));
-        let mut copy = conn.clone();
-        copy.profile.id = Uuid::new_v4().to_string();
-        copy.profile.name = format!("{} (副本)", conn.profile.name);
-        copy.created_at = now;
-        copy.updated_at = now;
-        copy.use_count = Some(0);
-        copy.last_connected_at = None;
-        if self.backend.save_connection(&copy).is_ok() {
-            self.connections = self.backend.list_connections();
-            self.status_line = format!("已复制连接 {}", copy.profile.name);
+        match self.backend.duplicate_connection(&conn.profile.id) {
+            Ok(copy) => {
+                self.connections = self.backend.list_connections();
+                self.status_line = format!("已复制连接 {}", copy.profile.name);
+            }
+            Err(err) => {
+                self.status_line = format!("复制连接失败: {err}");
+            }
         }
     }
 
@@ -2808,8 +2813,15 @@ impl LiteConnectGpuiApp {
         }
     }
 
-    pub(crate) fn open_sftp_rename(&mut self, path: String, current_name: String) {
+    pub(crate) fn open_sftp_rename(&mut self, session_id: SessionId, path: String, current_name: String) {
+        let parent_dir = path
+            .rsplit_once('/')
+            .map(|(p, _)| if p.is_empty() { "/" } else { p })
+            .unwrap_or("/")
+            .to_owned();
         self.sftp_inline_op = Some(SftpInlineOp::Rename {
+            session_id,
+            parent_dir,
             path,
             value: current_name,
         });
@@ -2819,13 +2831,14 @@ impl LiteConnectGpuiApp {
         let Some(op) = self.sftp_inline_op.take() else {
             return;
         };
-        if let Some(idx) = self.active_session_idx {
-            let sid = self.sessions[idx].session_id.clone();
-            let dir = self.sessions[idx].sftp_dir.clone();
-            match op {
-                SftpInlineOp::Rename { path, value } => {
-                    self.backend.sftp_rename(sid, dir, path, value);
-                }
+        match op {
+            SftpInlineOp::Rename {
+                session_id,
+                parent_dir,
+                path,
+                value,
+            } => {
+                self.backend.sftp_rename(session_id, parent_dir, path, value);
             }
         }
     }
@@ -2983,63 +2996,108 @@ impl LiteConnectGpuiApp {
                 .as_millis(),
         )
         .unwrap_or(0);
-        let id = self
+        let pk = self.conn_modal.private_key.trim();
+        let conn = if let Some(existing) = self
             .conn_modal
             .editing_id
-            .clone()
-            .unwrap_or_else(|| Uuid::new_v4().to_string());
-        let pk = self.conn_modal.private_key.trim();
-        let conn = Connection {
-            profile: SshConnectProfile {
-                id,
-                name: name.clone(),
-                host,
-                port,
-                username,
-                password: self.conn_modal.password.clone(),
-                keepalive_interval: Some(self.prefs.keepalive_secs),
-                x11_forwarding: self.conn_modal.x11_forwarding.then_some(true),
-                x11_mode: self
-                    .conn_modal
-                    .x11_forwarding
-                    .then_some(self.conn_modal.x11_mode),
-                x11_host: self
-                    .conn_modal
-                    .x11_forwarding
-                    .then(|| "127.0.0.1".to_owned()),
-                x11_display: (self.conn_modal.x11_forwarding
-                    && self.conn_modal.x11_mode == lc_protocol::X11Mode::Custom)
-                    .then_some(self.conn_modal.x11_display),
-                private_key: (!pk.is_empty()).then(|| pk.to_owned()),
-                jump_host: None,
-                jump_port: None,
-                jump_username: None,
-                jump_password: None,
-                jump_private_key: None,
-                use_agent: None,
-                local_forwards: None,
-                remote_forwards: None,
-                dynamic_forwards: None,
-            },
-            encrypted: Some(false),
-            private_key_encrypted: None,
-            jump_password_encrypted: None,
-            jump_private_key_encrypted: None,
-            group: self.conn_modal.group_id.clone(),
-            order: Some(0),
-            note: (!self.conn_modal.note.trim().is_empty())
-                .then(|| self.conn_modal.note.trim().to_owned()),
-            color_tag: (!self.conn_modal.color_tag.is_empty())
-                .then(|| self.conn_modal.color_tag.clone()),
-            pinned: Some(false),
-            use_count: Some(0),
-            last_connected_at: None,
-            has_private_key: Some(!pk.is_empty()),
-            has_jump_password: Some(false),
-            has_jump_private_key: Some(false),
-            created_at: now,
-            updated_at: now,
-            extra: BTreeMap::new(),
+            .as_deref()
+            .and_then(|eid| self.connections.iter().find(|c| c.profile.id == eid))
+        {
+            let mut updated = existing.clone();
+            updated.profile.name.clone_from(&name);
+            updated.profile.host = host;
+            updated.profile.port = port;
+            updated.profile.username = username;
+            updated.profile.password = self.conn_modal.password.clone();
+            updated.profile.x11_forwarding = Some(self.conn_modal.x11_forwarding);
+            updated.profile.x11_mode = Some(if self.conn_modal.x11_forwarding {
+                self.conn_modal.x11_mode
+            } else {
+                lc_protocol::X11Mode::Off
+            });
+            updated.profile.x11_host = self
+                .conn_modal
+                .x11_forwarding
+                .then(|| "127.0.0.1".to_owned());
+            updated.profile.x11_display = (self.conn_modal.x11_forwarding
+                && self.conn_modal.x11_mode == lc_protocol::X11Mode::Custom)
+                .then_some(self.conn_modal.x11_display);
+            if !pk.is_empty() {
+                updated.profile.private_key = Some(pk.to_owned());
+                updated.private_key_encrypted = Some(false);
+                updated.has_private_key = Some(true);
+            } else {
+                updated.profile.private_key = None;
+            }
+            if !self.conn_modal.password.is_empty() {
+                updated.encrypted = Some(false);
+            }
+            updated.group.clone_from(&self.conn_modal.group_id);
+            updated.note = (!self.conn_modal.note.trim().is_empty())
+                .then(|| self.conn_modal.note.trim().to_owned());
+            updated.color_tag = (!self.conn_modal.color_tag.is_empty())
+                .then(|| self.conn_modal.color_tag.clone());
+            updated.updated_at = now;
+            updated
+        } else {
+            let id = self
+                .conn_modal
+                .editing_id
+                .clone()
+                .unwrap_or_else(|| Uuid::new_v4().to_string());
+            Connection {
+                profile: SshConnectProfile {
+                    id,
+                    name: name.clone(),
+                    host,
+                    port,
+                    username,
+                    password: self.conn_modal.password.clone(),
+                    keepalive_interval: Some(self.prefs.keepalive_secs),
+                    x11_forwarding: Some(self.conn_modal.x11_forwarding),
+                    x11_mode: Some(if self.conn_modal.x11_forwarding {
+                        self.conn_modal.x11_mode
+                    } else {
+                        lc_protocol::X11Mode::Off
+                    }),
+                    x11_host: self
+                        .conn_modal
+                        .x11_forwarding
+                        .then(|| "127.0.0.1".to_owned()),
+                    x11_display: (self.conn_modal.x11_forwarding
+                        && self.conn_modal.x11_mode == lc_protocol::X11Mode::Custom)
+                        .then_some(self.conn_modal.x11_display),
+                    private_key: (!pk.is_empty()).then(|| pk.to_owned()),
+                    jump_host: None,
+                    jump_port: None,
+                    jump_username: None,
+                    jump_password: None,
+                    jump_private_key: None,
+                    use_agent: None,
+                    local_forwards: None,
+                    remote_forwards: None,
+                    dynamic_forwards: None,
+                },
+                encrypted: Some(false),
+                private_key_encrypted: None,
+                jump_password_encrypted: None,
+                jump_private_key_encrypted: None,
+                group: self.conn_modal.group_id.clone(),
+                order: Some(0),
+                note: (!self.conn_modal.note.trim().is_empty())
+                    .then(|| self.conn_modal.note.trim().to_owned()),
+                color_tag: (!self.conn_modal.color_tag.is_empty())
+                    .then(|| self.conn_modal.color_tag.clone()),
+                pinned: Some(false),
+                use_count: Some(0),
+                last_connected_at: None,
+                has_private_key: Some(!pk.is_empty()),
+                has_jump_password: Some(false),
+                has_jump_private_key: Some(false),
+                created_at: now,
+                updated_at: now,
+                extra: BTreeMap::new(),
+            }
         };
         match self.backend.save_connection(&conn) {
             Ok(()) => {
@@ -4769,11 +4827,13 @@ impl LiteConnectGpuiApp {
                     if this.split_focus_secondary != is_secondary {
                         this.clear_term_matches();
                     }
-                    let term = &mut this.sessions[sess_idx].terminal;
-                    if event.click_count >= 2 {
-                        term.select_unit(event.position, event.click_count >= 3);
-                    } else {
-                        term.begin_selection(event.position);
+                    if let Some(sess) = this.sessions.get_mut(sess_idx) {
+                        let term = &mut sess.terminal;
+                        if event.click_count >= 2 {
+                            term.select_unit(event.position, event.click_count >= 3);
+                        } else {
+                            term.begin_selection(event.position);
+                        }
                     }
                     this.term_context_menu = None;
                     this.split_focus_secondary = is_secondary;
@@ -4794,9 +4854,8 @@ impl LiteConnectGpuiApp {
             .cursor_text()
             .on_mouse_move(cx.listener(move |this, ev: &gpui::MouseMoveEvent, _, cx| {
                 if ev.dragging()
-                    && this.sessions[sess_idx]
-                        .terminal
-                        .extend_selection(ev.position, true)
+                    && let Some(sess) = this.sessions.get_mut(sess_idx)
+                    && sess.terminal.extend_selection(ev.position, true)
                 {
                     cx.notify();
                 }
@@ -4804,9 +4863,8 @@ impl LiteConnectGpuiApp {
             .on_mouse_up(
                 gpui::MouseButton::Left,
                 cx.listener(move |this, ev: &gpui::MouseUpEvent, _, cx| {
-                    if this.sessions[sess_idx]
-                        .terminal
-                        .extend_selection(ev.position, false)
+                    if let Some(sess) = this.sessions.get_mut(sess_idx)
+                        && sess.terminal.extend_selection(ev.position, false)
                     {
                         cx.notify();
                     }
@@ -4815,27 +4873,25 @@ impl LiteConnectGpuiApp {
             .on_mouse_up_out(
                 gpui::MouseButton::Left,
                 cx.listener(move |this, ev: &gpui::MouseUpEvent, _, cx| {
-                    if this.sessions[sess_idx]
-                        .terminal
-                        .extend_selection(ev.position, false)
+                    if let Some(sess) = this.sessions.get_mut(sess_idx)
+                        && sess.terminal.extend_selection(ev.position, false)
                     {
                         cx.notify();
                     }
                 }),
             )
             .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| {
+                let Some(sess) = this.sessions.get_mut(sess_idx) else {
+                    return;
+                };
                 let dy = match ev.delta {
                     ScrollDelta::Lines(pt) => pt.y,
-                    ScrollDelta::Pixels(pt) => {
-                        f32::from(pt.y) / this.sessions[sess_idx].terminal.line_height()
-                    }
+                    ScrollDelta::Pixels(pt) => f32::from(pt.y) / sess.terminal.line_height(),
                 };
                 #[allow(clippy::cast_possible_truncation)]
                 let lines = (dy * 3.0).round() as isize;
-                if lines != 0
-                    && let Some(s) = this.sessions.get_mut(sess_idx)
-                {
-                    s.terminal.scroll_lines(lines);
+                if lines != 0 {
+                    sess.terminal.scroll_lines(lines);
                     cx.notify();
                 }
             }))
@@ -4893,8 +4949,10 @@ impl LiteConnectGpuiApp {
                         .justify_center()
                         .bg(gpui::Hsla::from(bg_primary()).alpha(0.72))
                         .cursor_default()
+                        .occlude()
                         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_mouse_down(gpui::MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                        .on_mouse_up(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(
                             div()
                                 .flex()
@@ -4952,6 +5010,7 @@ impl LiteConnectGpuiApp {
                                                     .cursor_pointer()
                                                     .hover(|s| s.opacity(0.9))
                                                     .on_click(cx.listener(move |this, _, _, cx| {
+                                                        cx.stop_propagation();
                                                         this.reconnect_terminal(sess_idx);
                                                         cx.notify();
                                                     }))
@@ -4972,6 +5031,7 @@ impl LiteConnectGpuiApp {
                                                 .cursor_pointer()
                                                 .hover(|s| s.bg(bg_hover()))
                                                 .on_click(cx.listener(move |this, _, _, cx| {
+                                                    cx.stop_propagation();
                                                     this.close_session(sess_idx);
                                                     cx.notify();
                                                 }))

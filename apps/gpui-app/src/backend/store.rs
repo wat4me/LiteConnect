@@ -732,6 +732,25 @@ impl GpuiBackend {
         db.save_connection_sealed(conn, self.secrets.as_ref())
     }
 
+    pub fn duplicate_connection(&self, source_id: &str) -> LcResult<Connection> {
+        let db = self
+            .db
+            .lock()
+            .map_err(|_| LcError::Internal("db lock poisoned".to_owned()))?;
+        let mut copy: Connection = db
+            .get_document(lc_store::Collections::SSH_CONNECTIONS, source_id)?
+            .ok_or_else(|| LcError::NotFound(format!("connection {source_id} not found")))?;
+        let now = epoch_ms_now();
+        copy.profile.id = Uuid::new_v4().to_string();
+        copy.profile.name = format!("{} (副本)", copy.profile.name);
+        copy.created_at = now;
+        copy.updated_at = now;
+        copy.use_count = Some(0);
+        copy.last_connected_at = None;
+        db.save_connection(&copy)?;
+        Ok(copy.redacted_for_list())
+    }
+
     pub fn toggle_pin(&self, conn: &Connection) -> LcResult<()> {
         let mut next = conn.clone();
         next.pinned = Some(!conn.pinned.unwrap_or(false));
@@ -1142,11 +1161,7 @@ impl GpuiBackend {
             .get("ai")
             .cloned()
             .filter(Value::is_object)
-            .or_else(|| {
-                db.get_ai_settings_unsealed(self.secrets.as_ref())
-                    .ok()
-                    .flatten()
-            })
+            .or_else(|| db.get_singleton::<Value>("ai-settings").ok().flatten())
             .unwrap_or_else(|| {
                 json!({
                     "activeProviderId": "default",
@@ -1163,14 +1178,8 @@ impl GpuiBackend {
                 .map(str::to_owned);
             obj.insert("activeModel".to_owned(), Value::String(model_id.to_owned()));
             let api_key_plain = profile.api_key.trim();
-            let (stored_key, is_enc) = if api_key_plain.is_empty() {
-                (String::new(), false)
-            } else {
-                match self.secrets.encrypt(api_key_plain) {
-                    Ok(cipher) => (cipher, true),
-                    Err(_) => (api_key_plain.to_owned(), false),
-                }
-            };
+            let sealed_key = lc_store::seal_secret(api_key_plain, self.secrets.as_ref())?;
+            let (stored_key, is_enc) = (sealed_key.value, sealed_key.encrypted);
             let providers = obj.entry("providers").or_insert_with(|| json!([]));
             if let Some(arr) = providers.as_array_mut() {
                 let target_idx = active_id
@@ -1655,6 +1664,34 @@ impl GpuiBackend {
             .map_err(|_| LcError::Internal("db lock poisoned".to_owned()))?;
         let _ = db.save_db_connection_sealed(&val, self.secrets.as_ref())?;
         Ok(())
+    }
+
+    pub fn duplicate_db_connection(&self, source_id: &str) -> LcResult<DbConnectionConfig> {
+        let db = self
+            .db
+            .lock()
+            .map_err(|_| LcError::Internal("db lock poisoned".to_owned()))?;
+        let mut raw: Value = db
+            .get_document(lc_store::Collections::DB_CONNECTIONS, source_id)?
+            .ok_or_else(|| LcError::NotFound(format!("db connection {source_id} not found")))?;
+        let new_id = Uuid::new_v4().to_string();
+        let new_name = raw
+            .get("name")
+            .and_then(Value::as_str)
+            .map_or_else(|| "数据库 (副本)".to_owned(), |n| format!("{n} (副本)"));
+        let order = raw.get("order").and_then(Value::as_i64).unwrap_or(0);
+        if let Some(obj) = raw.as_object_mut() {
+            obj.insert("id".to_owned(), Value::String(new_id.clone()));
+            obj.insert("name".to_owned(), Value::String(new_name));
+            obj.insert("updatedAt".to_owned(), Value::from(epoch_ms_now()));
+        }
+        db.set_document(lc_store::Collections::DB_CONNECTIONS, &new_id, &raw, order)?;
+        if let Some(obj) = raw.as_object_mut() {
+            obj.insert("password".to_owned(), Value::String(String::new()));
+            obj.insert("encrypted".to_owned(), Value::Bool(false));
+        }
+        serde_json::from_value(raw)
+            .map_err(|err| LcError::Internal(format!("复制数据库配置解析失败: {err}")))
     }
 
     pub fn delete_db_connection(&self, id: &str) -> LcResult<bool> {

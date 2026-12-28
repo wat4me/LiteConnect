@@ -314,10 +314,12 @@ impl AppDatabase {
         {
             sealed.profile.password.clone_from(&prev.profile.password);
             sealed.encrypted = prev.encrypted;
-        } else if !sealed.profile.password.is_empty() && sealed.encrypted != Some(true) {
+        } else if !sealed.profile.password.is_empty() {
             let res = seal_secret(&sealed.profile.password, protector)?;
             sealed.profile.password = res.value;
             sealed.encrypted = Some(res.encrypted);
+        } else {
+            sealed.encrypted = Some(false);
         }
 
         if sealed.profile.private_key.is_none()
@@ -336,12 +338,13 @@ impl AppDatabase {
             sealed.has_private_key = Some(true);
         } else if let Some(pk) = sealed.profile.private_key.as_deref()
             && !pk.is_empty()
-            && sealed.private_key_encrypted != Some(true)
         {
             let res = seal_secret(pk, protector)?;
             sealed.profile.private_key = Some(res.value);
             sealed.private_key_encrypted = Some(res.encrypted);
             sealed.has_private_key = Some(true);
+        } else {
+            sealed.private_key_encrypted = Some(false);
         }
 
         if sealed.profile.jump_password.is_none()
@@ -360,12 +363,13 @@ impl AppDatabase {
             sealed.has_jump_password = Some(true);
         } else if let Some(jp) = sealed.profile.jump_password.as_deref()
             && !jp.is_empty()
-            && sealed.jump_password_encrypted != Some(true)
         {
             let res = seal_secret(jp, protector)?;
             sealed.profile.jump_password = Some(res.value);
             sealed.jump_password_encrypted = Some(res.encrypted);
             sealed.has_jump_password = Some(true);
+        } else {
+            sealed.jump_password_encrypted = Some(false);
         }
 
         if sealed.profile.jump_private_key.is_none()
@@ -384,12 +388,13 @@ impl AppDatabase {
             sealed.has_jump_private_key = Some(true);
         } else if let Some(jpk) = sealed.profile.jump_private_key.as_deref()
             && !jpk.is_empty()
-            && sealed.jump_private_key_encrypted != Some(true)
         {
             let res = seal_secret(jpk, protector)?;
             sealed.profile.jump_private_key = Some(res.value);
             sealed.jump_private_key_encrypted = Some(res.encrypted);
             sealed.has_jump_private_key = Some(true);
+        } else {
+            sealed.jump_private_key_encrypted = Some(false);
         }
 
         self.save_connection(&sealed)
@@ -500,7 +505,7 @@ impl AppDatabase {
                         .map(str::to_owned)
                     && let Some(obj) = provider.as_object_mut()
                 {
-                    let plain = protector.decrypt(&cipher, "apiKey").unwrap_or_default();
+                    let plain = protector.decrypt(&cipher, "apiKey")?;
                     obj.insert("apiKey".to_owned(), serde_json::Value::String(plain));
                     obj.remove("apiKeyEncrypted");
                 }
@@ -559,6 +564,7 @@ impl AppDatabase {
                     "password".to_owned(),
                     serde_json::Value::String(String::new()),
                 );
+                obj.insert("encrypted".to_owned(), serde_json::Value::Bool(false));
             }
         }
         Ok(list)
@@ -589,10 +595,6 @@ impl AppDatabase {
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or_default()
                 .to_owned();
-            let already_enc = obj
-                .get("encrypted")
-                .and_then(serde_json::Value::as_bool)
-                .unwrap_or(false);
 
             if incoming_pw.is_empty()
                 && let Some(prev) = &existing
@@ -606,13 +608,15 @@ impl AppDatabase {
                 if let Some(prev_enc) = prev.get("encrypted") {
                     obj.insert("encrypted".to_owned(), prev_enc.clone());
                 }
-            } else if !incoming_pw.is_empty() && !already_enc {
+            } else if !incoming_pw.is_empty() {
                 let res = seal_secret(&incoming_pw, protector)?;
                 obj.insert("password".to_owned(), serde_json::Value::String(res.value));
                 obj.insert(
                     "encrypted".to_owned(),
                     serde_json::Value::Bool(res.encrypted),
                 );
+            } else {
+                obj.insert("encrypted".to_owned(), serde_json::Value::Bool(false));
             }
         }
 
@@ -628,6 +632,7 @@ impl AppDatabase {
                 "password".to_owned(),
                 serde_json::Value::String(String::new()),
             );
+            obj.insert("encrypted".to_owned(), serde_json::Value::Bool(false));
         }
         Ok(redacted)
     }
@@ -905,6 +910,69 @@ mod tests {
 
         assert!(db.remove_known_host("::1", 2222)?);
         assert!(db.get_known_host_fingerprint("::1", 2222)?.is_none());
+        Ok(())
+    }
+
+    #[derive(Debug)]
+    struct FakeProtector;
+
+    impl SecretProtector for FakeProtector {
+        fn is_available(&self) -> bool {
+            true
+        }
+
+        fn encrypt(&self, plaintext: &str) -> LcResult<String> {
+            Ok(format!("enc:{plaintext}"))
+        }
+
+        fn decrypt(&self, ciphertext: &str, field: &str) -> LcResult<String> {
+            ciphertext
+                .strip_prefix("enc:")
+                .map(str::to_owned)
+                .ok_or_else(|| LcError::DecryptionFailed {
+                    field: field.to_owned(),
+                    message: "bad mock ciphertext".to_owned(),
+                })
+        }
+    }
+
+    #[test]
+    fn redacted_connection_roundtrips_new_secret_encrypted() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let db = AppDatabase::open_in_memory()?;
+        let protector = FakeProtector;
+        let conn = sample_connection("conn-1", 0);
+        db.save_connection_sealed(&conn, &protector)?;
+
+        let mut redacted = db.list_connections_redacted()?;
+        assert_eq!(redacted.len(), 1);
+        assert_eq!(redacted[0].encrypted, Some(false));
+        assert_eq!(redacted[0].profile.password, "");
+
+        redacted[0].profile.password = "new-secret".to_owned();
+        db.save_connection_sealed(&redacted[0], &protector)?;
+        let raw_saved: Connection = db
+            .get_document(Collections::SSH_CONNECTIONS, "conn-1")?
+            .ok_or("missing raw conn-1")?;
+        assert_eq!(raw_saved.encrypted, Some(true));
+        assert_ne!(raw_saved.profile.password, "new-secret");
+        let unsealed = db
+            .get_connection_unsealed("conn-1", &protector)?
+            .ok_or("missing conn-1")?;
+        assert_eq!(unsealed.profile.password, "new-secret");
+
+        db.save_db_connection_sealed(
+            &serde_json::json!({ "id": "db-1", "name": "m1", "password": "p1" }),
+            &protector,
+        )?;
+        let mut db_list = db.list_db_connections_redacted()?;
+        assert_eq!(db_list[0]["encrypted"], false);
+        db_list[0]["password"] = serde_json::json!("p2");
+        db.save_db_connection_sealed(&db_list[0], &protector)?;
+        let db_unsealed = db
+            .get_db_connection_unsealed("db-1", &protector)?
+            .ok_or("missing db-1")?;
+        assert_eq!(db_unsealed["password"], "p2");
         Ok(())
     }
 }

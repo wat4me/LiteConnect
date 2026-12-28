@@ -32,8 +32,6 @@ const READ_ONLY_COMMANDS: &[&str] = &[
     "whoami",
     "id",
     "uname",
-    "hostname",
-    "date",
     "uptime",
     "df",
     "du",
@@ -42,9 +40,6 @@ const READ_ONLY_COMMANDS: &[&str] = &[
     "top",
     "ss",
     "netstat",
-    "ip",
-    "ifconfig",
-    "env",
     "printenv",
     "which",
     "type",
@@ -54,7 +49,6 @@ const READ_ONLY_COMMANDS: &[&str] = &[
     "grep",
     "egrep",
     "fgrep",
-    "rg",
     "find",
     "journalctl",
     "systemctl",
@@ -219,8 +213,18 @@ fn decide_risk(visitor: AstScan, has_syntax_error: bool) -> BashClassification {
             BashRiskLevel::Unknown,
             "contains command/variable expansion (fail-closed)",
         )
+    } else if visitor.has_env_or_decl {
+        (
+            BashRiskLevel::Mutating,
+            "contains environment assignment or declaration",
+        )
     } else if visitor.has_redirection {
         (BashRiskLevel::Mutating, "contains file redirection")
+    } else if visitor.has_quoted_command {
+        (
+            BashRiskLevel::Mutating,
+            "quoted or escaped command name (fail-closed)",
+        )
     } else if visitor.commands.is_empty() {
         (BashRiskLevel::Unknown, "no executable command node found")
     } else if visitor.has_mutating_subcommand {
@@ -250,6 +254,36 @@ struct AstScan {
     has_dynamic_expansion: bool,
     has_redirection: bool,
     has_mutating_subcommand: bool,
+    has_env_or_decl: bool,
+    has_quoted_command: bool,
+}
+
+fn unquote_shell_token(raw: &str) -> (String, bool) {
+    let mut out = String::with_capacity(raw.len());
+    let mut quoted = false;
+    let mut chars = raw.chars();
+    let mut in_single = false;
+    let mut in_double = false;
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\'' if !in_double => {
+                quoted = true;
+                in_single = !in_single;
+            }
+            '"' if !in_single => {
+                quoted = true;
+                in_double = !in_double;
+            }
+            '\\' if !in_single => {
+                quoted = true;
+                if let Some(next) = chars.next() {
+                    out.push(next);
+                }
+            }
+            _ => out.push(ch),
+        }
+    }
+    (out, quoted)
 }
 
 fn scan_node(node: Node<'_>, bytes: &[u8], out: &mut AstScan) {
@@ -260,11 +294,18 @@ fn scan_node(node: Node<'_>, bytes: &[u8], out: &mut AstScan) {
         "file_redirect" | "heredoc_redirect" | "herestring_redirect" => {
             out.has_redirection = true;
         }
+        "declaration_command" | "unset_command" | "variable_assignment" => {
+            out.has_env_or_decl = true;
+        }
         "command" => {
             if let Some(name_node) = node.child_by_field_name("name")
-                && let Ok(name) = name_node.utf8_text(bytes)
+                && let Ok(raw_name) = name_node.utf8_text(bytes)
             {
-                let base = name.rsplit('/').next().unwrap_or(name);
+                let (unquoted, was_quoted) = unquote_shell_token(raw_name);
+                if was_quoted {
+                    out.has_quoted_command = true;
+                }
+                let base = unquoted.rsplit('/').next().unwrap_or(&unquoted);
                 out.commands.push(base.to_owned());
 
                 if matches!(base, "systemctl" | "docker" | "kubectl" | "find")
@@ -290,31 +331,46 @@ fn command_has_mutating_arg(command_node: Node<'_>, bytes: &[u8], base: &str) ->
         if child.kind() != "command_name"
             && let Ok(text) = child.utf8_text(bytes)
         {
-            args.push(text);
+            args.push((child.kind(), text));
         }
     }
     match base {
-        "systemctl" => !args.first().is_some_and(|a| {
+        "systemctl" => !args.first().is_some_and(|(kind, a)| {
+            *kind == "word"
+                && matches!(
+                    *a,
+                    "status" | "is-active" | "is-enabled" | "list-units" | "show" | "cat"
+                )
+        }),
+        "docker" => !args.first().is_some_and(|(kind, a)| {
+            *kind == "word"
+                && matches!(
+                    *a,
+                    "ps" | "images" | "logs" | "inspect" | "stats" | "info" | "version" | "top"
+                )
+        }),
+        "kubectl" => !args.first().is_some_and(|(kind, a)| {
+            *kind == "word"
+                && matches!(
+                    *a,
+                    "get" | "describe" | "logs" | "top" | "version" | "cluster-info"
+                )
+        }),
+        "find" => args.iter().any(|(_, a)| {
+            let (norm, _) = unquote_shell_token(a);
             matches!(
-                *a,
-                "status" | "is-active" | "is-enabled" | "list-units" | "show" | "cat"
+                norm.as_str(),
+                "-delete"
+                    | "-exec"
+                    | "-execdir"
+                    | "-ok"
+                    | "-okdir"
+                    | "-fprint"
+                    | "-fprintf"
+                    | "-fprint0"
+                    | "-fls"
             )
         }),
-        "docker" => !args.first().is_some_and(|a| {
-            matches!(
-                *a,
-                "ps" | "images" | "logs" | "inspect" | "stats" | "info" | "version" | "top"
-            )
-        }),
-        "kubectl" => !args.first().is_some_and(|a| {
-            matches!(
-                *a,
-                "get" | "describe" | "logs" | "top" | "version" | "cluster-info"
-            )
-        }),
-        "find" => args
-            .iter()
-            .any(|a| matches!(*a, "-delete" | "-exec" | "-execdir" | "-ok" | "-okdir")),
         _ => false,
     }
 }
@@ -361,5 +417,49 @@ mod tests {
         let dynamic = classify_bash_command("echo $(date)");
         assert_eq!(dynamic.risk, BashRiskLevel::Unknown);
         assert!(dynamic.has_dynamic_expansion);
+    }
+
+    #[test]
+    fn blocks_readonly_policy_bypasses() {
+        assert_ne!(
+            classify_bash_command("env rm -rf /").risk,
+            BashRiskLevel::ReadOnly
+        );
+        assert_ne!(
+            classify_bash_command("env sh -c id").risk,
+            BashRiskLevel::ReadOnly
+        );
+        assert_ne!(
+            classify_bash_command("find / '-exec' sh \\;").risk,
+            BashRiskLevel::ReadOnly
+        );
+        assert_ne!(
+            classify_bash_command("find / -fprint /tmp/out").risk,
+            BashRiskLevel::ReadOnly
+        );
+        assert_ne!(
+            classify_bash_command("LD_PRELOAD=/tmp/x.so ls").risk,
+            BashRiskLevel::ReadOnly
+        );
+        assert_ne!(
+            classify_bash_command("export PATH=/tmp/evil && ls").risk,
+            BashRiskLevel::ReadOnly
+        );
+        assert_eq!(
+            classify_bash_command("'rm' -rf /").risk,
+            BashRiskLevel::Destructive
+        );
+        assert_ne!(
+            classify_bash_command("rg --pre sh x").risk,
+            BashRiskLevel::ReadOnly
+        );
+        assert_ne!(
+            classify_bash_command("ip link set eth0 down").risk,
+            BashRiskLevel::ReadOnly
+        );
+        assert_ne!(
+            classify_bash_command("date -s 2020-01-01").risk,
+            BashRiskLevel::ReadOnly
+        );
     }
 }

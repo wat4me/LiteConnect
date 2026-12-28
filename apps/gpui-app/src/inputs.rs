@@ -647,7 +647,12 @@ fn on_input_event(
             }
         }
         TextInputEvent::Escape => {
-            if app.conn_modal.open || app.db_ui.modal.open || app.db_ui.create_db_modal.is_some() || app.db_ui.drop_confirm_modal.is_some() {
+            if app.conn_modal.open
+                || app.db_ui.modal.open
+                || app.db_ui.create_db_modal.is_some()
+                || app.db_ui.drop_confirm_modal.is_some()
+                || app.db_ui.dangerous_sql_modal.is_some()
+            {
                 app.dismiss_connection_form(window, cx);
                 return;
             }

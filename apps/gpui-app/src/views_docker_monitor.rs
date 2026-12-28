@@ -241,8 +241,13 @@ impl LiteConnectGpuiApp {
                             .text_color(text_primary())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.backend.load_docker(sid_refresh.clone());
-                                if let Some(cid) = this.sessions[idx].docker_selected_id.clone() {
-                                    this.sessions[idx].docker_inspect_loading = true;
+                                if let Some(sess) = this
+                                    .sessions
+                                    .iter_mut()
+                                    .find(|s| s.session_id == sid_refresh)
+                                    && let Some(cid) = sess.docker_selected_id.clone()
+                                {
+                                    sess.docker_inspect_loading = true;
                                     this.backend
                                         .inspect_docker_container(sid_refresh.clone(), cid);
                                 }
@@ -1214,6 +1219,7 @@ impl LiteConnectGpuiApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let sess = &self.sessions[idx];
+        let sid_logs = sess.session_id.clone();
         let cur_tail = sess.docker_log_tail;
         let follow = sess.docker_log_follow;
         let lines = sess
@@ -1322,7 +1328,12 @@ impl LiteConnectGpuiApp {
                             .text_size(px(10.5))
                             .text_color(text_secondary())
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(p) = &mut this.sessions[idx].docker_logs {
+                                if let Some(sess) = this
+                                    .sessions
+                                    .iter_mut()
+                                    .find(|s| s.session_id == sid_logs)
+                                    && let Some(p) = &mut sess.docker_logs
+                                {
                                     p.lines.clear();
                                 }
                                 cx.notify();
@@ -1436,7 +1447,13 @@ impl LiteConnectGpuiApp {
                                 .text_color(text_primary())
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.backend.stop_docker_exec(&tid_close);
-                                    this.sessions[idx].docker_exec = None;
+                                    if let Some(sess) = this
+                                        .sessions
+                                        .iter_mut()
+                                        .find(|s| s.session_id == sid_exec)
+                                    {
+                                        sess.docker_exec = None;
+                                    }
                                     cx.notify();
                                 }))
                                 .child("断开终端"),
@@ -1649,7 +1666,13 @@ impl LiteConnectGpuiApp {
                     .text_size(px(10.5))
                     .text_color(text_secondary())
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.sessions[idx].docker_inspect_loading = true;
+                        if let Some(sess) = this
+                            .sessions
+                            .iter_mut()
+                            .find(|s| s.session_id == sid_re)
+                        {
+                            sess.docker_inspect_loading = true;
+                        }
                         this.backend
                             .inspect_docker_container(sid_re.clone(), cid_re.clone());
                         cx.notify();
