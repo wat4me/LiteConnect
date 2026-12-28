@@ -330,6 +330,9 @@ pub struct LiteConnectGpuiApp {
     pub(crate) ai_messages: Vec<AiChatBubble>,
     pub(crate) ai_prompt: String,
     pub(crate) ai_active_request_id: Option<String>,
+    pub(crate) ai_active_target_cids: std::collections::HashSet<String>,
+    pub(crate) ai_active_target_sids: std::collections::HashSet<SessionId>,
+    pub(crate) ai_task_panel_open: bool,
     pub(crate) ai_workspace_open: bool,
     pub(crate) ai_workspace_active: bool,
     pub(crate) ai_workspace_hosts: Vec<String>,
@@ -431,6 +434,7 @@ impl LiteConnectGpuiApp {
                         tool_runs: m.tool_runs,
                         segments: m.segments,
                         expanded_segments: std::collections::HashSet::new(),
+                        expanded_steps: std::collections::HashSet::new(),
                         usage: None,
                         streaming: false,
                     })
@@ -733,6 +737,9 @@ impl LiteConnectGpuiApp {
             ai_messages,
             ai_prompt: String::new(),
             ai_active_request_id: None,
+            ai_active_target_cids: std::collections::HashSet::new(),
+            ai_active_target_sids: std::collections::HashSet::new(),
+            ai_task_panel_open: false,
             ai_workspace_open: false,
             ai_workspace_active: false,
             ai_workspace_hosts,
@@ -1371,6 +1378,8 @@ impl LiteConnectGpuiApp {
                         return;
                     }
                     self.ai_active_request_id = None;
+                    self.ai_active_target_cids.clear();
+                    self.ai_active_target_sids.clear();
                     if let Some(last) = self.ai_messages.last_mut() {
                         last.streaming = false;
                     }
@@ -1385,6 +1394,8 @@ impl LiteConnectGpuiApp {
                         return;
                     }
                     self.ai_active_request_id = None;
+                    self.ai_active_target_cids.clear();
+                    self.ai_active_target_sids.clear();
                     if let Some(last) = self.ai_messages.last_mut()
                         && last.role == AiRole::Assistant
                     {
@@ -1557,6 +1568,11 @@ impl LiteConnectGpuiApp {
             }
         }
         if ks.key == "escape" {
+            if self.ai_task_panel_open {
+                self.ai_task_panel_open = false;
+                cx.notify();
+                return;
+            }
             if self.ai_knowledge_open {
                 self.ai_knowledge_open = false;
                 self.blur_inputs(window, cx);
@@ -2201,9 +2217,58 @@ impl LiteConnectGpuiApp {
         parts.join("、")
     }
 
+    pub(crate) fn abort_active_ai_request(&mut self) {
+        if let Some(req_id) = self.ai_active_request_id.take() {
+            self.backend.abort_ai_stream(&req_id);
+            self.ai_active_target_cids.clear();
+            self.ai_active_target_sids.clear();
+            if let Some(last) = self.ai_messages.last_mut() {
+                last.streaming = false;
+                for r in &mut last.tool_runs {
+                    if r.status == crate::backend::AiToolRunStatus::Running {
+                        r.status = crate::backend::AiToolRunStatus::Error;
+                        r.is_error = true;
+                        if r.output.is_empty() {
+                            "已停止".clone_into(&mut r.output);
+                        }
+                    }
+                }
+            }
+            self.persist_ai_history();
+        }
+    }
+
+    pub(crate) fn ai_running_task_count(&self) -> usize {
+        if self.ai_active_request_id.is_none() {
+            return 0;
+        }
+        let running = self
+            .ai_messages
+            .last()
+            .map_or(0, |m| {
+                m.tool_runs
+                    .iter()
+                    .filter(|r| r.status == crate::backend::AiToolRunStatus::Running)
+                    .count()
+            });
+        running.max(1)
+    }
+
+    pub(crate) fn host_has_ai_background_task(&self, connection_id: &str) -> bool {
+        self.ai_active_request_id.is_some()
+            && self.ai_active_target_cids.contains(connection_id)
+    }
+
+    pub(crate) fn session_has_ai_background_task(&self, session_id: &SessionId) -> bool {
+        self.ai_active_request_id.is_some()
+            && self.ai_active_target_sids.contains(session_id)
+    }
+
     pub(crate) fn new_ai_thread(&mut self) {
         if let Some(req_id) = self.ai_active_request_id.take() {
             self.backend.abort_ai_stream(&req_id);
+            self.ai_active_target_cids.clear();
+            self.ai_active_target_sids.clear();
         }
         self.persist_ai_history();
         let (scope_id, connection_ids) = if self.ai_workspace_active {
@@ -2263,6 +2328,8 @@ impl LiteConnectGpuiApp {
         }
         if let Some(req_id) = self.ai_active_request_id.take() {
             self.backend.abort_ai_stream(&req_id);
+            self.ai_active_target_cids.clear();
+            self.ai_active_target_sids.clear();
         }
         self.persist_ai_history();
         self.ai_active_scope_id = scope_id;
@@ -2285,6 +2352,7 @@ impl LiteConnectGpuiApp {
                 tool_runs: m.tool_runs,
                 segments: m.segments,
                 expanded_segments: std::collections::HashSet::new(),
+                expanded_steps: std::collections::HashSet::new(),
                 usage: None,
                 streaming: false,
             })
@@ -2346,6 +2414,7 @@ impl LiteConnectGpuiApp {
                         tool_runs: m.tool_runs,
                         segments: m.segments,
                         expanded_segments: std::collections::HashSet::new(),
+                        expanded_steps: std::collections::HashSet::new(),
                         usage: None,
                         streaming: false,
                     })
@@ -2393,12 +2462,18 @@ impl LiteConnectGpuiApp {
             tool_runs: Vec::new(),
             segments: Vec::new(),
             expanded_segments: std::collections::HashSet::new(),
+            expanded_steps: std::collections::HashSet::new(),
             usage: None,
             streaming: true,
         });
         let req_id = format!("ai-{}", Uuid::new_v4());
-        self.ai_active_request_id = Some(req_id.clone());
         let (target_hosts, terminal_sessions) = self.build_ai_agent_targets();
+        self.ai_active_request_id = Some(req_id.clone());
+        self.ai_active_target_cids = target_hosts
+            .iter()
+            .map(|h| h.connection_id.clone())
+            .collect();
+        self.ai_active_target_sids = terminal_sessions.values().cloned().collect();
         self.backend.send_ai_agent_stream(
             req_id,
             self.ai_profile.clone(),
@@ -2642,6 +2717,7 @@ impl LiteConnectGpuiApp {
             tool_runs: Vec::new(),
             segments: Vec::new(),
             expanded_segments: std::collections::HashSet::new(),
+            expanded_steps: std::collections::HashSet::new(),
             usage: None,
             streaming: false,
         });
@@ -2662,13 +2738,19 @@ impl LiteConnectGpuiApp {
             tool_runs: Vec::new(),
             segments: Vec::new(),
             expanded_segments: std::collections::HashSet::new(),
+            expanded_steps: std::collections::HashSet::new(),
             usage: None,
             streaming: true,
         });
         let req_id = format!("ai-{}", Uuid::new_v4());
-        self.ai_active_request_id = Some(req_id.clone());
-        self.persist_ai_history();
         let (target_hosts, terminal_sessions) = self.build_ai_agent_targets();
+        self.ai_active_request_id = Some(req_id.clone());
+        self.ai_active_target_cids = target_hosts
+            .iter()
+            .map(|h| h.connection_id.clone())
+            .collect();
+        self.ai_active_target_sids = terminal_sessions.values().cloned().collect();
+        self.persist_ai_history();
         self.backend.send_ai_agent_stream(
             req_id,
             self.ai_profile.clone(),
@@ -3315,6 +3397,22 @@ impl LiteConnectGpuiApp {
                             .text_color(if is_ai_active { accent() } else { icon_muted() }),
                     )
                     .child("AI 会话")
+                    .when(self.ai_active_request_id.is_some(), |d| {
+                        d.child(
+                            div()
+                                .id("ai-ws-tab-bg-indicator")
+                                .flex()
+                                .items_center()
+                                .flex_shrink_0()
+                                .tooltip(make_tooltip("AI 后台任务运行中"))
+                                .child(
+                                    svg()
+                                        .path("icons/background-tasks.svg")
+                                        .size(px(12.0))
+                                        .text_color(accent()),
+                                ),
+                        )
+                    })
                     .child(
                         div()
                             .id("close-ai-workspace-tab")
@@ -3431,6 +3529,22 @@ impl LiteConnectGpuiApp {
                 tab = tab
                     .child(div().size(px(6.5)).rounded_full().bg(dot_color))
                     .child(div().min_w_0().truncate().child(title))
+                    .when(self.host_has_ai_background_task(&host.connection_id), |d| {
+                        d.child(
+                            div()
+                                .id(("host-tab-bg-task", host_idx))
+                                .flex()
+                                .items_center()
+                                .flex_shrink_0()
+                                .tooltip(make_tooltip("AI 后台任务运行中"))
+                                .child(
+                                    svg()
+                                        .path("icons/background-tasks.svg")
+                                        .size(px(12.0))
+                                        .text_color(accent()),
+                                ),
+                        )
+                    })
                     .child(
                         div()
                             .id(("close-tab", host_idx))
@@ -4241,6 +4355,22 @@ impl LiteConnectGpuiApp {
                             .bg(if is_disc { danger() } else { success() }),
                     )
                     .child(format!("终端 {tab_no}"))
+                    .when(self.session_has_ai_background_task(&sess.session_id), |d| {
+                        d.child(
+                            div()
+                                .id(("subtab-bg-task", s_idx))
+                                .flex()
+                                .items_center()
+                                .flex_shrink_0()
+                                .tooltip(make_tooltip("AI 后台任务运行中"))
+                                .child(
+                                    svg()
+                                        .path("icons/background-tasks.svg")
+                                        .size(px(11.0))
+                                        .text_color(accent()),
+                                ),
+                        )
+                    })
                     .when(is_disc, |d| {
                         d.child(
                             div()
@@ -4788,6 +4918,15 @@ impl LiteConnectGpuiApp {
             .children(right_drawer_resizer)
             .children(right_drawer)
             .children(right_rail)
+            .when(
+                self.ai_active_request_id.is_some() && !self.is_panel_active(DockPanel::Ai),
+                |d| {
+                    d.when_some(
+                        self.render_ai_background_task_float("ssh-ws-task", 16.0, cx),
+                        gpui::ParentElement::child,
+                    )
+                },
+            )
             .when(show_right_drop, |d| {
                 d.child(
                     div()
@@ -5950,6 +6089,33 @@ impl LiteConnectGpuiApp {
                     }),
                 ),
             )
+            .when(tool == crate::ui::WorkspaceTool::Ai, |d| {
+                let count = self.ai_running_task_count();
+                d.when(count > 0, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .top(px(2.0))
+                            .right(px(2.0))
+                            .min_w(px(14.0))
+                            .h(px(14.0))
+                            .px(px(3.0))
+                            .rounded_full()
+                            .bg(accent())
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(9.0))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(crate::theme::accent_text())
+                            .child(if count > 99 {
+                                "99+".to_owned()
+                            } else {
+                                count.to_string()
+                            }),
+                    )
+                })
+            })
     }
 
     fn render_drawer_panel(

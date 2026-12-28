@@ -25,6 +25,7 @@ pub struct AiChatBubble {
     pub tool_runs: Vec<AiToolRunItem>,
     pub segments: Vec<AiChatSegment>,
     pub expanded_segments: HashSet<usize>,
+    pub expanded_steps: HashSet<usize>,
     pub usage: Option<AiUsage>,
     pub streaming: bool,
 }
@@ -749,6 +750,8 @@ impl LiteConnectGpuiApp {
             }
         }
 
+        let scroll_btn = self.render_ai_scroll_to_bottom("ai-ws-scroll-bottom", cx);
+        let float_bottom = if scroll_btn.is_some() { 52.0 } else { 14.0 };
         let msg_area = div()
             .relative()
             .flex()
@@ -771,8 +774,9 @@ impl LiteConnectGpuiApp {
                 "ai-ws-messages-sb",
                 self.ai_messages_scroll.clone(),
             ))
+            .when_some(scroll_btn, gpui::ParentElement::child)
             .when_some(
-                self.render_ai_scroll_to_bottom("ai-ws-scroll-bottom", cx),
+                self.render_ai_background_task_float("ai-ws-task", float_bottom, cx),
                 gpui::ParentElement::child,
             );
 
@@ -1934,6 +1938,7 @@ impl LiteConnectGpuiApp {
                             &msg.tool_runs,
                             &tool_runs_in_span,
                             expanded,
+                            &msg.expanded_steps,
                             cx,
                         ));
                     }
@@ -2016,6 +2021,7 @@ impl LiteConnectGpuiApp {
         all_runs: &[AiToolRunItem],
         span_runs: &[&AiToolRunItem],
         expanded: bool,
+        expanded_steps: &HashSet<usize>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let running = span_runs
@@ -2073,98 +2079,216 @@ impl LiteConnectGpuiApp {
         );
 
         if expanded {
-            let mut steps = div().flex().flex_col().gap(px(5.0)).pl(px(10.0));
+            let mut steps = div().flex().flex_col().gap(px(4.0)).pl(px(10.0));
             for (offset, seg) in span.iter().enumerate() {
+                let step_key = group_key + offset;
+                let step_open = expanded_steps.contains(&step_key);
                 match seg {
                     AiChatSegment::Reasoning(text) if !text.trim().is_empty() => {
-                        steps = steps.child(
+                        let preview = if step_open {
+                            String::new()
+                        } else {
+                            let compact = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                            truncate_chars_simple(&compact, 80)
+                        };
+                        let mut r_step = div().flex().flex_col().gap(px(3.0)).child(
                             div()
+                                .id(SharedString::from(format!(
+                                    "ai-proc-reason-{msg_idx}-{step_key}"
+                                )))
                                 .flex()
-                                .flex_col()
-                                .gap(px(2.0))
-                                .pl(px(10.0))
-                                .border_l_2()
-                                .border_color(border_subtle())
+                                .items_center()
+                                .gap(px(5.0))
+                                .min_w_0()
+                                .px(px(6.0))
+                                .py(px(3.0))
+                                .rounded(px(5.0))
+                                .cursor_pointer()
+                                .text_size(px(11.5))
+                                .text_color(text_secondary())
+                                .hover(|s| s.bg(bg_hover()).text_color(text_primary()))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(m) = this.ai_messages.get_mut(msg_idx)
+                                        && !m.expanded_steps.remove(&step_key)
+                                    {
+                                        m.expanded_steps.insert(step_key);
+                                    }
+                                    cx.notify();
+                                }))
                                 .child(
-                                    div()
-                                        .text_size(px(11.0))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(text_secondary())
-                                        .child("深度思考"),
+                                    svg()
+                                        .path(if step_open {
+                                            "icons/chevron-down.svg"
+                                        } else {
+                                            "icons/chevron-right.svg"
+                                        })
+                                        .size(px(10.5))
+                                        .flex_shrink_0()
+                                        .text_color(text_secondary()),
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(12.0))
-                                        .text_color(text_secondary())
-                                        .child(text.clone()),
-                                ),
+                                        .flex_shrink_0()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .child("深度思考"),
+                                )
+                                .when(!step_open && !preview.is_empty(), |d| {
+                                    d.child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(px(11.0))
+                                            .text_color(text_secondary())
+                                            .child(preview),
+                                    )
+                                }),
                         );
+                        if step_open {
+                            r_step = r_step.child(
+                                div()
+                                    .ml(px(10.0))
+                                    .pl(px(10.0))
+                                    .border_l_2()
+                                    .border_color(border_subtle())
+                                    .text_size(px(12.0))
+                                    .text_color(text_secondary())
+                                    .child(text.clone()),
+                            );
+                        }
+                        steps = steps.child(r_step);
                     }
                     AiChatSegment::Tool(run_id) => {
                         if let Some(run) = all_runs.iter().find(|r| &r.id == run_id) {
                             let (action_label, hint) = format_tool_run_display(run);
-                            let out_preview = truncate_chars_simple(run.output.trim(), 480);
-                            let dot_color = match run.status {
-                                AiToolRunStatus::Running => accent(),
-                                AiToolRunStatus::Done => success(),
-                                AiToolRunStatus::Error => danger(),
+                            let hint_preview = hint.split_whitespace().collect::<Vec<_>>().join(" ");
+                            let show_hint_preview = !step_open && !hint_preview.is_empty();
+                            let out_preview = if step_open {
+                                truncate_chars_simple(run.output.trim(), 480)
+                            } else {
+                                String::new()
                             };
-                            steps = steps.child(
+                            let (dot_color, status_label) = match run.status {
+                                AiToolRunStatus::Running => (accent(), "执行中"),
+                                AiToolRunStatus::Done => (success(), "完成"),
+                                AiToolRunStatus::Error => (danger(), "失败"),
+                            };
+                            let mut t_step = div().flex().flex_col().gap(px(3.0)).child(
                                 div()
                                     .id(SharedString::from(format!(
-                                        "ai-tool-step-{msg_idx}-{group_key}-{offset}"
+                                        "ai-tool-step-{msg_idx}-{step_key}"
                                     )))
                                     .flex()
-                                    .flex_col()
-                                    .gap(px(3.0))
-                                    .p(px(8.0))
-                                    .rounded(px(6.0))
-                                    .bg(bg_panel())
-                                    .border_1()
-                                    .border_color(border_subtle())
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .min_w_0()
+                                    .px(px(6.0))
+                                    .py(px(3.0))
+                                    .rounded(px(5.0))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(bg_hover()))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(m) = this.ai_messages.get_mut(msg_idx)
+                                            && !m.expanded_steps.remove(&step_key)
+                                        {
+                                            m.expanded_steps.insert(step_key);
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        svg()
+                                            .path(if step_open {
+                                                "icons/chevron-down.svg"
+                                            } else {
+                                                "icons/chevron-right.svg"
+                                            })
+                                            .size(px(10.5))
+                                            .flex_shrink_0()
+                                            .text_color(text_secondary()),
+                                    )
                                     .child(
                                         div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(6.0))
-                                            .child(div().size(px(6.0)).rounded_full().bg(dot_color))
-                                            .child(
-                                                div()
-                                                    .text_size(px(11.5))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(text_primary())
-                                                    .child(action_label),
-                                            )
-                                            .when(!run.host_label.is_empty(), |d| {
-                                                d.child(badge_pill(
-                                                    run.host_label.clone(),
-                                                    text_secondary(),
-                                                ))
-                                            }),
+                                            .size(px(6.0))
+                                            .flex_shrink_0()
+                                            .rounded_full()
+                                            .bg(dot_color),
                                     )
-                                    .when(!hint.is_empty(), |d| {
+                                    .when(!run.host_label.is_empty(), |d| {
+                                        d.child(
+                                            div().flex_shrink_0().child(badge_pill(
+                                                run.host_label.clone(),
+                                                text_secondary(),
+                                            )),
+                                        )
+                                    })
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .text_size(px(11.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(text_primary())
+                                            .child(action_label),
+                                    )
+                                    .when(show_hint_preview, |d| {
                                         d.child(
                                             div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
                                                 .font_family(metrics::mono_font())
                                                 .text_size(px(10.5))
                                                 .text_color(text_secondary())
-                                                .child(hint),
+                                                .child(hint_preview),
                                         )
                                     })
-                                    .when(!out_preview.is_empty(), |d| {
-                                        d.child(
-                                            div()
-                                                .font_family(metrics::mono_font())
-                                                .text_size(px(10.5))
-                                                .text_color(if run.is_error {
-                                                    danger()
-                                                } else {
-                                                    text_primary()
-                                                })
-                                                .child(out_preview),
-                                        )
-                                    }),
+                                    .when(!show_hint_preview, |d| {
+                                        d.child(div().flex_1())
+                                    })
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .text_size(px(10.5))
+                                            .text_color(dot_color)
+                                            .child(status_label),
+                                    ),
                             );
+                            if step_open && (!hint.is_empty() || !out_preview.is_empty()) {
+                                t_step = t_step.child(
+                                    div()
+                                        .ml(px(10.0))
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(4.0))
+                                        .p(px(8.0))
+                                        .rounded(px(6.0))
+                                        .bg(bg_panel())
+                                        .border_1()
+                                        .border_color(border_subtle())
+                                        .when(!hint.is_empty(), |d| {
+                                            d.child(
+                                                div()
+                                                    .font_family(metrics::mono_font())
+                                                    .text_size(px(10.5))
+                                                    .text_color(text_secondary())
+                                                    .child(hint),
+                                            )
+                                        })
+                                        .when(!out_preview.is_empty(), |d| {
+                                            d.child(
+                                                div()
+                                                    .font_family(metrics::mono_font())
+                                                    .text_size(px(10.5))
+                                                    .text_color(if run.is_error {
+                                                        danger()
+                                                    } else {
+                                                        text_primary()
+                                                    })
+                                                    .child(out_preview),
+                                            )
+                                        }),
+                                );
+                            }
+                            steps = steps.child(t_step);
                         }
                     }
                     _ => {}
@@ -2633,21 +2757,8 @@ impl LiteConnectGpuiApp {
                             })
                             .cursor_pointer()
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(req_id) = this.ai_active_request_id.take() {
-                                    this.backend.abort_ai_stream(&req_id);
-                                    if let Some(last) = this.ai_messages.last_mut() {
-                                        last.streaming = false;
-                                        for r in &mut last.tool_runs {
-                                            if r.status == AiToolRunStatus::Running {
-                                                r.status = AiToolRunStatus::Error;
-                                                r.is_error = true;
-                                                if r.output.is_empty() {
-                                                    "已停止".clone_into(&mut r.output);
-                                                }
-                                            }
-                                        }
-                                    }
-                                    this.persist_ai_history();
+                                if this.ai_active_request_id.is_some() {
+                                    this.abort_active_ai_request();
                                 } else {
                                     this.submit_ai_prompt();
                                     this.set_input_value(InputId::AiPrompt, "", cx);
@@ -3147,6 +3258,293 @@ impl LiteConnectGpuiApp {
             .child(grid)
     }
 
+    #[allow(clippy::too_many_lines)]
+    pub(crate) fn render_ai_background_task_float(
+        &self,
+        id_prefix: &'static str,
+        bottom_px: f32,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let is_running = self.ai_active_request_id.is_some();
+        let mut runs: Vec<&AiToolRunItem> = self
+            .ai_messages
+            .iter()
+            .rev()
+            .flat_map(|m| m.tool_runs.iter().rev())
+            .collect();
+        if !is_running && runs.is_empty() {
+            return None;
+        }
+        // Keep running tasks at the top, followed by most recent finished tasks.
+        runs.sort_by_key(|r| i32::from(r.status != AiToolRunStatus::Running));
+        runs.truncate(8);
+
+        let running_count = self.ai_running_task_count();
+        let has_error = runs.iter().any(|r| r.is_error);
+
+        let mut container = div()
+            .absolute()
+            .right(px(16.0))
+            .bottom(px(bottom_px))
+            .flex()
+            .flex_col()
+            .items_end()
+            .gap(px(8.0))
+            .occlude()
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            });
+
+        if self.ai_task_panel_open {
+            let mut body = div()
+                .id(SharedString::from(format!("{id_prefix}-body")))
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .p(px(8.0))
+                .gap(px(6.0));
+
+            if is_running && runs.is_empty() {
+                body = body.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .px(px(8.0))
+                        .py(px(8.0))
+                        .rounded(px(6.0))
+                        .bg(bg_panel())
+                        .border_1()
+                        .border_color(border_subtle())
+                        .child(div().size(px(6.0)).rounded_full().bg(accent()))
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(text_primary())
+                                .child("AI 正在生成响应…"),
+                        ),
+                );
+            } else {
+                for (r_idx, run) in runs.iter().enumerate() {
+                    let (action_label, hint) = format_tool_run_display(run);
+                    let hint_line = hint.split_whitespace().collect::<Vec<_>>().join(" ");
+                    let (dot_color, status_label) = match run.status {
+                        AiToolRunStatus::Running => (accent(), "执行中"),
+                        AiToolRunStatus::Done => (success(), "完成"),
+                        AiToolRunStatus::Error => (danger(), "失败"),
+                    };
+                    body = body.child(
+                        div()
+                            .id(SharedString::from(format!("{id_prefix}-row-{r_idx}")))
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.0))
+                            .p(px(8.0))
+                            .rounded(px(6.0))
+                            .bg(bg_panel())
+                            .border_1()
+                            .border_color(border_subtle())
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .size(px(6.0))
+                                            .flex_shrink_0()
+                                            .rounded_full()
+                                            .bg(dot_color),
+                                    )
+                                    .when(!run.host_label.is_empty(), |d| {
+                                        d.child(
+                                            div().flex_shrink_0().child(badge_pill(
+                                                run.host_label.clone(),
+                                                text_secondary(),
+                                            )),
+                                        )
+                                    })
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(px(11.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(text_primary())
+                                            .child(action_label),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .text_size(px(10.5))
+                                            .text_color(dot_color)
+                                            .child(status_label),
+                                    ),
+                            )
+                            .when(!hint_line.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .w_full()
+                                        .truncate()
+                                        .font_family(metrics::mono_font())
+                                        .text_size(px(10.5))
+                                        .text_color(text_secondary())
+                                        .child(hint_line),
+                                )
+                            }),
+                    );
+                }
+            }
+
+            let popover = div()
+                .flex()
+                .flex_col()
+                .w(px(320.0))
+                .max_h(px(320.0))
+                .rounded(px(10.0))
+                .bg(bg_secondary())
+                .border_1()
+                .border_color(border_color())
+                .shadow_lg()
+                .overflow_hidden()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .px(px(10.0))
+                        .py(px(8.0))
+                        .border_b_1()
+                        .border_color(border_subtle())
+                        .flex_shrink_0()
+                        .child(
+                            svg()
+                                .path("icons/background-tasks.svg")
+                                .size(px(13.0))
+                                .text_color(if is_running { accent() } else { icon_muted() }),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(text_primary())
+                                .child("后台任务"),
+                        )
+                        .when(running_count > 0, |d| {
+                            d.child(badge_pill(format!("{running_count} 运行中"), accent()))
+                        })
+                        .child(div().flex_1())
+                        .when(is_running, |d| {
+                            d.child(
+                                div()
+                                    .id(SharedString::from(format!("{id_prefix}-stop")))
+                                    .px(px(7.0))
+                                    .py(px(2.0))
+                                    .rounded(px(4.0))
+                                    .border_1()
+                                    .border_color(danger())
+                                    .cursor_pointer()
+                                    .text_size(px(10.5))
+                                    .text_color(danger())
+                                    .hover(|s| s.bg(bg_hover()))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.abort_active_ai_request();
+                                        cx.notify();
+                                    }))
+                                    .child("停止"),
+                            )
+                        })
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("{id_prefix}-close")))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .size(px(20.0))
+                                .rounded(px(4.0))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(bg_hover()))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.ai_task_panel_open = false;
+                                    cx.notify();
+                                }))
+                                .child(
+                                    svg()
+                                        .path("icons/close.svg")
+                                        .size(px(11.0))
+                                        .text_color(text_secondary()),
+                                ),
+                        ),
+                )
+                .child(body);
+
+            container = container.child(popover);
+        }
+
+        let trigger = div()
+            .id(SharedString::from(format!("{id_prefix}-trigger")))
+            .relative()
+            .flex()
+            .items_center()
+            .gap(px(5.0))
+            .h(px(34.0))
+            .px(px(10.0))
+            .rounded_full()
+            .bg(bg_secondary())
+            .border_1()
+            .border_color(if is_running {
+                accent()
+            } else {
+                border_color()
+            })
+            .shadow_md()
+            .cursor_pointer()
+            .hover(|s| s.bg(bg_hover()))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.ai_task_panel_open = !this.ai_task_panel_open;
+                cx.notify();
+            }))
+            .child(
+                svg()
+                    .path("icons/background-tasks.svg")
+                    .size(px(15.0))
+                    .text_color(if is_running {
+                        accent()
+                    } else if has_error {
+                        danger()
+                    } else {
+                        text_secondary()
+                    }),
+            )
+            .when(running_count > 0, |d| {
+                d.child(
+                    div()
+                        .min_w(px(16.0))
+                        .h(px(16.0))
+                        .px(px(4.0))
+                        .rounded_full()
+                        .bg(accent())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(10.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(accent_text())
+                        .child(if running_count > 99 {
+                            "99+".to_owned()
+                        } else {
+                            running_count.to_string()
+                        }),
+                )
+            });
+
+        Some(container.child(trigger).into_any_element())
+    }
+
     pub(crate) fn render_ai_drawer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let header = self.render_ai_header(cx);
         let threads_card = self.ai_show_threads.then(|| {
@@ -3217,6 +3615,8 @@ impl LiteConnectGpuiApp {
             }
         }
 
+        let scroll_btn = self.render_ai_scroll_to_bottom("ai-drawer-scroll-bottom", cx);
+        let float_bottom = if scroll_btn.is_some() { 52.0 } else { 14.0 };
         let msg_area = div()
             .relative()
             .flex()
@@ -3239,8 +3639,9 @@ impl LiteConnectGpuiApp {
                 "ai-drawer-messages-sb",
                 self.ai_messages_scroll.clone(),
             ))
+            .when_some(scroll_btn, gpui::ParentElement::child)
             .when_some(
-                self.render_ai_scroll_to_bottom("ai-drawer-scroll-bottom", cx),
+                self.render_ai_background_task_float("ai-drawer-task", float_bottom, cx),
                 gpui::ParentElement::child,
             );
 
@@ -4316,6 +4717,7 @@ mod tests {
             tool_runs: Vec::new(),
             segments: Vec::new(),
             expanded_segments: HashSet::new(),
+            expanded_steps: HashSet::new(),
             usage: None,
             streaming: false,
         }];
@@ -4331,6 +4733,7 @@ mod tests {
             tool_runs: Vec::new(),
             segments: Vec::new(),
             expanded_segments: HashSet::new(),
+            expanded_steps: HashSet::new(),
             usage: Some(AiUsage {
                 input_tokens: Some(400),
                 output_tokens: Some(100),
@@ -4341,5 +4744,36 @@ mod tests {
         let (used2, win2, _) = estimate_context_usage(&actual_msgs, "gemini-2.5-pro");
         assert_eq!(used2, 500);
         assert_eq!(win2, 1_000_000);
+    }
+
+    #[test]
+    fn ai_process_step_expansion_is_independent_from_group_expansion() {
+        use super::{AiChatBubble, AiRole};
+        use std::collections::HashSet;
+
+        let mut msg = AiChatBubble {
+            role: AiRole::Assistant,
+            content: String::new(),
+            reasoning: String::new(),
+            tool_runs: Vec::new(),
+            segments: Vec::new(),
+            expanded_segments: HashSet::new(),
+            expanded_steps: HashSet::new(),
+            usage: None,
+            streaming: false,
+        };
+        let group_key = 0usize;
+        let step_key = group_key; // offset == 0 collides if stored in the same set
+        msg.expanded_segments.insert(group_key);
+        assert!(msg.expanded_segments.contains(&group_key));
+        assert!(!msg.expanded_steps.contains(&step_key));
+
+        msg.expanded_steps.insert(step_key);
+        assert!(msg.expanded_segments.contains(&group_key));
+        assert!(msg.expanded_steps.contains(&step_key));
+
+        msg.expanded_steps.remove(&step_key);
+        assert!(msg.expanded_segments.contains(&group_key));
+        assert!(!msg.expanded_steps.contains(&step_key));
     }
 }
