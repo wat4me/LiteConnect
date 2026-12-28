@@ -1,3 +1,4 @@
+use crate::ui::spx;
 use crate::ui::metrics;
 use crate::app::LiteConnectGpuiApp;
 use crate::inputs::InputId;
@@ -26,23 +27,23 @@ impl LiteConnectGpuiApp {
             .flex()
             .items_center()
             .justify_between()
-            .pb(px(8.0))
+            .pb(spx(8.0))
             .border_b_1()
             .border_color(border_subtle())
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(6.0))
+                    .gap(spx(6.0))
                     .child(
                         svg()
                             .path("icons/snippets.svg")
-                            .size(px(14.0))
+                            .size(spx(14.0))
                             .text_color(accent()),
                     )
                     .child(
                         div()
-                            .text_size(px(metrics::BODY))
+                            .text_size(spx(metrics::BODY))
                             .text_color(text_primary())
                             .child("命令片段"),
                     ),
@@ -73,10 +74,10 @@ impl LiteConnectGpuiApp {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(6.0))
-                    .my(px(8.0))
-                    .p(px(9.0))
-                    .rounded(px(8.0))
+                    .gap(spx(6.0))
+                    .my(spx(8.0))
+                    .p(spx(9.0))
+                    .rounded(spx(8.0))
                     .bg(bg_primary())
                     .border_1()
                     .border_color(border_color())
@@ -106,8 +107,8 @@ impl LiteConnectGpuiApp {
             .flex()
             .flex_col()
             .flex_1()
-            .pt(px(8.0))
-            .gap(px(6.0))
+            .pt(spx(8.0))
+            .gap(spx(6.0))
             .overflow_y_scroll();
 
         if self.snippets.is_empty() {
@@ -123,9 +124,9 @@ impl LiteConnectGpuiApp {
                         .id(("snip-card", i))
                         .flex()
                         .flex_col()
-                        .gap(px(4.0))
-                        .p(px(9.0))
-                        .rounded(px(7.0))
+                        .gap(spx(4.0))
+                        .p(spx(9.0))
+                        .rounded(spx(7.0))
                         .bg(bg_primary())
                         .border_1()
                         .border_color(border_subtle())
@@ -137,7 +138,7 @@ impl LiteConnectGpuiApp {
                                 .justify_between()
                                 .child(
                                     div()
-                                        .text_size(px(metrics::BODY))
+                                        .text_size(spx(metrics::BODY))
                                         .text_color(text_primary())
                                         .child(snip.name.clone()),
                                 )
@@ -145,13 +146,13 @@ impl LiteConnectGpuiApp {
                                     div()
                                         .flex()
                                         .items_center()
-                                        .gap(px(4.0))
+                                        .gap(spx(4.0))
                                         .child(
                                             pill_btn(("snip-run", i), "发送", true)
-                                                .px(px(7.0))
+                                                .px(spx(7.0))
                                                 .py(px(2.0))
-                                                .rounded(px(4.0))
-                                                .text_size(px(10.5))
+                                                .rounded(spx(4.0))
+                                                .text_size(spx(10.5))
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     let payload = format!("{cmd_send}\n");
                                                     this.send_bytes_to_focused_terminal(
@@ -166,8 +167,8 @@ impl LiteConnectGpuiApp {
                                                 .flex()
                                                 .items_center()
                                                 .justify_center()
-                                                .size(px(20.0))
-                                                .rounded(px(4.0))
+                                                .size(spx(20.0))
+                                                .rounded(spx(4.0))
                                                 .bg(bg_tertiary())
                                                 .hover(|s| s.bg(rgb(0x0046_2929)))
                                                 .cursor_pointer()
@@ -179,7 +180,7 @@ impl LiteConnectGpuiApp {
                                                 .child(
                                                     svg()
                                                         .path("icons/trash.svg")
-                                                        .size(px(11.0))
+                                                        .size(spx(11.0))
                                                         .text_color(danger()),
                                                 ),
                                         ),
@@ -188,7 +189,7 @@ impl LiteConnectGpuiApp {
                         .child(
                             div()
                                 .font_family(metrics::mono_font())
-                                .text_size(px(11.0))
+                                .text_size(spx(11.0))
                                 .text_color(text_secondary())
                                 .overflow_hidden()
                                 .whitespace_nowrap()

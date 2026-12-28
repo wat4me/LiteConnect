@@ -1,3 +1,4 @@
+use crate::ui::metrics::spx;
 use crate::theme::{bg_panel, border_subtle, text_primary, text_secondary};
 use crate::ui::metrics;
 use gpui::{Div, Rgba, SharedString, div, prelude::*, px, svg};
@@ -33,8 +34,8 @@ pub fn section_card() -> Div {
     div()
         .flex()
         .flex_col()
-        .p(px(14.0))
-        .rounded(px(7.0))
+        .p(spx(14.0))
+        .rounded(spx(7.0))
         .bg(bg_panel())
         .border_1()
         .border_color(border_subtle())
@@ -42,11 +43,11 @@ pub fn section_card() -> Div {
 
 pub fn badge_pill(label: impl Into<SharedString>, color: Rgba) -> Div {
     div()
-        .px(px(6.0))
+        .px(spx(6.0))
         .py(px(1.0))
-        .rounded(px(4.0))
+        .rounded(spx(4.0))
         .bg(gpui::Hsla::from(color).alpha(0.10))
-        .text_size(px(10.5))
+        .text_size(spx(10.5))
         .text_color(color)
         .child(label.into())
 }
@@ -59,13 +60,13 @@ pub fn form_field(label: impl Into<SharedString>, input: impl IntoElement) -> Di
     div()
         .flex()
         .items_center()
-        .gap(px(metrics::INSET))
+        .gap(spx(metrics::INSET))
         .flex_shrink_0()
         .child(
             div()
-                .w(px(68.0))
+                .w(spx(68.0))
                 .flex_shrink_0()
-                .text_size(px(12.0))
+                .text_size(spx(12.0))
                 .text_color(text_secondary())
                 .child(label.into()),
         )
@@ -82,9 +83,9 @@ pub fn empty_state(
         .flex_col()
         .items_center()
         .justify_center()
-        .gap(px(metrics::GAP))
-        .px(px(metrics::INSET))
-        .py(px(28.0))
+        .gap(spx(metrics::GAP))
+        .px(spx(metrics::INSET))
+        .py(spx(28.0))
         .text_center()
         .flex_shrink_0()
         .child(
@@ -92,26 +93,26 @@ pub fn empty_state(
                 .flex()
                 .items_center()
                 .justify_center()
-                .size(px(40.0))
-                .rounded(px(metrics::PANEL_RADIUS))
+                .size(spx(40.0))
+                .rounded(spx(metrics::PANEL_RADIUS))
                 .bg(crate::theme::bg_active_pill())
                 .child(
                     svg()
                         .path(icon)
-                        .size(px(20.0))
+                        .size(spx(20.0))
                         .text_color(crate::theme::accent()),
                 ),
         )
         .child(
             div()
-                .text_size(px(13.5))
+                .text_size(spx(13.5))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(text_primary())
                 .child(title.into()),
         )
         .child(
             div()
-                .text_size(px(12.0))
+                .text_size(spx(12.0))
                 .text_color(text_secondary())
                 .child(desc.into()),
         )

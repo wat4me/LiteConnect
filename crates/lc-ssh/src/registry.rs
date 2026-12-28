@@ -19,6 +19,36 @@ pub struct ExecOutput {
     pub exit_code: Option<u32>,
 }
 
+/// Options for [`SessionRegistry::exec_command_with_options`].
+#[derive(Debug, Clone)]
+pub struct ExecOptions {
+    pub timeout: Duration,
+    pub stdin: Option<Vec<u8>>,
+    pub max_output_bytes: usize,
+    pub cancel: Option<CancellationToken>,
+}
+
+impl Default for ExecOptions {
+    fn default() -> Self {
+        Self {
+            timeout: Duration::from_secs(30),
+            stdin: None,
+            max_output_bytes: 512 * 1024,
+            cancel: None,
+        }
+    }
+}
+
+/// Detailed output from [`SessionRegistry::exec_command_with_options`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExecDetailedOutput {
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub exit_code: Option<u32>,
+    pub signal: Option<String>,
+    pub truncated: bool,
+}
+
 use crate::client::connect_and_open_pty;
 use crate::host_key::HostKeyStore;
 use crate::session_actor::{ActiveSession, SessionInput, TerminalEventSink, spawn_pty_actor};
@@ -327,49 +357,152 @@ impl SessionRegistry {
         command: impl Into<String>,
         timeout: Duration,
     ) -> LcResult<ExecOutput> {
+        let out = self
+            .exec_command_with_options(
+                session_id,
+                command,
+                ExecOptions {
+                    timeout,
+                    stdin: None,
+                    max_output_bytes: usize::MAX,
+                    cancel: None,
+                },
+            )
+            .await?;
+        Ok(ExecOutput {
+            stdout: out.stdout,
+            stderr: out.stderr,
+            exit_code: out.exit_code,
+        })
+    }
+
+    /// Runs a non-interactive command on an existing SSH session with optional `stdin`,
+    /// cancellation token, timeout, and output size cap.
+    #[allow(clippy::too_many_lines)]
+    pub async fn exec_command_with_options(
+        &self,
+        session_id: SessionId,
+        command: impl Into<String>,
+        options: ExecOptions,
+    ) -> LcResult<ExecDetailedOutput> {
         let cmd = command.into();
+        let timeout = options.timeout;
         let deadline = tokio::time::Instant::now() + timeout;
-        let mut channel = tokio::time::timeout_at(
-            deadline,
-            self.open_exec_channel(session_id, cmd, None),
-        )
-        .await
-        .map_err(|_| {
-            LcError::ConnectTimeout(format!(
-                "SSH exec open timed out after {}s",
-                timeout.as_secs()
-            ))
-        })??;
+        let cancel = options.cancel;
+        let open_fut = self.open_exec_channel(session_id, cmd, None);
+        let mut channel = match &cancel {
+            Some(tok) => tokio::select! {
+                () = tok.cancelled() => {
+                    return Err(LcError::TransferCancelled("exec cancelled".to_owned()));
+                }
+                res = tokio::time::timeout_at(deadline, open_fut) => {
+                    res.map_err(|_| {
+                        LcError::ConnectTimeout(format!(
+                            "SSH exec open timed out after {}s",
+                            timeout.as_secs()
+                        ))
+                    })??
+                }
+            },
+            None => tokio::time::timeout_at(deadline, open_fut)
+                .await
+                .map_err(|_| {
+                    LcError::ConnectTimeout(format!(
+                        "SSH exec open timed out after {}s",
+                        timeout.as_secs()
+                    ))
+                })??,
+        };
+
+        if let Some(stdin_bytes) = options.stdin {
+            for chunk in stdin_bytes.chunks(16 * 1024) {
+                channel
+                    .data(chunk)
+                    .await
+                    .map_err(|err| LcError::Ssh(format!("SSH exec stdin write failed: {err}")))?;
+            }
+            let _ = channel.eof().await;
+        }
+
+        let max_bytes = options.max_output_bytes;
         let work = async {
             let mut stdout = Vec::new();
             let mut stderr = Vec::new();
             let mut exit_code = None;
+            let mut signal = None;
+            let mut truncated = false;
             while let Some(msg) = channel.wait().await {
                 match msg {
-                    ChannelMsg::Data { data } => stdout.extend_from_slice(&data),
+                    ChannelMsg::Data { data } => {
+                        let used = stdout.len().saturating_add(stderr.len());
+                        if used < max_bytes {
+                            let take = data.len().min(max_bytes - used);
+                            stdout.extend_from_slice(&data[..take]);
+                            if take < data.len() {
+                                truncated = true;
+                            }
+                        } else {
+                            truncated = true;
+                        }
+                    }
                     ChannelMsg::ExtendedData { data, ext: 1 } => {
-                        stderr.extend_from_slice(&data);
+                        let used = stdout.len().saturating_add(stderr.len());
+                        if used < max_bytes {
+                            let take = data.len().min(max_bytes - used);
+                            stderr.extend_from_slice(&data[..take]);
+                            if take < data.len() {
+                                truncated = true;
+                            }
+                        } else {
+                            truncated = true;
+                        }
                     }
                     ChannelMsg::ExitStatus { exit_status } => exit_code = Some(exit_status),
+                    ChannelMsg::ExitSignal { signal_name, .. } => {
+                        signal = Some(format!("{signal_name:?}"));
+                    }
                     ChannelMsg::Close => break,
                     _ => {}
                 }
             }
-            ExecOutput {
+            ExecDetailedOutput {
                 stdout,
                 stderr,
                 exit_code,
+                signal,
+                truncated,
             }
         };
 
-        if let Ok(out) = tokio::time::timeout_at(deadline, work).await {
-            Ok(out)
-        } else {
-            let _ = channel.close().await;
-            Err(LcError::ConnectTimeout(format!(
-                "SSH exec timed out after {}s",
-                timeout.as_secs()
-            )))
+        match &cancel {
+            Some(tok) => tokio::select! {
+                () = tok.cancelled() => {
+                    let _ = channel.close().await;
+                    Err(LcError::TransferCancelled("exec cancelled".to_owned()))
+                }
+                res = tokio::time::timeout_at(deadline, work) => {
+                    if let Ok(out) = res {
+                        Ok(out)
+                    } else {
+                        let _ = channel.close().await;
+                        Err(LcError::ConnectTimeout(format!(
+                            "SSH exec timed out after {}s",
+                            timeout.as_secs()
+                        )))
+                    }
+                }
+            },
+            None => {
+                if let Ok(out) = tokio::time::timeout_at(deadline, work).await {
+                    Ok(out)
+                } else {
+                    let _ = channel.close().await;
+                    Err(LcError::ConnectTimeout(format!(
+                        "SSH exec timed out after {}s",
+                        timeout.as_secs()
+                    )))
+                }
+            }
         }
     }
 

@@ -1,10 +1,11 @@
+use crate::ui::spx;
 use crate::ui::metrics;
 use crate::app::{LiteConnectGpuiApp, fmt_bytes};
 use crate::inputs::InputId;
 use crate::theme::{
-    accent, accent_hover, accent_text, bg_active_pill, bg_hover, bg_primary, bg_secondary,
-    bg_tertiary, border_color, border_subtle, danger, file_code, file_folder, icon_muted, success,
-    text_primary, text_secondary, warning,
+    accent, accent_hover, accent_text, bg_active_pill, bg_hover, bg_panel, bg_primary,
+    bg_secondary, bg_tertiary, border_color, border_subtle, danger, file_code, file_folder,
+    icon_muted, success, text_primary, text_secondary, warning,
 };
 use crate::ui::make_tooltip;
 use gpui::{
@@ -221,33 +222,49 @@ impl LiteConnectGpuiApp {
 
         if self.sftp_tab == SftpSidebarTab::Transfers {
             let body = self.render_sftp_transfers_view(cx);
-            return div()
+            let mut container = div()
+                .relative()
                 .flex()
                 .flex_col()
                 .size_full()
-                .gap(px(6.0))
+                .gap(spx(6.0))
                 .child(toolbar)
-                .child(body)
-                .into_any_element();
+                .child(body);
+            if self.sftp_more_menu_open {
+                container = container
+                    .child(
+                        div()
+                            .id("sftp-more-backdrop-tr")
+                            .absolute()
+                            .inset_0()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    this.sftp_more_menu_open = false;
+                                    cx.notify();
+                                }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(30.0))
+                            .right(px(0.0))
+                            .w(spx(176.0))
+                            .rounded(spx(8.0))
+                            .bg(bg_panel())
+                            .border_1()
+                            .border_color(border_color())
+                            .shadow_lg()
+                            .p(spx(4.0))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(Self::render_sftp_more_menu(idx, &sid, &cur_dir, cx)),
+                    );
+            }
+            return container.into_any_element();
         }
 
-        let more_menu = if self.sftp_more_menu_open {
-            Some(
-                Self::render_sftp_more_menu(idx, &sid, &cur_dir, cx)
-                    .into_any_element(),
-            )
-        } else {
-            None
-        };
         let path_bar = self.render_sftp_path_bar(idx, &sid, &cur_dir, cx);
-        let bookmarks_bar = if self.sftp_bookmarks_open {
-            Some(
-                self.render_sftp_bookmarks_panel(idx, &sid, &cur_dir, cx)
-                    .into_any_element(),
-            )
-        } else {
-            None
-        };
         let search_bar = if self.sftp_search_open {
             Some(self.render_sftp_search_bar(cx).into_any_element())
         } else {
@@ -261,20 +278,97 @@ impl LiteConnectGpuiApp {
         };
         let tree_body = self.render_sftp_dir_tree(idx, &cur_dir, cx);
 
-        div()
+        let mut container = div()
+            .relative()
             .flex()
             .flex_col()
             .size_full()
-            .gap(px(6.0))
+            .gap(spx(6.0))
             .child(toolbar)
-            .children(more_menu)
             .child(path_bar)
-            .children(bookmarks_bar)
             .children(search_bar)
             .children(inline_bar)
             .children(batch_bar)
-            .child(tree_body)
-            .into_any_element()
+            .child(tree_body);
+
+        if self.sftp_more_menu_open {
+            container = container
+                .child(
+                    div()
+                        .id("sftp-more-backdrop")
+                        .absolute()
+                        .inset_0()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.sftp_more_menu_open = false;
+                                cx.notify();
+                            }),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(|this, _, _, cx| {
+                                this.sftp_more_menu_open = false;
+                                cx.notify();
+                            }),
+                        ),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(30.0))
+                        .right(px(0.0))
+                        .w(spx(176.0))
+                        .rounded(spx(8.0))
+                        .bg(bg_panel())
+                        .border_1()
+                        .border_color(border_color())
+                        .shadow_lg()
+                        .p(spx(4.0))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(Self::render_sftp_more_menu(idx, &sid, &cur_dir, cx)),
+                );
+        }
+
+        if self.sftp_bookmarks_open {
+            container = container
+                .child(
+                    div()
+                        .id("sftp-bm-backdrop")
+                        .absolute()
+                        .inset_0()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.sftp_bookmarks_open = false;
+                                cx.notify();
+                            }),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(|this, _, _, cx| {
+                                this.sftp_bookmarks_open = false;
+                                cx.notify();
+                            }),
+                        ),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(64.0))
+                        .left(px(0.0))
+                        .right(px(0.0))
+                        .rounded(spx(8.0))
+                        .bg(bg_panel())
+                        .border_1()
+                        .border_color(border_color())
+                        .shadow_lg()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(self.render_sftp_bookmarks_panel(idx, &sid, &cur_dir, cx)),
+                );
+        }
+
+        container.into_any_element()
     }
 
     fn render_sftp_batch_bar(
@@ -286,16 +380,16 @@ impl LiteConnectGpuiApp {
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(6.0))
-            .px(px(8.0))
-            .py(px(5.0))
-            .rounded(px(metrics::RADIUS))
+            .gap(spx(6.0))
+            .px(spx(8.0))
+            .py(spx(5.0))
+            .rounded(spx(metrics::RADIUS))
             .bg(Hsla::from(accent()).alpha(0.12))
             .border_1()
             .border_color(Hsla::from(accent()).alpha(0.35))
             .child(
                 div()
-                    .text_size(px(11.0))
+                    .text_size(spx(11.0))
                     .text_color(text_primary())
                     .child(format!("已选 {selected_count} 项")),
             )
@@ -303,17 +397,17 @@ impl LiteConnectGpuiApp {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(4.0))
+                    .gap(spx(4.0))
                     .child(
                         div()
                             .id("sftp-batch-download")
-                            .px(px(7.0))
+                            .px(spx(7.0))
                             .py(px(2.0))
-                            .rounded(px(4.0))
+                            .rounded(spx(4.0))
                             .bg(bg_tertiary())
                             .hover(|s| s.bg(bg_hover()))
                             .cursor_pointer()
-                            .text_size(px(10.5))
+                            .text_size(spx(10.5))
                             .text_color(text_primary())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.sftp_download_selected(idx);
@@ -324,13 +418,13 @@ impl LiteConnectGpuiApp {
                     .child(
                         div()
                             .id("sftp-batch-delete")
-                            .px(px(7.0))
+                            .px(spx(7.0))
                             .py(px(2.0))
-                            .rounded(px(4.0))
+                            .rounded(spx(4.0))
                             .bg(Hsla::from(danger()).alpha(0.16))
                             .hover(|s| s.bg(Hsla::from(danger()).alpha(0.28)))
                             .cursor_pointer()
-                            .text_size(px(10.5))
+                            .text_size(spx(10.5))
                             .text_color(danger())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.sftp_delete_selected(idx);
@@ -341,12 +435,12 @@ impl LiteConnectGpuiApp {
                     .child(
                         div()
                             .id("sftp-batch-cancel")
-                            .px(px(6.0))
+                            .px(spx(6.0))
                             .py(px(2.0))
-                            .rounded(px(4.0))
+                            .rounded(spx(4.0))
                             .hover(|s| s.bg(bg_hover()))
                             .cursor_pointer()
-                            .text_size(px(10.5))
+                            .text_size(spx(10.5))
                             .text_color(text_secondary())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.sftp_clear_selection(idx);
@@ -380,7 +474,7 @@ impl LiteConnectGpuiApp {
             .items_center()
             .justify_between()
             .gap(px(2.0))
-            .pb(px(4.0))
+            .pb(spx(4.0))
             .border_b_1()
             .border_color(border_subtle())
             .child(
@@ -395,8 +489,8 @@ impl LiteConnectGpuiApp {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .size(px(24.0))
-                            .rounded(px(5.0))
+                            .size(spx(24.0))
+                            .rounded(spx(5.0))
                             .cursor_pointer()
                             .hover(|s| s.bg(bg_active_pill()))
                             .tooltip(make_tooltip("定位到终端当前目录"))
@@ -408,7 +502,7 @@ impl LiteConnectGpuiApp {
                             .child(
                                 svg()
                                     .path("icons/locate.svg")
-                                    .size(px(14.0))
+                                    .size(spx(14.0))
                                     .text_color(icon_muted()),
                             ),
                     )
@@ -419,8 +513,8 @@ impl LiteConnectGpuiApp {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .size(px(24.0))
-                            .rounded(px(5.0))
+                            .size(spx(24.0))
+                            .rounded(spx(5.0))
                             .cursor_pointer()
                             .hover(|s| s.bg(bg_active_pill()))
                             .tooltip(make_tooltip("刷新目录"))
@@ -432,43 +526,19 @@ impl LiteConnectGpuiApp {
                             .child(
                                 svg()
                                     .path("icons/refresh.svg")
-                                    .size(px(14.0))
+                                    .size(spx(14.0))
                                     .text_color(icon_muted()),
                             ),
                     )
-                    // 3. Collapse other directories
-                    .child(
-                        div()
-                            .id("sftp-tb-collapse")
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(24.0))
-                            .rounded(px(5.0))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(bg_active_pill()))
-                            .tooltip(make_tooltip("折叠其他目录"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.sftp_tab = SftpSidebarTab::Files;
-                                this.sftp_collapse_other_dirs(idx);
-                                cx.notify();
-                            }))
-                            .child(
-                                svg()
-                                    .path("icons/list-collapse.svg")
-                                    .size(px(14.0))
-                                    .text_color(icon_muted()),
-                            ),
-                    )
-                    // 4. Search tree filter
+                    // 3. Search tree filter
                     .child(
                         div()
                             .id("sftp-tb-search")
                             .flex()
                             .items_center()
                             .justify_center()
-                            .size(px(24.0))
-                            .rounded(px(5.0))
+                            .size(spx(24.0))
+                            .rounded(spx(5.0))
                             .cursor_pointer()
                             .when(self.sftp_search_open, |d| d.bg(bg_active_pill()))
                             .hover(|s| s.bg(bg_active_pill()))
@@ -486,7 +556,7 @@ impl LiteConnectGpuiApp {
                             .child(
                                 svg()
                                     .path("icons/search.svg")
-                                    .size(px(14.0))
+                                    .size(spx(14.0))
                                     .text_color(if self.sftp_search_open {
                                         accent()
                                     } else {
@@ -494,55 +564,88 @@ impl LiteConnectGpuiApp {
                                     }),
                             ),
                     )
-                    // 5. Transfer list tab toggle with live badge
-                    .child(
+                    // 4. Transfer list tab toggle with live/unseen badge
+                    .child({
+                        let unseen = self.sftp_transfers_unseen;
+                        let unseen_err = self.sftp_transfers_unseen_error;
+                        let (badge_count, badge_bg) = if active_transfers > 0 {
+                            (active_transfers, accent())
+                        } else if unseen > 0 {
+                            (unseen, if unseen_err { danger() } else { success() })
+                        } else {
+                            (0, accent())
+                        };
+                        let badge_label = if badge_count > 99 {
+                            "99+".to_owned()
+                        } else {
+                            badge_count.to_string()
+                        };
+                        let tip = if active_transfers > 0 {
+                            format!("传输列表（{active_transfers} 个进行中）")
+                        } else if unseen > 0 && unseen_err {
+                            format!("传输列表（{unseen} 条新记录，含失败）")
+                        } else if unseen > 0 {
+                            format!("传输列表（{unseen} 条已完成）")
+                        } else {
+                            "传输列表".to_owned()
+                        };
                         div()
                             .id("sftp-tb-transfers")
                             .relative()
                             .flex()
                             .items_center()
                             .justify_center()
-                            .size(px(24.0))
-                            .rounded(px(5.0))
+                            .size(spx(24.0))
+                            .rounded(spx(5.0))
                             .cursor_pointer()
                             .when(in_transfers || active_transfers > 0, |d| {
                                 d.bg(bg_active_pill())
                             })
                             .hover(|s| s.bg(bg_active_pill()))
-                            .tooltip(make_tooltip("传输列表"))
+                            .tooltip(make_tooltip(tip))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.sftp_tab = if this.sftp_tab == SftpSidebarTab::Transfers {
-                                    SftpSidebarTab::Files
+                                this.sftp_more_menu_open = false;
+                                this.sftp_bookmarks_open = false;
+                                if this.sftp_tab == SftpSidebarTab::Transfers {
+                                    this.sftp_tab = SftpSidebarTab::Files;
                                 } else {
-                                    SftpSidebarTab::Transfers
-                                };
+                                    this.sftp_tab = SftpSidebarTab::Transfers;
+                                    this.sftp_transfers_unseen = 0;
+                                    this.sftp_transfers_unseen_error = false;
+                                }
                                 cx.notify();
                             }))
                             .child(
                                 svg()
                                     .path("icons/transfer.svg")
-                                    .size(px(14.0))
+                                    .size(spx(14.0))
                                     .text_color(if in_transfers || active_transfers > 0 {
                                         accent()
                                     } else {
                                         icon_muted()
                                     }),
                             )
-                            .when(active_transfers > 0, |d| {
+                            .when(badge_count > 0, |d| {
                                 d.child(
                                     div()
                                         .absolute()
                                         .top(px(-2.0))
-                                        .right(px(-2.0))
-                                        .px(px(3.0))
+                                        .right(px(-3.0))
+                                        .min_w(spx(13.0))
+                                        .h(spx(13.0))
+                                        .px(spx(3.0))
                                         .rounded_full()
-                                        .bg(accent())
-                                        .text_size(px(8.5))
+                                        .bg(badge_bg)
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .text_size(spx(8.5))
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
                                         .text_color(accent_text())
-                                        .child(active_transfers.to_string()),
+                                        .child(badge_label),
                                 )
-                            }),
-                    )
+                            })
+                    })
                     // 6. Upload files
                     .child(
                         div()
@@ -550,8 +653,8 @@ impl LiteConnectGpuiApp {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .size(px(24.0))
-                            .rounded(px(5.0))
+                            .size(spx(24.0))
+                            .rounded(spx(5.0))
                             .cursor_pointer()
                             .hover(|s| s.bg(bg_active_pill()))
                             .tooltip(make_tooltip("上传文件"))
@@ -585,75 +688,43 @@ impl LiteConnectGpuiApp {
                             .child(
                                 svg()
                                     .path("icons/upload.svg")
-                                    .size(px(14.0))
+                                    .size(spx(14.0))
                                     .text_color(icon_muted()),
-                            ),
-                    )
-                    // 7. New folder
-                    .child(
-                        div()
-                            .id("sftp-tb-mkdir")
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(24.0))
-                            .rounded(px(5.0))
-                            .cursor_pointer()
-                            .when(self.sftp_mkdir_open, |d| d.bg(bg_active_pill()))
-                            .hover(|s| s.bg(bg_active_pill()))
-                            .tooltip(make_tooltip("新建文件夹"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.sftp_tab = SftpSidebarTab::Files;
-                                this.sftp_mkdir_open = !this.sftp_mkdir_open;
-                                if this.sftp_mkdir_open {
-                                    this.focus_input(InputId::SftpMkdir, window, cx);
-                                } else {
-                                    this.blur_inputs(window, cx);
-                                }
-                                cx.notify();
-                            }))
-                            .child(
-                                svg()
-                                    .path("icons/folder-plus.svg")
-                                    .size(px(14.0))
-                                    .text_color(if self.sftp_mkdir_open {
-                                        accent()
-                                    } else {
-                                        icon_muted()
-                                    }),
                             ),
                     ),
             )
-            // Right: bound terminal chip + follow-terminal-path toggle
+            // Right: bound terminal chip (only in split mode) + follow-terminal-path toggle
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(3.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(3.0))
-                            .px(px(5.0))
-                            .py(px(2.0))
-                            .rounded(px(4.0))
-                            .bg(bg_secondary())
-                            .text_size(px(10.0))
-                            .text_color(text_secondary())
-                            .child(format!("终端 {tab_no}"))
-                            .when(follow_on, |d| {
-                                d.child(div().size(px(5.0)).rounded_full().bg(success()))
-                            }),
-                    )
+                    .gap(spx(3.0))
+                    .when(self.is_split_active(), |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(spx(3.0))
+                                .px(spx(5.0))
+                                .py(px(2.0))
+                                .rounded(spx(4.0))
+                                .bg(bg_secondary())
+                                .text_size(spx(10.0))
+                                .text_color(text_secondary())
+                                .child(format!("终端 {tab_no}"))
+                                .when(follow_on, |d| {
+                                    d.child(div().size(spx(5.0)).rounded_full().bg(success()))
+                                }),
+                        )
+                    })
                     .child(
                         div()
                             .id("sftp-tb-follow")
                             .flex()
                             .items_center()
                             .justify_center()
-                            .size(px(24.0))
-                            .rounded(px(5.0))
+                            .size(spx(24.0))
+                            .rounded(spx(5.0))
                             .cursor_pointer()
                             .when(follow_on, |d| {
                                 d.bg(bg_active_pill()).border_1().border_color(accent())
@@ -685,7 +756,7 @@ impl LiteConnectGpuiApp {
                             .child(
                                 svg()
                                     .path("icons/folder-sync.svg")
-                                    .size(px(14.0))
+                                    .size(spx(14.0))
                                     .text_color(if follow_on { accent() } else { icon_muted() }),
                             ),
                     )
@@ -695,20 +766,23 @@ impl LiteConnectGpuiApp {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .size(px(24.0))
-                            .rounded(px(5.0))
+                            .size(spx(24.0))
+                            .rounded(spx(5.0))
                             .cursor_pointer()
                             .when(self.sftp_more_menu_open, |d| d.bg(bg_active_pill()))
                             .hover(|s| s.bg(bg_active_pill()))
                             .tooltip(make_tooltip("更多操作"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.sftp_more_menu_open = !this.sftp_more_menu_open;
+                                if this.sftp_more_menu_open {
+                                    this.sftp_bookmarks_open = false;
+                                }
                                 cx.notify();
                             }))
                             .child(
                                 svg()
                                     .path("icons/more.svg")
-                                    .size(px(14.0))
+                                    .size(spx(14.0))
                                     .text_color(if self.sftp_more_menu_open {
                                         accent()
                                     } else {
@@ -722,8 +796,8 @@ impl LiteConnectGpuiApp {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .size(px(22.0))
-                            .rounded(px(5.0))
+                            .size(spx(22.0))
+                            .rounded(spx(5.0))
                             .cursor_pointer()
                             .hover(|s| s.bg(bg_active_pill()))
                             .tooltip(make_tooltip("关闭侧边栏"))
@@ -735,7 +809,7 @@ impl LiteConnectGpuiApp {
                             .child(
                                 svg()
                                     .path("icons/close.svg")
-                                    .size(px(12.0))
+                                    .size(spx(12.0))
                                     .text_color(icon_muted()),
                             ),
                     ),
@@ -757,11 +831,19 @@ impl LiteConnectGpuiApp {
             .flex()
             .flex_col()
             .gap(px(2.0))
-            .p(px(4.0))
-            .rounded(px(7.0))
-            .bg(bg_secondary())
-            .border_1()
-            .border_color(border_color())
+            .child(Self::ctx_menu_btn(
+                "sftp-more-mkdir",
+                "icons/folder-plus.svg",
+                "新建文件夹",
+                false,
+                cx.listener(|this, _, window, cx| {
+                    this.sftp_more_menu_open = false;
+                    this.sftp_tab = SftpSidebarTab::Files;
+                    this.sftp_mkdir_open = true;
+                    this.focus_input(InputId::SftpMkdir, window, cx);
+                    cx.notify();
+                }),
+            ))
             .child(Self::ctx_menu_btn(
                 "sftp-more-collapse",
                 "icons/list-collapse.svg",
@@ -796,6 +878,8 @@ impl LiteConnectGpuiApp {
                             backend.upload_sftp_folder(sid_c, dir_c, local_dir);
                             let _ = entity.update(cx, |app, cx| {
                                 app.sftp_tab = SftpSidebarTab::Transfers;
+                                app.sftp_transfers_unseen = 0;
+                                app.sftp_transfers_unseen_error = false;
                                 app.sftp_transfer_dir = TransferDirFilter::Upload;
                                 "正在上传文件夹…".clone_into(&mut app.status_line);
                                 cx.notify();
@@ -865,7 +949,7 @@ impl LiteConnectGpuiApp {
                 .flex()
                 .items_center()
                 .flex_1()
-                .h(px(24.0))
+                .h(spx(24.0))
                 .gap(px(2.0))
                 .cursor_text()
                 .overflow_hidden()
@@ -902,13 +986,13 @@ impl LiteConnectGpuiApp {
                 .child(
                     div()
                         .id("sftp-crumb-root")
-                        .px(px(4.0))
+                        .px(spx(4.0))
                         .py(px(1.0))
-                        .rounded(px(4.0))
+                        .rounded(spx(4.0))
                         .cursor_pointer()
                         .hover(|s| s.bg(bg_hover()))
                         .font_family(metrics::mono_font())
-                        .text_size(px(11.0))
+                        .text_size(spx(11.0))
                         .text_color(if cur_dir == "/" {
                             text_primary()
                         } else {
@@ -928,7 +1012,7 @@ impl LiteConnectGpuiApp {
             if start > 0 {
                 row = row.child(
                     div()
-                        .text_size(px(10.5))
+                        .text_size(spx(10.5))
                         .text_color(text_secondary())
                         .child("…/"),
                 );
@@ -939,7 +1023,7 @@ impl LiteConnectGpuiApp {
                 if ci > start {
                     row = row.child(
                         div()
-                            .text_size(px(10.5))
+                            .text_size(spx(10.5))
                             .text_color(text_secondary())
                             .child("/"),
                     );
@@ -947,13 +1031,13 @@ impl LiteConnectGpuiApp {
                 row = row.child(
                     div()
                         .id(("sftp-crumb", ci))
-                        .px(px(4.0))
+                        .px(spx(4.0))
                         .py(px(1.0))
-                        .rounded(px(4.0))
+                        .rounded(spx(4.0))
                         .cursor_pointer()
                         .hover(|s| s.bg(bg_hover()))
                         .font_family(metrics::mono_font())
-                        .text_size(px(11.0))
+                        .text_size(spx(11.0))
                         .text_color(if is_last {
                             text_primary()
                         } else {
@@ -975,11 +1059,11 @@ impl LiteConnectGpuiApp {
         div()
             .flex()
             .items_center()
-            .gap(px(4.0))
+            .gap(spx(4.0))
             .w_full()
-            .px(px(6.0))
-            .py(px(3.0))
-            .rounded(px(metrics::RADIUS))
+            .px(spx(6.0))
+            .py(spx(3.0))
+            .rounded(spx(metrics::RADIUS))
             .bg(bg_secondary())
             .border_1()
             .border_color(border_subtle())
@@ -991,8 +1075,8 @@ impl LiteConnectGpuiApp {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .size(px(20.0))
-                    .rounded(px(4.0))
+                    .size(spx(20.0))
+                    .rounded(spx(4.0))
                     .cursor_pointer()
                     .hover(|s| s.bg(bg_active_pill()))
                     .tooltip(make_tooltip("编辑路径"))
@@ -1010,7 +1094,7 @@ impl LiteConnectGpuiApp {
                     .child(
                         svg()
                             .path("icons/edit.svg")
-                            .size(px(11.0))
+                            .size(spx(11.0))
                             .text_color(if self.sftp_path_editing {
                                 accent()
                             } else {
@@ -1025,8 +1109,8 @@ impl LiteConnectGpuiApp {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .size(px(20.0))
-                    .rounded(px(4.0))
+                    .size(spx(20.0))
+                    .rounded(spx(4.0))
                     .cursor_pointer()
                     .hover(|s| s.bg(bg_active_pill()))
                     .tooltip(make_tooltip(if is_bookmarked {
@@ -1045,7 +1129,7 @@ impl LiteConnectGpuiApp {
                             } else {
                                 "icons/star.svg"
                             })
-                            .size(px(12.0))
+                            .size(spx(12.0))
                             .text_color(if is_bookmarked {
                                 warning()
                             } else {
@@ -1060,20 +1144,23 @@ impl LiteConnectGpuiApp {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .size(px(18.0))
-                    .rounded(px(4.0))
+                    .size(spx(18.0))
+                    .rounded(spx(4.0))
                     .cursor_pointer()
                     .when(self.sftp_bookmarks_open, |d| d.bg(bg_active_pill()))
                     .hover(|s| s.bg(bg_active_pill()))
                     .tooltip(make_tooltip("目录书签"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.sftp_bookmarks_open = !this.sftp_bookmarks_open;
+                        if this.sftp_bookmarks_open {
+                            this.sftp_more_menu_open = false;
+                        }
                         cx.notify();
                     }))
                     .child(
                         svg()
                             .path("icons/chevron-down.svg")
-                            .size(px(11.0))
+                            .size(spx(11.0))
                             .text_color(icon_muted()),
                     ),
             )
@@ -1099,14 +1186,12 @@ impl LiteConnectGpuiApp {
             .id("sftp-bookmarks-scroll")
             .flex()
             .flex_col()
-            .gap(px(4.0))
-            .p(px(6.0))
-            .max_h(px(180.0))
+            .gap(spx(4.0))
+            .p(spx(6.0))
+            .max_h(spx(180.0))
             .overflow_y_scroll()
-            .rounded(px(metrics::RADIUS))
-            .bg(bg_secondary())
-            .border_1()
-            .border_color(border_color())
+            .rounded(spx(metrics::RADIUS))
+            .bg(bg_panel())
             .child(
                 div()
                     .flex()
@@ -1114,20 +1199,20 @@ impl LiteConnectGpuiApp {
                     .justify_between()
                     .child(
                         div()
-                            .text_size(px(10.5))
+                            .text_size(spx(10.5))
                             .text_color(text_secondary())
                             .child("当前连接书签"),
                     )
                     .child(
                         div()
                             .id("sftp-bm-add-global")
-                            .px(px(5.0))
+                            .px(spx(5.0))
                             .py(px(1.0))
-                            .rounded(px(4.0))
+                            .rounded(spx(4.0))
                             .bg(bg_tertiary())
                             .hover(|s| s.bg(bg_active_pill()))
                             .cursor_pointer()
-                            .text_size(px(10.0))
+                            .text_size(spx(10.0))
                             .text_color(accent())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if this.sftp_global_bookmarks.iter().any(|b| b == &dir_for_global) {
@@ -1149,8 +1234,8 @@ impl LiteConnectGpuiApp {
         if bookmarks.is_empty() {
             box_el = box_el.child(
                 div()
-                    .py(px(3.0))
-                    .text_size(px(11.0))
+                    .py(spx(3.0))
+                    .text_size(spx(11.0))
                     .text_color(text_secondary())
                     .child("暂无当前连接书签，点击路径栏星标收藏。"),
             );
@@ -1165,9 +1250,9 @@ impl LiteConnectGpuiApp {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .px(px(6.0))
-                        .py(px(3.0))
-                        .rounded(px(4.0))
+                        .px(spx(6.0))
+                        .py(spx(3.0))
+                        .rounded(spx(4.0))
                         .hover(|s| s.bg(bg_hover()))
                         .child(
                             div()
@@ -1175,7 +1260,7 @@ impl LiteConnectGpuiApp {
                                 .flex_1()
                                 .cursor_pointer()
                                 .font_family(metrics::mono_font())
-                                .text_size(px(11.0))
+                                .text_size(spx(11.0))
                                 .text_color(text_primary())
                                 .overflow_hidden()
                                 .whitespace_nowrap()
@@ -1190,9 +1275,9 @@ impl LiteConnectGpuiApp {
                         .child(
                             div()
                                 .id(("sftp-bm-del", bi))
-                                .px(px(4.0))
+                                .px(spx(4.0))
                                 .cursor_pointer()
-                                .text_size(px(11.0))
+                                .text_size(spx(11.0))
                                 .text_color(text_secondary())
                                 .hover(|s| s.text_color(danger()))
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -1209,7 +1294,7 @@ impl LiteConnectGpuiApp {
                 .child(div().my(px(2.0)).h(px(1.0)).w_full().bg(border_subtle()))
                 .child(
                     div()
-                        .text_size(px(10.5))
+                        .text_size(spx(10.5))
                         .text_color(text_secondary())
                         .child("全局书签"),
                 );
@@ -1223,9 +1308,9 @@ impl LiteConnectGpuiApp {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .px(px(6.0))
-                        .py(px(3.0))
-                        .rounded(px(4.0))
+                        .px(spx(6.0))
+                        .py(spx(3.0))
+                        .rounded(spx(4.0))
                         .hover(|s| s.bg(bg_hover()))
                         .child(
                             div()
@@ -1233,7 +1318,7 @@ impl LiteConnectGpuiApp {
                                 .flex_1()
                                 .cursor_pointer()
                                 .font_family(metrics::mono_font())
-                                .text_size(px(11.0))
+                                .text_size(spx(11.0))
                                 .text_color(accent())
                                 .overflow_hidden()
                                 .whitespace_nowrap()
@@ -1248,9 +1333,9 @@ impl LiteConnectGpuiApp {
                         .child(
                             div()
                                 .id(("sftp-gbm-del", gi))
-                                .px(px(4.0))
+                                .px(spx(4.0))
                                 .cursor_pointer()
-                                .text_size(px(11.0))
+                                .text_size(spx(11.0))
                                 .text_color(text_secondary())
                                 .hover(|s| s.text_color(danger()))
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -1282,7 +1367,7 @@ impl LiteConnectGpuiApp {
             .flex()
             .flex_shrink_0()
             .items_center()
-            .gap(px(4.0))
+            .gap(spx(4.0))
             .child(
                 div()
                     .flex_1()
@@ -1349,12 +1434,16 @@ impl LiteConnectGpuiApp {
             .flex_col()
             .flex_1()
             .gap(px(1.0))
-            .rounded(px(metrics::RADIUS))
+            .pr(spx(12.0))
+            .rounded(spx(metrics::RADIUS))
             .border_1()
             .border_color(transparent_black())
             .overflow_y_scroll()
             .drag_over::<ExternalPaths>(|s, _, _, _| s.border_1().border_color(accent()))
             .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
+                if lc_dnd::is_dragging_out() {
+                    return;
+                }
                 let mut uploaded = 0usize;
                 for p in paths.paths() {
                     if p.is_dir() {
@@ -1382,9 +1471,9 @@ impl LiteConnectGpuiApp {
         if flat.is_empty() {
             list = list.child(
                 div()
-                    .pt(px(28.0))
+                    .pt(spx(28.0))
                     .text_center()
-                    .text_size(px(metrics::CAPTION))
+                    .text_size(spx(metrics::CAPTION))
                     .text_color(text_secondary())
                     .child(if filter.is_empty() {
                         "此目录为空".to_owned()
@@ -1410,24 +1499,24 @@ impl LiteConnectGpuiApp {
                                 .id(("sftp-more-row", i))
                                 .flex()
                                 .flex_col()
-                                .gap(px(4.0))
+                                .gap(spx(4.0))
                                 .pl(indent)
-                                .pr(px(6.0))
-                                .py(px(4.0))
+                                .pr(spx(6.0))
+                                .py(spx(4.0))
                                 .child(
                                     div()
                                         .flex()
                                         .flex_col()
-                                        .gap(px(4.0))
-                                        .px(px(7.0))
-                                        .py(px(5.0))
-                                        .rounded(px(5.0))
+                                        .gap(spx(4.0))
+                                        .px(spx(7.0))
+                                        .py(spx(5.0))
+                                        .rounded(spx(5.0))
                                         .bg(bg_secondary())
                                         .border_1()
                                         .border_color(border_subtle())
                                         .child(
                                             div()
-                                                .text_size(px(10.0))
+                                                .text_size(spx(10.0))
                                                 .text_color(text_secondary())
                                                 .child(format!("已显示 {shown} / {total} 个文件")),
                                         )
@@ -1435,17 +1524,17 @@ impl LiteConnectGpuiApp {
                                             div()
                                                 .flex()
                                                 .items_center()
-                                                .gap(px(6.0))
+                                                .gap(spx(6.0))
                                                 .child(
                                                     div()
                                                         .id(("sftp-show-more", i))
-                                                        .px(px(6.0))
+                                                        .px(spx(6.0))
                                                         .py(px(2.0))
-                                                        .rounded(px(4.0))
+                                                        .rounded(spx(4.0))
                                                         .bg(bg_tertiary())
                                                         .hover(|s| s.bg(bg_hover()))
                                                         .cursor_pointer()
-                                                        .text_size(px(10.5))
+                                                        .text_size(spx(10.5))
                                                         .text_color(text_primary())
                                                         .on_click(cx.listener(
                                                             move |this, _, _, cx| {
@@ -1470,13 +1559,13 @@ impl LiteConnectGpuiApp {
                                                 .child(
                                                     div()
                                                         .id(("sftp-show-all", i))
-                                                        .px(px(6.0))
+                                                        .px(spx(6.0))
                                                         .py(px(2.0))
-                                                        .rounded(px(4.0))
+                                                        .rounded(spx(4.0))
                                                         .bg(bg_tertiary())
                                                         .hover(|s| s.bg(bg_hover()))
                                                         .cursor_pointer()
-                                                        .text_size(px(10.5))
+                                                        .text_size(spx(10.5))
                                                         .text_color(accent())
                                                         .on_click(cx.listener(
                                                             move |this, _, _, cx| {
@@ -1507,6 +1596,11 @@ impl LiteConnectGpuiApp {
                         let is_dir = entry.is_dir;
                         let entry_norm = clean_remote_dir(&entry.path);
                         let is_current = is_dir && entry_norm == cur_dir;
+                        if is_dir
+                            && self.sftp_pending_center_dir.as_deref() == Some(entry_norm.as_str())
+                        {
+                            self.sftp_pending_center_row.set(Some(i));
+                        }
                         let is_branch =
                             is_dir && !is_current && is_ancestor_dir(&entry_norm, cur_dir);
                         let is_selected = !is_dir
@@ -1531,22 +1625,31 @@ impl LiteConnectGpuiApp {
                         let parent_btn = parent_dir;
                         let entry_btn = entry.clone();
 
+                        let row_group: SharedString = format!("sftp-row-{i}").into();
+                        let row_group_hover = row_group.clone();
                         let size_label = if is_dir {
                             String::new()
                         } else {
                             fmt_bytes(entry.size)
                         };
+                        let is_editable = !is_dir && !is_archive_name(&entry.name.to_lowercase());
+                        let sid_quick_dl = sid_btn.clone();
+                        let path_quick_dl = entry_btn.path.clone();
+                        let sid_quick_ed = sid_btn;
+                        let path_quick_ed = entry_btn.path.clone();
+                        let _ = parent_btn;
 
                         let mut row_el = div()
                             .id(("sftp-tree-row", i))
+                            .group(row_group)
                             .relative()
                             .flex()
                             .items_center()
                             .justify_between()
                             .pl(indent)
-                            .pr(px(4.0))
-                            .py(px(3.5))
-                            .rounded(px(5.0))
+                            .pr(spx(4.0))
+                            .py(spx(3.5))
+                            .rounded(spx(5.0))
                             .border_1()
                             .border_color(if is_selected {
                                 Hsla::from(accent())
@@ -1581,6 +1684,9 @@ impl LiteConnectGpuiApp {
                                 })
                                 .on_drop(cx.listener(move |this, paths: &ExternalPaths, _, cx| {
                                     cx.stop_propagation();
+                                    if lc_dnd::is_dragging_out() {
+                                        return;
+                                    }
                                     let mut uploaded = 0usize;
                                     for p in paths.paths() {
                                         if p.is_dir() {
@@ -1614,7 +1720,7 @@ impl LiteConnectGpuiApp {
                                     .left(px(2.0))
                                     .top(px(5.0))
                                     .bottom(px(5.0))
-                                    .w(px(2.5))
+                                    .w(spx(2.5))
                                     .rounded_full()
                                     .bg(accent()),
                             );
@@ -1626,8 +1732,8 @@ impl LiteConnectGpuiApp {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .size(px(16.0))
-                                .rounded(px(3.0))
+                                .size(spx(16.0))
+                                .rounded(spx(3.0))
                                 .cursor_pointer()
                                 .hover(|s| s.bg(bg_tertiary()))
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -1645,7 +1751,7 @@ impl LiteConnectGpuiApp {
                                         } else {
                                             "icons/chevron-right.svg"
                                         })
-                                        .size(px(11.0))
+                                        .size(spx(11.0))
                                         .text_color(if is_current || is_branch {
                                             accent()
                                         } else {
@@ -1658,19 +1764,19 @@ impl LiteConnectGpuiApp {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .size(px(16.0))
+                                .size(spx(16.0))
                                 .child(
                                     div()
                                         .flex()
                                         .items_center()
                                         .justify_center()
-                                        .size(px(12.0))
-                                        .rounded(px(3.0))
+                                        .size(spx(12.0))
+                                        .rounded(spx(3.0))
                                         .bg(accent())
                                         .child(
                                             svg()
                                                 .path("icons/check.svg")
-                                                .size(px(9.0))
+                                                .size(spx(9.0))
                                                 .text_color(accent_text()),
                                         ),
                                 )
@@ -1680,42 +1786,91 @@ impl LiteConnectGpuiApp {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .size(px(16.0))
+                                .size(spx(16.0))
                                 .child(
                                     div()
-                                        .size(px(12.0))
-                                        .rounded(px(3.0))
+                                        .size(spx(12.0))
+                                        .rounded(spx(3.0))
                                         .border_1()
                                         .border_color(border_color()),
                                 )
                                 .into_any_element()
                         } else {
-                            div().w(px(16.0)).into_any_element()
+                            div().w(spx(16.0)).into_any_element()
                         };
 
                         let mut node_click = div()
                             .id(("sftp-node-click", i))
                             .flex()
                             .items_center()
-                            .gap(px(6.0))
+                            .gap(spx(6.0))
                             .flex_1()
                             .overflow_hidden()
                             .cursor_pointer();
 
                         if is_dir {
-                            node_click = node_click.on_click(cx.listener(move |this, _, _, cx| {
-                                this.sftp_select_dir(idx, sid_open.clone(), &path_open);
-                                cx.notify();
-                            }));
+                            let sid_drag_dir = sess.session_id.clone();
+                            let entry_drag_dir = entry_open.clone();
+                            node_click = node_click
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, ev: &MouseDownEvent, _, _| {
+                                        if ev.click_count == 1 && lc_dnd::is_supported() {
+                                            this.sftp_out_drag =
+                                                Some(crate::app::PendingSftpOutDrag {
+                                                    session_idx: idx,
+                                                    session_id: sid_drag_dir.clone(),
+                                                    anchor: ev.position,
+                                                    entries: vec![entry_drag_dir.clone()],
+                                                    click_toggle: None,
+                                                });
+                                        }
+                                    }),
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if this.suppress_next_sftp_dir_click {
+                                        this.suppress_next_sftp_dir_click = false;
+                                        return;
+                                    }
+                                    this.sftp_select_dir(idx, sid_open.clone(), &path_open);
+                                    cx.notify();
+                                }));
                         } else {
                             node_click = node_click.on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                                     if ev.click_count >= 2 {
+                                        this.sftp_out_drag = None;
                                         this.sftp_open_file_default(
                                             sid_open.clone(),
                                             entry_open.clone(),
                                         );
+                                        cx.notify();
+                                    } else if lc_dnd::is_supported() {
+                                        let drag_entries = this
+                                            .sessions
+                                            .get(idx)
+                                            .filter(|s| {
+                                                s.sftp_selected_files
+                                                    .iter()
+                                                    .any(|sel| sel.path == entry_open.path)
+                                            })
+                                            .map_or_else(
+                                                || vec![entry_open.clone()],
+                                                |s| s.sftp_selected_files.clone(),
+                                            );
+                                        this.sftp_out_drag =
+                                            Some(crate::app::PendingSftpOutDrag {
+                                                session_idx: idx,
+                                                session_id: sid_open.clone(),
+                                                anchor: ev.position,
+                                                entries: drag_entries,
+                                                click_toggle: Some((
+                                                    entry_open.clone(),
+                                                    ev.modifiers.shift,
+                                                    Arc::clone(&visible_files_row),
+                                                )),
+                                            });
                                     } else {
                                         this.sftp_toggle_file_select(
                                             idx,
@@ -1723,8 +1878,8 @@ impl LiteConnectGpuiApp {
                                             ev.modifiers.shift,
                                             &visible_files_row,
                                         );
+                                        cx.notify();
                                     }
-                                    cx.notify();
                                 }),
                             );
                         }
@@ -1732,10 +1887,10 @@ impl LiteConnectGpuiApp {
                         let name_color = if is_current { accent() } else { text_primary() };
 
                         node_click = node_click
-                            .child(svg().path(icon_path).size(px(14.0)).text_color(icon_color))
+                            .child(svg().path(icon_path).size(spx(14.0)).text_color(icon_color))
                             .child(
                                 div()
-                                    .text_size(px(12.0))
+                                    .text_size(spx(12.0))
                                     .text_color(name_color)
                                     .overflow_hidden()
                                     .whitespace_nowrap()
@@ -1748,70 +1903,119 @@ impl LiteConnectGpuiApp {
                                     div()
                                         .flex()
                                         .items_center()
-                                        .gap(px(4.0))
+                                        .gap(spx(4.0))
                                         .flex_1()
                                         .overflow_hidden()
                                         .child(lead_slot)
                                         .child(node_click),
                                 )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(4.0))
-                                        .when(!size_label.is_empty(), |d| {
-                                            d.child(
-                                                div()
-                                                    .font_family(metrics::mono_font())
-                                                    .text_size(px(10.0))
-                                                    .text_color(text_secondary())
-                                                    .child(size_label),
-                                            )
-                                        })
-                                        .child(
-                                            div()
-                                                .id(("sftp-more-btn", i))
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .w(px(18.0))
-                                                .h(px(18.0))
-                                                .rounded(px(4.0))
-                                                .cursor_pointer()
-                                                .hover(|s| s.bg(bg_tertiary()))
-                                                .text_size(px(11.0))
-                                                .text_color(text_secondary())
-                                                .on_mouse_down(
-                                                    MouseButton::Left,
-                                                    cx.listener(
-                                                        move |this, ev: &MouseDownEvent, _, cx| {
-                                                            cx.stop_propagation();
-                                                            this.sftp_context_menu =
-                                                                Some(SftpContextTarget {
-                                                                    session_id: sid_btn.clone(),
-                                                                    parent_dir: parent_btn.clone(),
-                                                                    entry: entry_btn.clone(),
-                                                                    pos: ev.position,
-                                                                });
-                                                            cx.notify();
-                                                        },
-                                                    ),
+                                .when(!is_dir, |row| {
+                                    row.child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(spx(3.0))
+                                            .flex_shrink_0()
+                                            .when(!size_label.is_empty(), |d| {
+                                                d.child(
+                                                    div()
+                                                        .font_family(metrics::mono_font())
+                                                        .text_size(spx(10.0))
+                                                        .text_color(text_secondary())
+                                                        .child(size_label),
                                                 )
-                                                .child("⋯"),
-                                        ),
-                                ),
+                                            })
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(1.0))
+                                                    .opacity(0.0)
+                                                    .group_hover(row_group_hover, |s| s.opacity(1.0))
+                                                    .child(
+                                                        div()
+                                                            .id(("sftp-qdl-btn", i))
+                                                            .flex()
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .size(spx(18.0))
+                                                            .rounded(spx(4.0))
+                                                            .cursor_pointer()
+                                                            .hover(|s| s.bg(bg_tertiary()))
+                                                            .tooltip(make_tooltip("下载"))
+                                                            .on_mouse_down(
+                                                                MouseButton::Left,
+                                                                |_, _, cx| cx.stop_propagation(),
+                                                            )
+                                                            .on_click(cx.listener(
+                                                                move |this, _, _, cx| {
+                                                                    this.backend.download_sftp_file(
+                                                                        sid_quick_dl.clone(),
+                                                                        path_quick_dl.clone(),
+                                                                    );
+                                                                    cx.notify();
+                                                                },
+                                                            ))
+                                                            .child(
+                                                                svg()
+                                                                    .path("icons/download.svg")
+                                                                    .size(spx(11.5))
+                                                                    .text_color(text_secondary()),
+                                                            ),
+                                                    )
+                                                    .when(is_editable, |d| {
+                                                        d.child(
+                                                            div()
+                                                                .id(("sftp-qed-btn", i))
+                                                                .flex()
+                                                                .items_center()
+                                                                .justify_center()
+                                                                .size(spx(18.0))
+                                                                .rounded(spx(4.0))
+                                                                .cursor_pointer()
+                                                                .hover(|s| s.bg(bg_tertiary()))
+                                                                .tooltip(make_tooltip("编辑"))
+                                                                .on_mouse_down(
+                                                                    MouseButton::Left,
+                                                                    |_, _, cx| cx.stop_propagation(),
+                                                                )
+                                                                .on_click(cx.listener(
+                                                                    move |this, _, _, cx| {
+                                                                        this.backend.sftp_open_editor(
+                                                                            sid_quick_ed.clone(),
+                                                                            path_quick_ed.clone(),
+                                                                        );
+                                                                        cx.notify();
+                                                                    },
+                                                                ))
+                                                                .child(
+                                                                    svg()
+                                                                        .path("icons/edit.svg")
+                                                                        .size(spx(11.5))
+                                                                        .text_color(text_secondary()),
+                                                                ),
+                                                        )
+                                                    }),
+                                            ),
+                                    )
+                                }),
                         );
                     }
                 }
             }
         }
 
+        let dnd_hint = if lc_dnd::is_supported() {
+            "支持拖入上传 / 拖出下载"
+        } else {
+            "拖入文件可上传"
+        };
         let footer_text = if !filter.is_empty() {
             format!("已展开目录中匹配 {} 项", dir_count + file_count)
         } else if hidden_count > 0 {
-            format!("{dir_count} 个目录 · {file_count} 个文件 (+{hidden_count}) · 拖入文件可上传")
+            format!("{dir_count} 个目录 · {file_count} 个文件 (+{hidden_count}) · {dnd_hint}")
         } else {
-            format!("{dir_count} 个目录 · {file_count} 个文件 · 拖入文件可上传")
+            format!("{dir_count} 个目录 · {file_count} 个文件 · {dnd_hint}")
         };
 
         div()
@@ -1819,7 +2023,7 @@ impl LiteConnectGpuiApp {
             .flex_col()
             .flex_1()
             .overflow_hidden()
-            .gap(px(4.0))
+            .gap(spx(4.0))
             .child(
                 div()
                     .relative()
@@ -1838,11 +2042,11 @@ impl LiteConnectGpuiApp {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .pt(px(4.0))
-                    .px(px(4.0))
+                    .pt(spx(4.0))
+                    .px(spx(4.0))
                     .border_t_1()
                     .border_color(border_subtle())
-                    .text_size(px(10.0))
+                    .text_size(spx(10.0))
                     .text_color(text_secondary())
                     .overflow_hidden()
                     .whitespace_nowrap()
@@ -1978,15 +2182,15 @@ impl LiteConnectGpuiApp {
             .child(
                 div()
                     .flex()
-                    .gap(px(4.0))
+                    .gap(spx(4.0))
                     .child(
                         div()
                             .id("tr-dir-dl")
-                            .px(px(8.0))
-                            .py(px(3.0))
-                            .rounded(px(5.0))
+                            .px(spx(8.0))
+                            .py(spx(3.0))
+                            .rounded(spx(5.0))
                             .cursor_pointer()
-                            .text_size(px(metrics::CAPTION))
+                            .text_size(spx(metrics::CAPTION))
                             .bg(if dir_is_upload {
                                 bg_tertiary()
                             } else {
@@ -2006,11 +2210,11 @@ impl LiteConnectGpuiApp {
                     .child(
                         div()
                             .id("tr-dir-ul")
-                            .px(px(8.0))
-                            .py(px(3.0))
-                            .rounded(px(5.0))
+                            .px(spx(8.0))
+                            .py(spx(3.0))
+                            .rounded(spx(5.0))
                             .cursor_pointer()
-                            .text_size(px(metrics::CAPTION))
+                            .text_size(spx(metrics::CAPTION))
                             .bg(if dir_is_upload {
                                 bg_active_pill()
                             } else {
@@ -2031,12 +2235,12 @@ impl LiteConnectGpuiApp {
             .child(
                 div()
                     .id("tr-clear-done")
-                    .px(px(6.0))
+                    .px(spx(6.0))
                     .py(px(2.0))
-                    .rounded(px(4.0))
+                    .rounded(spx(4.0))
                     .bg(bg_tertiary())
                     .cursor_pointer()
-                    .text_size(px(10.5))
+                    .text_size(spx(10.5))
                     .text_color(text_secondary())
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.sftp_transfers
@@ -2046,7 +2250,7 @@ impl LiteConnectGpuiApp {
                     .child("清空已完成"),
             );
 
-        let mut status_row = div().flex().gap(px(4.0));
+        let mut status_row = div().flex().gap(spx(4.0));
         for &(st, label) in &[
             (TransferStatusFilter::All, "全部"),
             (TransferStatusFilter::Active, "进行中"),
@@ -2057,11 +2261,11 @@ impl LiteConnectGpuiApp {
             status_row = status_row.child(
                 div()
                     .id(SharedString::from(format!("tr-st-{label}")))
-                    .px(px(6.0))
+                    .px(spx(6.0))
                     .py(px(2.0))
-                    .rounded(px(4.0))
+                    .rounded(spx(4.0))
                     .cursor_pointer()
-                    .text_size(px(10.5))
+                    .text_size(spx(10.5))
                     .bg(if active { accent() } else { bg_secondary() })
                     .text_color(if active {
                         accent_text()
@@ -2081,7 +2285,7 @@ impl LiteConnectGpuiApp {
             .flex()
             .flex_col()
             .flex_1()
-            .gap(px(6.0))
+            .gap(spx(6.0))
             .overflow_y_scroll();
 
         if filtered.is_empty() {
@@ -2116,7 +2320,13 @@ impl LiteConnectGpuiApp {
                         fmt_bytes(item.total),
                         fmt_bytes(item.bytes_per_sec)
                     ),
-                    TransferItemStatus::Completed => format!("已完成 · {}", item.local_path),
+                    TransferItemStatus::Completed => {
+                        if item.local_path.is_empty() {
+                            "已完成 · 拖出下载".to_owned()
+                        } else {
+                            format!("已完成 · {}", item.local_path)
+                        }
+                    }
                     TransferItemStatus::Cancelled => "已取消".to_owned(),
                     TransferItemStatus::Error => {
                         item.error.clone().unwrap_or_else(|| "传输失败".to_owned())
@@ -2136,9 +2346,9 @@ impl LiteConnectGpuiApp {
                         .id(("tr-item", i))
                         .flex()
                         .flex_col()
-                        .gap(px(4.0))
-                        .p(px(8.0))
-                        .rounded(px(7.0))
+                        .gap(spx(4.0))
+                        .p(spx(8.0))
+                        .rounded(spx(7.0))
                         .bg(bg_primary())
                         .border_1()
                         .border_color(border_subtle())
@@ -2147,23 +2357,23 @@ impl LiteConnectGpuiApp {
                                 .flex()
                                 .items_center()
                                 .justify_between()
-                                .gap(px(6.0))
+                                .gap(spx(6.0))
                                 .child(
                                     div()
                                         .flex()
                                         .items_center()
-                                        .gap(px(6.0))
+                                        .gap(spx(6.0))
                                         .flex_1()
                                         .overflow_hidden()
                                         .child(
                                             svg()
                                                 .path(icon_name)
-                                                .size(px(12.0))
+                                                .size(spx(12.0))
                                                 .text_color(icon_col),
                                         )
                                         .child(
                                             div()
-                                                .text_size(px(12.0))
+                                                .text_size(spx(12.0))
                                                 .text_color(text_primary())
                                                 .overflow_hidden()
                                                 .whitespace_nowrap()
@@ -2173,12 +2383,12 @@ impl LiteConnectGpuiApp {
                                 .child(if item.status == TransferItemStatus::Running {
                                     div()
                                         .id(("tr-cancel", i))
-                                        .px(px(5.0))
+                                        .px(spx(5.0))
                                         .py(px(1.0))
-                                        .rounded(px(4.0))
+                                        .rounded(spx(4.0))
                                         .bg(Hsla::from(danger()).alpha(0.16))
                                         .cursor_pointer()
-                                        .text_size(px(10.0))
+                                        .text_size(spx(10.0))
                                         .text_color(danger())
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.backend.cancel_transfer(&tid_cancel);
@@ -2198,8 +2408,8 @@ impl LiteConnectGpuiApp {
                                                     .flex()
                                                     .items_center()
                                                     .justify_center()
-                                                    .size(px(20.0))
-                                                    .rounded(px(4.0))
+                                                    .size(spx(20.0))
+                                                    .rounded(spx(4.0))
                                                     .cursor_pointer()
                                                     .hover(|s| s.bg(bg_active_pill()))
                                                     .tooltip(make_tooltip("在文件夹中显示"))
@@ -2211,7 +2421,7 @@ impl LiteConnectGpuiApp {
                                                     .child(
                                                         svg()
                                                             .path("icons/folder.svg")
-                                                            .size(px(12.0))
+                                                            .size(spx(12.0))
                                                             .text_color(icon_muted()),
                                                     ),
                                             )
@@ -2219,9 +2429,9 @@ impl LiteConnectGpuiApp {
                                         .child(
                                             div()
                                                 .id(("tr-rm", i))
-                                                .px(px(4.0))
+                                                .px(spx(4.0))
                                                 .cursor_pointer()
-                                                .text_size(px(11.0))
+                                                .text_size(spx(11.0))
                                                 .text_color(text_secondary())
                                                 .hover(|s| s.text_color(danger()))
                                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -2237,7 +2447,7 @@ impl LiteConnectGpuiApp {
                         .child(
                             div()
                                 .font_family(metrics::mono_font())
-                                .text_size(px(10.5))
+                                .text_size(spx(10.5))
                                 .text_color(match item.status {
                                     TransferItemStatus::Completed => success(),
                                     TransferItemStatus::Error | TransferItemStatus::Cancelled => {
@@ -2253,7 +2463,7 @@ impl LiteConnectGpuiApp {
                             d.child(
                                 div()
                                     .w_full()
-                                    .h(px(4.0))
+                                    .h(spx(4.0))
                                     .rounded_full()
                                     .bg(bg_tertiary())
                                     .overflow_hidden()
@@ -2274,22 +2484,22 @@ impl LiteConnectGpuiApp {
             .flex()
             .items_center()
             .justify_between()
-            .pb(px(4.0))
+            .pb(spx(4.0))
             .border_b_1()
             .border_color(border_subtle())
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(5.0))
+                    .gap(spx(5.0))
                     .child(
                         div()
                             .id("tr-back-files")
                             .flex()
                             .items_center()
                             .justify_center()
-                            .size(px(22.0))
-                            .rounded(px(4.0))
+                            .size(spx(22.0))
+                            .rounded(spx(4.0))
                             .cursor_pointer()
                             .hover(|s| s.bg(bg_active_pill()))
                             .tooltip(make_tooltip("返回文件列表"))
@@ -2300,13 +2510,13 @@ impl LiteConnectGpuiApp {
                             .child(
                                 svg()
                                     .path("icons/chevron-left.svg")
-                                    .size(px(13.0))
+                                    .size(spx(13.0))
                                     .text_color(icon_muted()),
                             ),
                     )
                     .child(
                         div()
-                            .text_size(px(12.0))
+                            .text_size(spx(12.0))
                             .text_color(text_primary())
                             .child("传输列表"),
                     ),
@@ -2317,8 +2527,8 @@ impl LiteConnectGpuiApp {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .size(px(22.0))
-                    .rounded(px(4.0))
+                    .size(spx(22.0))
+                    .rounded(spx(4.0))
                     .cursor_pointer()
                     .hover(|s| s.bg(bg_active_pill()))
                     .tooltip(make_tooltip("关闭侧边栏"))
@@ -2329,7 +2539,7 @@ impl LiteConnectGpuiApp {
                     .child(
                         svg()
                             .path("icons/close.svg")
-                            .size(px(12.0))
+                            .size(spx(12.0))
                             .text_color(icon_muted()),
                     ),
             );
@@ -2338,7 +2548,7 @@ impl LiteConnectGpuiApp {
             .flex()
             .flex_col()
             .flex_1()
-            .gap(px(6.0))
+            .gap(spx(6.0))
             .overflow_hidden()
             .child(header)
             .child(dir_tabs)
@@ -2368,39 +2578,7 @@ impl LiteConnectGpuiApp {
             .is_some_and(|s| s.sftp_bookmarks.iter().any(|b| b == &path));
 
 
-        let mut menu = crate::ui::menu_container("sftp-ctx-menu-card", 218.0, viewport)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px(px(8.0))
-                    .py(px(4.0))
-                    .border_b_1()
-                    .border_color(border_subtle())
-                    .child(
-                        div()
-                            .font_family(metrics::mono_font())
-                            .text_size(px(11.0))
-                            .text_color(text_secondary())
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .child(name.clone()),
-                    )
-                    .child(
-                        div()
-                            .id("sftp-ctx-close")
-                            .px(px(4.0))
-                            .cursor_pointer()
-                            .text_size(px(12.0))
-                            .text_color(text_secondary())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.sftp_context_menu = None;
-                                cx.notify();
-                            }))
-                            .child("×"),
-                    ),
-            );
+        let mut menu = crate::ui::menu_container("sftp-ctx-menu-card", 188.0, viewport);
 
         if is_dir {
             let sid_open = sid.clone();
@@ -2412,7 +2590,7 @@ impl LiteConnectGpuiApp {
                 .child(Self::ctx_menu_btn(
                     "sftp-ctx-open",
                     "icons/folder.svg",
-                    "进入目录",
+                    "打开",
                     false,
                     cx.listener(move |this, _, _, cx| {
                         this.sftp_context_menu = None;
@@ -2421,9 +2599,28 @@ impl LiteConnectGpuiApp {
                     }),
                 ))
                 .child(Self::ctx_menu_btn(
+                    "sftp-ctx-bm",
+                    if is_bookmarked {
+                        "icons/star-fill.svg"
+                    } else {
+                        "icons/star.svg"
+                    },
+                    if is_bookmarked {
+                        "取消收藏"
+                    } else {
+                        "收藏此目录"
+                    },
+                    false,
+                    cx.listener(move |this, _, _, cx| {
+                        this.sftp_context_menu = None;
+                        this.toggle_sftp_bookmark(cur_idx, &path_bm);
+                        cx.notify();
+                    }),
+                ))
+                .child(Self::ctx_menu_btn(
                     "sftp-ctx-dl-folder",
                     "icons/download.svg",
-                    "下载文件夹…",
+                    "下载文件夹",
                     false,
                     cx.listener(move |this, _, _, cx| {
                         this.sftp_context_menu = None;
@@ -2452,25 +2649,6 @@ impl LiteConnectGpuiApp {
                         .detach();
                         cx.notify();
                     }),
-                ))
-                .child(Self::ctx_menu_btn(
-                    "sftp-ctx-bm",
-                    if is_bookmarked {
-                        "icons/star-fill.svg"
-                    } else {
-                        "icons/star.svg"
-                    },
-                    if is_bookmarked {
-                        "取消目录书签"
-                    } else {
-                        "收藏此目录"
-                    },
-                    false,
-                    cx.listener(move |this, _, _, cx| {
-                        this.sftp_context_menu = None;
-                        this.toggle_sftp_bookmark(cur_idx, &path_bm);
-                        cx.notify();
-                    }),
                 ));
         } else {
             let sid_dl = sid.clone();
@@ -2483,7 +2661,7 @@ impl LiteConnectGpuiApp {
                 .child(Self::ctx_menu_btn(
                     "sftp-ctx-dl",
                     "icons/download.svg",
-                    "下载到默认目录",
+                    "下载",
                     false,
                     cx.listener(move |this, _, _, cx| {
                         this.sftp_context_menu = None;
@@ -2495,7 +2673,7 @@ impl LiteConnectGpuiApp {
                 .child(Self::ctx_menu_btn(
                     "sftp-ctx-dl-to",
                     "icons/folder.svg",
-                    "下载到…",
+                    "下载到指定目录…",
                     false,
                     cx.listener(move |this, _, _, cx| {
                         this.sftp_context_menu = None;
@@ -2543,18 +2721,6 @@ impl LiteConnectGpuiApp {
                         .detach();
                         cx.notify();
                     }),
-                ))
-                .child(Self::ctx_menu_btn(
-                    "sftp-ctx-edit",
-                    "icons/file-text.svg",
-                    "在线编辑",
-                    false,
-                    cx.listener(move |this, _, _, cx| {
-                        this.sftp_context_menu = None;
-                        this.backend
-                            .sftp_open_editor(sid_ed.clone(), path_ed.clone());
-                        cx.notify();
-                    }),
                 ));
             if is_archive {
                 let archive_sid = sid.clone();
@@ -2562,8 +2728,8 @@ impl LiteConnectGpuiApp {
                 let dir_ex = parent_dir.clone();
                 menu = menu.child(Self::ctx_menu_btn(
                     "sftp-ctx-extract",
-                    "icons/file-archive.svg",
-                    "解压到当前目录",
+                    "icons/folder-up.svg",
+                    "远端解压",
                     false,
                     cx.listener(move |this, _, _, cx| {
                         this.sftp_context_menu = None;
@@ -2573,6 +2739,19 @@ impl LiteConnectGpuiApp {
                             path_ex.clone(),
                             dir_ex.clone(),
                         );
+                        cx.notify();
+                    }),
+                ));
+            } else {
+                menu = menu.child(Self::ctx_menu_btn(
+                    "sftp-ctx-edit",
+                    "icons/edit.svg",
+                    "编辑",
+                    false,
+                    cx.listener(move |this, _, _, cx| {
+                        this.sftp_context_menu = None;
+                        this.backend
+                            .sftp_open_editor(sid_ed.clone(), path_ed.clone());
                         cx.notify();
                     }),
                 ));
@@ -2589,7 +2768,6 @@ impl LiteConnectGpuiApp {
         let path_del = path;
 
         menu = menu
-            .child(div().my(px(2.0)).h(px(1.0)).w_full().bg(border_subtle()))
             .child(Self::ctx_menu_btn(
                 "sftp-ctx-rename",
                 "icons/edit.svg",
@@ -2605,8 +2783,8 @@ impl LiteConnectGpuiApp {
             ))
             .child(Self::ctx_menu_btn(
                 "sftp-ctx-props",
-                "icons/lock.svg",
-                "属性与权限",
+                "icons/settings.svg",
+                "属性",
                 false,
                 cx.listener(move |this, _, _, cx| {
                     this.sftp_context_menu = None;
@@ -2666,27 +2844,27 @@ impl LiteConnectGpuiApp {
         ];
         let perms: &[(&str, u32)] = &[("读 (r)", 4), ("写 (w)", 2), ("执行 (x)", 1)];
 
-        let mut matrix = div().flex().flex_col().gap(px(6.0));
+        let mut matrix = div().flex().flex_col().gap(spx(6.0));
         for (ri, &(role_label, shift)) in roles.iter().enumerate() {
             let mut row = div().flex().items_center().justify_between().child(
                 div()
-                    .w(px(120.0))
-                    .text_size(px(12.0))
+                    .w(spx(120.0))
+                    .text_size(spx(12.0))
                     .text_color(text_secondary())
                     .child(role_label),
             );
-            let mut btns = div().flex().gap(px(6.0));
+            let mut btns = div().flex().gap(spx(6.0));
             for (pi, &(p_label, mask)) in perms.iter().enumerate() {
                 let bit = mask << shift;
                 let checked = (props.mode_bits & bit) != 0;
                 btns = btns.child(
                     div()
                         .id(("perm-bit", ri * 4 + pi))
-                        .px(px(10.0))
-                        .py(px(4.0))
-                        .rounded(px(5.0))
+                        .px(spx(10.0))
+                        .py(spx(4.0))
+                        .rounded(spx(5.0))
                         .cursor_pointer()
-                        .text_size(px(metrics::CAPTION))
+                        .text_size(spx(metrics::CAPTION))
                         .bg(if checked { accent() } else { bg_tertiary() })
                         .text_color(if checked {
                             accent_text()
@@ -2722,21 +2900,21 @@ impl LiteConnectGpuiApp {
                         div()
                             .flex()
                             .flex_col()
-                            .gap(px(4.0))
-                            .p(px(10.0))
-                            .rounded(px(8.0))
+                            .gap(spx(4.0))
+                            .p(spx(10.0))
+                            .rounded(spx(8.0))
                             .bg(bg_secondary())
                             .child(
                                 div()
                                     .font_family(metrics::mono_font())
-                                    .text_size(px(11.0))
+                                    .text_size(spx(11.0))
                                     .text_color(text_secondary())
                                     .child(format!("路径: {}", props.entry.path)),
                             )
                             .child(
                                 div()
                                     .font_family(metrics::mono_font())
-                                    .text_size(px(11.0))
+                                    .text_size(spx(11.0))
                                     .text_color(text_secondary())
                                     .child(format!(
                                         "类型: {} · 大小: {}",
@@ -2756,18 +2934,18 @@ impl LiteConnectGpuiApp {
                             .justify_between()
                             .child(
                                 div()
-                                    .text_size(px(metrics::BODY))
+                                    .text_size(spx(metrics::BODY))
                                     .text_color(text_primary())
                                     .child("权限位设置"),
                             )
                             .child(
                                 div()
-                                    .px(px(8.0))
+                                    .px(spx(8.0))
                                     .py(px(2.0))
-                                    .rounded(px(5.0))
+                                    .rounded(spx(5.0))
                                     .bg(bg_tertiary())
                                     .font_family(metrics::mono_font())
-                                    .text_size(px(metrics::BODY))
+                                    .text_size(spx(metrics::BODY))
                                     .text_color(accent())
                                     .child(format!("0{octal}")),
                             ),
@@ -2777,17 +2955,17 @@ impl LiteConnectGpuiApp {
                         div()
                             .flex()
                             .justify_end()
-                            .gap(px(metrics::GAP))
-                            .pt(px(6.0))
+                            .gap(spx(metrics::GAP))
+                            .pt(spx(6.0))
                             .child(
                                 div()
                                     .id("props-cancel")
-                                    .px(px(12.0))
-                                    .py(px(6.0))
-                                    .rounded(px(metrics::RADIUS))
+                                    .px(spx(12.0))
+                                    .py(spx(6.0))
+                                    .rounded(spx(metrics::RADIUS))
                                     .bg(bg_tertiary())
                                     .cursor_pointer()
-                                    .text_size(px(12.0))
+                                    .text_size(spx(12.0))
                                     .text_color(text_primary())
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.sftp_props_modal = None;
@@ -2798,13 +2976,13 @@ impl LiteConnectGpuiApp {
                             .child(
                                 div()
                                     .id("props-apply")
-                                    .px(px(14.0))
-                                    .py(px(6.0))
-                                    .rounded(px(metrics::RADIUS))
+                                    .px(spx(14.0))
+                                    .py(spx(6.0))
+                                    .rounded(spx(metrics::RADIUS))
                                     .bg(accent())
                                     .hover(|s| s.bg(accent_hover()))
                                     .cursor_pointer()
-                                    .text_size(px(12.0))
+                                    .text_size(spx(12.0))
                                     .text_color(accent_text())
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.backend.sftp_chmod(
@@ -2859,17 +3037,17 @@ impl LiteConnectGpuiApp {
                     .child(
                         div()
                             .flex()
-                            .gap(px(6.0))
+                            .gap(spx(6.0))
                             .child(
                                 div()
                                     .id("dir-sync-mode-up")
                                     .flex_1()
-                                    .py(px(6.0))
+                                    .py(spx(6.0))
                                     .text_center()
-                                    .rounded(px(metrics::RADIUS))
+                                    .rounded(spx(metrics::RADIUS))
                                     .cursor_pointer()
                                     .bg(if is_upload { accent() } else { bg_tertiary() })
-                                    .text_size(px(12.0))
+                                    .text_size(spx(12.0))
                                     .text_color(if is_upload {
                                         accent_text()
                                     } else {
@@ -2887,12 +3065,12 @@ impl LiteConnectGpuiApp {
                                 div()
                                     .id("dir-sync-mode-down")
                                     .flex_1()
-                                    .py(px(6.0))
+                                    .py(spx(6.0))
                                     .text_center()
-                                    .rounded(px(metrics::RADIUS))
+                                    .rounded(spx(metrics::RADIUS))
                                     .cursor_pointer()
                                     .bg(if is_upload { bg_tertiary() } else { accent() })
-                                    .text_size(px(12.0))
+                                    .text_size(spx(12.0))
                                     .text_color(if is_upload {
                                         text_primary()
                                     } else {
@@ -2911,23 +3089,23 @@ impl LiteConnectGpuiApp {
                         div()
                             .flex()
                             .flex_col()
-                            .gap(px(4.0))
+                            .gap(spx(4.0))
                             .child(
                                 div()
-                                    .text_size(px(metrics::CAPTION))
+                                    .text_size(spx(metrics::CAPTION))
                                     .text_color(text_secondary())
                                     .child("远程目录"),
                             )
                             .child(
                                 div()
-                                    .px(px(10.0))
-                                    .py(px(6.0))
-                                    .rounded(px(metrics::RADIUS))
+                                    .px(spx(10.0))
+                                    .py(spx(6.0))
+                                    .rounded(spx(metrics::RADIUS))
                                     .bg(bg_secondary())
                                     .border_1()
                                     .border_color(border_subtle())
                                     .font_family(metrics::mono_font())
-                                    .text_size(px(12.0))
+                                    .text_size(spx(12.0))
                                     .text_color(text_primary())
                                     .child(remote_dir.clone()),
                             ),
@@ -2936,10 +3114,10 @@ impl LiteConnectGpuiApp {
                         div()
                             .flex()
                             .flex_col()
-                            .gap(px(4.0))
+                            .gap(spx(4.0))
                             .child(
                                 div()
-                                    .text_size(px(metrics::CAPTION))
+                                    .text_size(spx(metrics::CAPTION))
                                     .text_color(text_secondary())
                                     .child("本地目录"),
                             )
@@ -2947,18 +3125,18 @@ impl LiteConnectGpuiApp {
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(px(6.0))
+                                    .gap(spx(6.0))
                                     .child(
                                         div()
                                             .flex_1()
-                                            .px(px(10.0))
-                                            .py(px(6.0))
-                                            .rounded(px(metrics::RADIUS))
+                                            .px(spx(10.0))
+                                            .py(spx(6.0))
+                                            .rounded(spx(metrics::RADIUS))
                                             .bg(bg_secondary())
                                             .border_1()
                                             .border_color(border_subtle())
                                             .font_family(metrics::mono_font())
-                                            .text_size(px(metrics::CAPTION))
+                                            .text_size(spx(metrics::CAPTION))
                                             .text_color(if modal.local_dir.is_empty() {
                                                 text_secondary()
                                             } else {
@@ -2971,13 +3149,13 @@ impl LiteConnectGpuiApp {
                                     .child(
                                         div()
                                             .id("dir-sync-pick")
-                                            .px(px(10.0))
-                                            .py(px(6.0))
-                                            .rounded(px(metrics::RADIUS))
+                                            .px(spx(10.0))
+                                            .py(spx(6.0))
+                                            .rounded(spx(metrics::RADIUS))
                                             .bg(bg_tertiary())
                                             .hover(|s| s.bg(bg_active_pill()))
                                             .cursor_pointer()
-                                            .text_size(px(metrics::CAPTION))
+                                            .text_size(spx(metrics::CAPTION))
                                             .text_color(text_primary())
                                             .on_click(cx.listener(|_this, _, _, cx| {
                                                 let rx = cx.prompt_for_paths(PathPromptOptions {
@@ -3011,18 +3189,18 @@ impl LiteConnectGpuiApp {
                         div()
                             .flex()
                             .justify_end()
-                            .gap(px(metrics::GAP))
-                            .pt(px(6.0))
+                            .gap(spx(metrics::GAP))
+                            .pt(spx(6.0))
                             .child(
                                 div()
                                     .id("dir-sync-cancel")
-                                    .px(px(12.0))
-                                    .py(px(6.0))
-                                    .rounded(px(metrics::RADIUS))
+                                    .px(spx(12.0))
+                                    .py(spx(6.0))
+                                    .rounded(spx(metrics::RADIUS))
                                     .bg(bg_tertiary())
                                     .hover(|s| s.bg(bg_active_pill()))
                                     .cursor_pointer()
-                                    .text_size(px(12.0))
+                                    .text_size(spx(12.0))
                                     .text_color(text_primary())
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.sftp_dir_sync_modal = None;
@@ -3033,13 +3211,13 @@ impl LiteConnectGpuiApp {
                             .child(
                                 div()
                                     .id("dir-sync-start")
-                                    .px(px(14.0))
-                                    .py(px(6.0))
-                                    .rounded(px(metrics::RADIUS))
+                                    .px(spx(14.0))
+                                    .py(spx(6.0))
+                                    .rounded(spx(metrics::RADIUS))
                                     .bg(accent())
                                     .hover(|s| s.bg(accent_hover()))
                                     .cursor_pointer()
-                                    .text_size(px(12.0))
+                                    .text_size(spx(12.0))
                                     .text_color(accent_text())
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if local_dir_go.trim().is_empty() {
@@ -3101,7 +3279,7 @@ impl LiteConnectGpuiApp {
             )
             .child(
                 div()
-                    .text_size(px(12.5))
+                    .text_size(spx(12.5))
                     .text_color(text_secondary())
                     .child(format!("目标目录中已存在同名文件：{name}")),
             )
@@ -3119,7 +3297,7 @@ impl LiteConnectGpuiApp {
                     .child(
                         div()
                             .flex()
-                            .gap(px(8.0))
+                            .gap(spx(8.0))
                             .child(
                                 crate::ui::Button::new("sftp-conflict-rename", "自动重命名")
                                     .variant(crate::ui::ButtonVariant::Secondary)
@@ -3151,5 +3329,25 @@ impl LiteConnectGpuiApp {
                     ),
             ),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::app::compute_centered_scroll_y;
+
+    #[test]
+    fn centers_located_sftp_row_and_clamps_to_bounds() {
+        // Middle item: viewport [0, 400] (center 200), item [500, 524] (center 512), max_offset 600
+        let y_mid = compute_centered_scroll_y(0.0, 400.0, 500.0, 24.0, 600.0);
+        assert!((y_mid - (-312.0)).abs() < 0.01);
+
+        // Near top: desired offset would be positive -> clamped to 0
+        let y_top = compute_centered_scroll_y(0.0, 400.0, 20.0, 24.0, 600.0);
+        assert!((y_top - 0.0).abs() < 0.01);
+
+        // Near bottom: desired offset would exceed -max_offset -> clamped to -max_offset
+        let y_bottom = compute_centered_scroll_y(0.0, 400.0, 950.0, 24.0, 600.0);
+        assert!((y_bottom - (-600.0)).abs() < 0.01);
     }
 }

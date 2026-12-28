@@ -1,8 +1,23 @@
+#![allow(missing_debug_implementations)]
+
 mod ai_mcp;
 mod docker_db;
 mod ssh_sftp;
 mod store;
 pub use store::knowledge_storage_key;
+
+#[derive(Debug, Clone)]
+pub struct AiThreadSummary {
+    pub scope_id: String,
+    pub id: String,
+    pub title: String,
+    pub host_label: String,
+    pub connection_ids: Vec<String>,
+    pub updated_at: i64,
+    pub message_count: usize,
+    pub pinned: bool,
+    pub archived: bool,
+}
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -15,7 +30,7 @@ use lc_docker::{
     DockerAvailability, DockerContainerInspectResult, DockerContainerSummary, DockerExecEvent,
     DockerExecSink, DockerLogEvent, DockerLogSink, DockerService,
 };
-use lc_mcp::{McpServerHandle, McpServerStatus};
+use lc_mcp::{McpJobDetail, McpJobStore, McpJobSummary, McpServerHandle, McpServerStatus};
 use lc_protocol::{
     LcError, LcResult, SessionId, SessionSnapshot, SftpEntry, SshConnectRequest, TerminalEvent,
     TransferEvent,
@@ -37,11 +52,12 @@ pub struct AppPreferences {
     pub terminal_font_size: f32,
     pub terminal_font_family: String,
     pub ui_font_family: String,
+    pub ui_scale: f32,
     pub line_spacing: u16,
     pub compact_connections: bool,
     pub keepalive_secs: u32,
     pub download_dir: String,
-    pub workspace_layout: crate::ui::WorkspaceDockLayout,
+    pub workspace_layout: lc_ui::ui::WorkspaceDockLayout,
     pub titlebar_resources_visible: bool,
     pub titlebar_shortcuts_visible: bool,
     pub db_page_size: u32,
@@ -61,13 +77,14 @@ impl Default for AppPreferences {
         Self {
             theme: "dark".to_owned(),
             terminal_font_size: 13.5,
-            terminal_font_family: crate::ui::metrics::MONO_FONT.to_owned(),
-            ui_font_family: crate::ui::metrics::UI_FONT.to_owned(),
+            terminal_font_family: lc_ui::ui::metrics::MONO_FONT.to_owned(),
+            ui_font_family: lc_ui::ui::metrics::UI_FONT.to_owned(),
+            ui_scale: 1.0,
             line_spacing: 160,
             compact_connections: false,
             keepalive_secs: 30,
             download_dir: String::new(),
-            workspace_layout: crate::ui::WorkspaceDockLayout::default(),
+            workspace_layout: lc_ui::ui::WorkspaceDockLayout::default(),
             titlebar_resources_visible: true,
             titlebar_shortcuts_visible: true,
             db_page_size: 100,
@@ -134,6 +151,13 @@ impl AiKnowledgeMode {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AiKnowledgeHistoryEntry {
+    pub revision: u64,
+    pub content: String,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AiKnowledgeDoc {
     pub id: String,
     pub title: String,
@@ -141,6 +165,7 @@ pub struct AiKnowledgeDoc {
     pub revision: u64,
     pub updated_at: i64,
     pub always_include: bool,
+    pub history: Vec<AiKnowledgeHistoryEntry>,
 }
 
 #[derive(Debug, Clone)]
@@ -195,6 +220,7 @@ pub struct LoadedAiMessage {
     pub reasoning: String,
     pub tool_runs: Vec<AiToolRunItem>,
     pub segments: Vec<AiChatSegment>,
+    pub usage: Option<lc_ai::AiUsage>,
 }
 
 #[derive(Debug, Clone)]
@@ -400,6 +426,8 @@ pub enum UiEvent {
         request_id: String,
         run: AiToolRunItem,
     },
+    AiJobsUpdated(Vec<McpJobSummary>),
+    AiBackgroundJobSettled(McpJobDetail),
     AiKnowledgeChanged,
     ConnectionTested {
         connection_id: String,
@@ -545,6 +573,7 @@ pub struct GpuiBackend {
     pub ai_client: HttpAiClient,
     pub ai_streams: AiStreamTracker,
     pub ai_ssh_sessions: Arc<Mutex<std::collections::HashMap<String, SessionId>>>,
+    pub mcp_jobs: McpJobStore,
     pub mcp_server: Arc<Mutex<Option<McpServerHandle>>>,
     pub ui_tx: async_channel::Sender<UiEvent>,
     sys: Mutex<System>,
@@ -572,6 +601,17 @@ impl GpuiBackend {
         let ai_client = HttpAiClient::new()?;
         let ai_streams = AiStreamTracker::new();
         let (ui_tx, ui_rx) = async_channel::unbounded();
+        let mcp_jobs = McpJobStore::new();
+        {
+            let tx_changed = ui_tx.clone();
+            mcp_jobs.on_changed(move |jobs| {
+                let _ = tx_changed.try_send(UiEvent::AiJobsUpdated(jobs));
+            });
+            let tx_settled = ui_tx.clone();
+            mcp_jobs.on_settled(move |detail| {
+                let _ = tx_settled.try_send(UiEvent::AiBackgroundJobSettled(detail));
+            });
+        }
 
         Ok((
             Arc::new(Self {
@@ -588,6 +628,7 @@ impl GpuiBackend {
                 ai_client,
                 ai_streams,
                 ai_ssh_sessions: Arc::new(Mutex::new(std::collections::HashMap::new())),
+                mcp_jobs,
                 mcp_server: Arc::new(Mutex::new(None)),
                 ui_tx,
                 sys: Mutex::new(System::new()),
@@ -614,6 +655,7 @@ impl GpuiBackend {
         }
         self.transfers.cancel_all();
         self.ai_streams.abort_all();
+        self.mcp_jobs.shutdown_all();
         if let Ok(mut guard) = self.mcp_server.lock()
             && let Some(h) = guard.take()
         {

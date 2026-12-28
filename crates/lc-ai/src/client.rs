@@ -632,11 +632,15 @@ fn build_request_payload(req: &AiStreamRequest) -> (String, Value) {
                                 })
                             })
                             .collect();
-                        messages.push(json!({
+                        let mut entry = json!({
                             "role": "assistant",
                             "content": msg.content,
                             "tool_calls": tcs,
-                        }));
+                        });
+                        if let Some(rc) = &msg.reasoning_content {
+                            entry["reasoning_content"] = json!(rc);
+                        }
+                        messages.push(entry);
                     }
                     AiRole::Tool => {
                         messages.push(json!({
@@ -882,8 +886,15 @@ mod tests {
         let (_, body) = build_request_payload(&req_openai);
         assert_eq!(body["tools"][0]["function"]["name"], "exec");
         assert_eq!(body["messages"][2]["tool_calls"][0]["id"], "call_1");
+        assert!(body["messages"][2].get("reasoning_content").is_none());
         assert_eq!(body["messages"][3]["role"], "tool");
         assert_eq!(body["messages"][3]["tool_call_id"], "call_1");
+
+        let mut req_thinking = req_openai.clone();
+        req_thinking.messages[1] = AiMessage::assistant_with_tools("", vec![tc.clone()])
+            .with_reasoning_content(Some("let me check disk".to_owned()));
+        let (_, tbody) = build_request_payload(&req_thinking);
+        assert_eq!(tbody["messages"][2]["reasoning_content"], "let me check disk");
 
         let mut req_anth = req_openai;
         req_anth.protocol = AiProtocol::Anthropic;

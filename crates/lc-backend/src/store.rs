@@ -3,7 +3,7 @@ use super::{
     AiToolRunItem, AiToolRunStatus, AppPreferences, GpuiBackend, LoadedAiMessage,
 };
 use lc_store::AppDatabase;
-use crate::views_ai::AiThreadSummary;
+use crate::AiThreadSummary;
 use lc_ai::{AiProtocol, AiRole};
 use lc_db::DbConnectionConfig;
 use lc_protocol::{Connection, Group, KnownHostEntry, LcError, LcResult};
@@ -147,6 +147,30 @@ fn knowledge_record_id(scope: &str, doc_id: &str) -> String {
     json!([scope, doc_id]).to_string()
 }
 
+fn parse_knowledge_history(v: &Value) -> Vec<crate::AiKnowledgeHistoryEntry> {
+    v.get("historyRevisions")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    let revision = item.get("revision").and_then(Value::as_u64)?;
+                    let content = item
+                        .get("content")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned();
+                    let updated_at = item.get("updatedAt").and_then(Value::as_i64).unwrap_or(0);
+                    Some(crate::AiKnowledgeHistoryEntry {
+                        revision,
+                        content,
+                        updated_at,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn parse_knowledge_doc_value(v: &Value) -> Option<AiKnowledgeDoc> {
     let id = v.get("id").and_then(Value::as_str)?.to_owned();
     let title = v
@@ -165,6 +189,7 @@ fn parse_knowledge_doc_value(v: &Value) -> Option<AiKnowledgeDoc> {
         .get("alwaysInclude")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let history = parse_knowledge_history(v);
     Some(AiKnowledgeDoc {
         id,
         title,
@@ -172,6 +197,7 @@ fn parse_knowledge_doc_value(v: &Value) -> Option<AiKnowledgeDoc> {
         revision,
         updated_at,
         always_include,
+        history,
     })
 }
 
@@ -344,6 +370,46 @@ pub(crate) fn save_knowledge_doc_in_db(
         (1, None)
     };
 
+    let rec_id = knowledge_record_id(scope, &target_id);
+    let existing_val = db
+        .get_document::<Value>(KNOWLEDGE_DOCS_COLLECTION, &rec_id)
+        .ok()
+        .flatten();
+    let mut history = existing_val
+        .as_ref()
+        .map(parse_knowledge_history)
+        .unwrap_or_default();
+    if let Some(prev) = existing_val.as_ref() {
+        let prev_content = prev
+            .get("content")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        if prev_content != content {
+            let prev_rev = prev.get("revision").and_then(Value::as_u64).unwrap_or(1);
+            let prev_ts = prev.get("updatedAt").and_then(Value::as_i64).unwrap_or(0);
+            history.push(crate::AiKnowledgeHistoryEntry {
+                revision: prev_rev,
+                content: prev_content,
+                updated_at: prev_ts,
+            });
+            if history.len() > 10 {
+                let drop_n = history.len() - 10;
+                history.drain(0..drop_n);
+            }
+        }
+    }
+    let history_revs: Vec<Value> = history
+        .iter()
+        .map(|h| {
+            json!({
+                "revision": h.revision,
+                "content": h.content,
+                "updatedAt": h.updated_at,
+            })
+        })
+        .collect();
+
     let doc = AiKnowledgeDoc {
         id: target_id.clone(),
         title: clean_title.to_owned(),
@@ -351,16 +417,9 @@ pub(crate) fn save_knowledge_doc_in_db(
         revision: rev,
         updated_at: now,
         always_include,
+        history,
     };
 
-    let rec_id = knowledge_record_id(scope, &target_id);
-    let existing_val = db
-        .get_document::<Value>(KNOWLEDGE_DOCS_COLLECTION, &rec_id)
-        .ok()
-        .flatten();
-    let history_revs = existing_val
-        .and_then(|v| v.get("historyRevisions").cloned())
-        .unwrap_or_else(|| json!([]));
     let stored = json!({
         "id": doc.id,
         "title": doc.title,
@@ -595,15 +654,58 @@ fn parse_message_values(arr: &[Value]) -> Vec<LoadedAiMessage> {
                 .to_owned();
             let tool_runs = parse_tool_runs(item);
             let segments = parse_segments(item, &content, &reasoning);
+            let usage = parse_usage(item);
             Some(LoadedAiMessage {
                 role,
                 content,
                 reasoning,
                 tool_runs,
                 segments,
+                usage,
             })
         })
         .collect()
+}
+
+fn parse_usage(item: &Value) -> Option<lc_ai::AiUsage> {
+    let u = item.get("usage")?.as_object()?;
+    let input_tokens = u
+        .get("promptTokens")
+        .or_else(|| u.get("inputTokens"))
+        .and_then(Value::as_u64);
+    let output_tokens = u
+        .get("completionTokens")
+        .or_else(|| u.get("outputTokens"))
+        .and_then(Value::as_u64);
+    let total_tokens = u
+        .get("totalTokens")
+        .and_then(Value::as_u64)
+        .or_else(|| match (input_tokens, output_tokens) {
+            (Some(i), Some(o)) => Some(i.saturating_add(o)),
+            _ => None,
+        });
+    if input_tokens.is_none() && output_tokens.is_none() && total_tokens.is_none() {
+        return None;
+    }
+    Some(lc_ai::AiUsage {
+        input_tokens,
+        output_tokens,
+        total_tokens,
+    })
+}
+
+fn serialize_usage(usage: &lc_ai::AiUsage) -> Value {
+    let mut map = serde_json::Map::new();
+    if let Some(i) = usage.input_tokens {
+        map.insert("promptTokens".to_owned(), json!(i));
+    }
+    if let Some(o) = usage.output_tokens {
+        map.insert("completionTokens".to_owned(), json!(o));
+    }
+    if let Some(t) = usage.total_tokens {
+        map.insert("totalTokens".to_owned(), json!(t));
+    }
+    Value::Object(map)
 }
 
 fn parse_electron_threads(
@@ -842,16 +944,21 @@ impl GpuiBackend {
         if let Some(ff) = v
             .get("terminalFontFamily")
             .and_then(Value::as_str)
-            .and_then(crate::ui::metrics::normalize_font_family)
+            .and_then(lc_ui::ui::metrics::normalize_font_family)
         {
             prefs.terminal_font_family = ff;
         }
         if let Some(uf) = v
             .get("uiFontFamily")
             .and_then(Value::as_str)
-            .and_then(crate::ui::metrics::normalize_font_family)
+            .and_then(lc_ui::ui::metrics::normalize_font_family)
         {
             prefs.ui_font_family = uf;
+        }
+        if let Some(scale) = v.get("uiScale").and_then(Value::as_f64) {
+            #[allow(clippy::cast_possible_truncation)]
+            let s = lc_ui::ui::metrics::clamp_ui_scale(scale as f32);
+            prefs.ui_scale = s;
         }
         if let Some(spacing @ (140 | 160 | 180)) = v.get("gpuiLineSpacing").and_then(Value::as_u64) {
             prefs.line_spacing = u16::try_from(spacing).unwrap_or(160);
@@ -864,7 +971,7 @@ impl GpuiBackend {
             dl.clone_into(&mut prefs.download_dir);
         }
         if let Some(layout) = v.get("gpuiWorkspaceLayout") {
-            prefs.workspace_layout = crate::ui::WorkspaceDockLayout::from_json(layout);
+            prefs.workspace_layout = lc_ui::ui::WorkspaceDockLayout::from_json(layout);
         }
         if let Some(b) = v.get("titlebarResourcesVisible").and_then(Value::as_bool) {
             prefs.titlebar_resources_visible = b;
@@ -949,6 +1056,12 @@ impl GpuiBackend {
                 obj.insert(
                     "uiFontFamily".to_owned(),
                     Value::String(prefs.ui_font_family.clone()),
+                );
+                obj.insert(
+                    "uiScale".to_owned(),
+                    json!(f64::from(lc_ui::ui::metrics::clamp_ui_scale(
+                        prefs.ui_scale
+                    ))),
                 );
                 obj.insert("gpuiLineSpacing".to_owned(), json!(prefs.line_spacing));
                 obj.insert("gpuiCompactConnections".to_owned(), json!(prefs.compact_connections));
@@ -1573,18 +1686,24 @@ impl GpuiBackend {
                         .get("createdAt")
                         .and_then(Value::as_i64)
                         .unwrap_or(now);
-                    if let Some(m_obj) = preserved.as_object_mut()
-                        && !item.reasoning.is_empty()
-                        && m_obj
-                            .get("reasoningContent")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .is_empty()
-                    {
-                        m_obj.insert(
-                            "reasoningContent".to_owned(),
-                            Value::String(item.reasoning.clone()),
-                        );
+                    if let Some(m_obj) = preserved.as_object_mut() {
+                        if !item.reasoning.is_empty()
+                            && m_obj
+                                .get("reasoningContent")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .is_empty()
+                        {
+                            m_obj.insert(
+                                "reasoningContent".to_owned(),
+                                Value::String(item.reasoning.clone()),
+                            );
+                        }
+                        if let Some(u) = &item.usage
+                            && m_obj.get("usage").is_none()
+                        {
+                            m_obj.insert("usage".to_owned(), serialize_usage(u));
+                        }
                     }
                     (mid, cat, preserved)
                 } else {
@@ -1615,6 +1734,9 @@ impl GpuiBackend {
                         }
                         if !item.segments.is_empty() {
                             m_obj.insert("segments".to_owned(), serialize_segments(&item.segments));
+                        }
+                        if let Some(u) = &item.usage {
+                            m_obj.insert("usage".to_owned(), serialize_usage(u));
                         }
                     }
                     (mid, cat, msg)

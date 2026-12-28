@@ -4,6 +4,16 @@ use std::sync::{OnceLock, RwLock};
 
 pub const UI_FONT: &str = "Segoe UI Variable Text";
 pub const MONO_FONT: &str = "Cascadia Mono";
+pub const BASE_REM_SIZE: f32 = 16.0;
+pub const UI_SCALE_MIN: f32 = 0.85;
+pub const UI_SCALE_MAX: f32 = 1.35;
+pub const UI_SCALE_STEP: f32 = 0.05;
+pub const UI_SCALE_PRESETS: &[(f32, &str)] = &[
+    (0.90, "紧凑"),
+    (1.00, "标准"),
+    (1.10, "舒适"),
+    (1.20, "偏大"),
+];
 pub const TITLE: f32 = 18.0;
 pub const BODY: f32 = 12.5;
 pub const CAPTION: f32 = 11.5;
@@ -17,6 +27,24 @@ pub const RAIL: f32 = 48.0;
 pub const SIDEBAR: f32 = 232.0;
 pub const BAR: f32 = 38.0;
 pub const TOOL: f32 = 34.0;
+
+#[inline]
+pub fn spx(design_px: f32) -> gpui::Rems {
+    gpui::rems(design_px / BASE_REM_SIZE)
+}
+
+pub fn clamp_ui_scale(scale: f32) -> f32 {
+    if !scale.is_finite() {
+        return 1.0;
+    }
+    let clamped = scale.clamp(UI_SCALE_MIN, UI_SCALE_MAX);
+    (clamped * 20.0).round() / 20.0
+}
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+pub fn ui_scale_percent(scale: f32) -> u32 {
+    (clamp_ui_scale(scale) * 100.0).round() as u32
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FontOption {
@@ -225,5 +253,21 @@ mod tests {
         );
         assert_eq!(normalize_font_family("monospace, sans-serif"), None);
         assert_eq!(normalize_font_family("   "), None);
+    }
+
+    #[test]
+    fn ui_scale_clamps_snaps_and_converts() {
+        assert!((clamp_ui_scale(f32::NAN) - 1.0).abs() < f32::EPSILON);
+        assert!((clamp_ui_scale(f32::INFINITY) - 1.0).abs() < f32::EPSILON);
+        assert!((clamp_ui_scale(0.5) - UI_SCALE_MIN).abs() < f32::EPSILON);
+        assert!((clamp_ui_scale(2.0) - UI_SCALE_MAX).abs() < f32::EPSILON);
+        assert!((clamp_ui_scale(1.074) - 1.05).abs() < f32::EPSILON);
+        assert!((clamp_ui_scale(1.076) - 1.10).abs() < f32::EPSILON);
+        assert_eq!(ui_scale_percent(1.0), 100);
+        assert_eq!(ui_scale_percent(0.85), 85);
+        assert_eq!(ui_scale_percent(1.35), 135);
+        assert_eq!(ui_scale_percent(1.12), 110);
+        assert_eq!(spx(16.0), gpui::rems(1.0));
+        assert_eq!(spx(12.0), gpui::rems(0.75));
     }
 }

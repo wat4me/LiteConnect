@@ -1,3 +1,4 @@
+use crate::ui::spx;
 use crate::app::{DockerDetailTab, DockerStateFilter, LiteConnectGpuiApp, fmt_bytes};
 use crate::inputs::InputId;
 use crate::theme::{
@@ -19,13 +20,13 @@ impl LiteConnectGpuiApp {
             .flex()
             .flex_col()
             .size_full()
-            .gap(px(metrics::GAP))
+            .gap(spx(metrics::GAP))
             .child(
                 div()
-                    .pb(px(6.0))
+                    .pb(spx(6.0))
                     .border_b_1()
                     .border_color(border_subtle())
-                    .text_size(px(metrics::BODY))
+                    .text_size(spx(metrics::BODY))
                     .text_color(text_primary())
                     .child("服务器监控"),
             );
@@ -33,7 +34,7 @@ impl LiteConnectGpuiApp {
         let Some(data) = self.monitors.get(connection_id) else {
             return root.child(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(spx(12.0))
                     .text_color(text_secondary())
                     .child("正在采集系统指标..."),
             );
@@ -53,7 +54,7 @@ impl LiteConnectGpuiApp {
             .flex()
             .flex_col()
             .flex_1()
-            .gap(px(metrics::GAP))
+            .gap(spx(metrics::GAP))
             .overflow_y_scroll()
             .child(
                 div()
@@ -62,13 +63,13 @@ impl LiteConnectGpuiApp {
                     .gap(px(2.0))
                     .child(
                         div()
-                            .text_size(px(13.0))
+                            .text_size(spx(13.0))
                             .text_color(text_primary())
                             .child(data.hostname.clone()),
                     )
                     .child(
                         div()
-                            .text_size(px(11.0))
+                            .text_size(spx(11.0))
                             .text_color(text_secondary())
                             .child(format!("{} · {}", data.kernel, data.uptime)),
                     ),
@@ -81,7 +82,7 @@ impl LiteConnectGpuiApp {
             .child(
                 div()
                     .font_family(metrics::mono_font())
-                    .text_size(px(11.0))
+                    .text_size(spx(11.0))
                     .text_color(text_secondary())
                     .child(format!(
                         "Load: {:.2} / {:.2} / {:.2}",
@@ -99,8 +100,8 @@ impl LiteConnectGpuiApp {
             ))
             .child(
                 div()
-                    .pt(px(4.0))
-                    .text_size(px(metrics::CAPTION))
+                    .pt(spx(4.0))
+                    .text_size(spx(metrics::CAPTION))
                     .text_color(text_secondary())
                     .child("磁盘挂载"),
             );
@@ -117,8 +118,8 @@ impl LiteConnectGpuiApp {
 
         body = body.child(
             div()
-                .pt(px(4.0))
-                .text_size(px(metrics::CAPTION))
+                .pt(spx(4.0))
+                .text_size(spx(metrics::CAPTION))
                 .text_color(text_secondary())
                 .child("Top 进程"),
         );
@@ -126,7 +127,7 @@ impl LiteConnectGpuiApp {
             body = body.child(
                 div()
                     .font_family(metrics::mono_font())
-                    .text_size(px(11.0))
+                    .text_size(spx(11.0))
                     .text_color(text_primary())
                     .child(format!("{:>5.1}%  {:>4.1}%  {}", p.cpu, p.mem, p.command)),
             );
@@ -192,8 +193,8 @@ impl LiteConnectGpuiApp {
             .flex()
             .items_center()
             .justify_between()
-            .px(px(16.0))
-            .h(px(44.0))
+            .px(spx(16.0))
+            .h(spx(44.0))
             .flex_shrink_0()
             .bg(bg_panel())
             .border_b_1()
@@ -202,16 +203,16 @@ impl LiteConnectGpuiApp {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(10.0))
+                    .gap(spx(10.0))
                     .child(
                         svg()
                             .path("icons/docker.svg")
-                            .size(px(16.0))
+                            .size(spx(16.0))
                             .text_color(accent()),
                     )
                     .child(
                         div()
-                            .text_size(px(13.5))
+                            .text_size(spx(13.5))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(text_primary())
                             .child("Docker"),
@@ -222,22 +223,22 @@ impl LiteConnectGpuiApp {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(6.0))
+                    .gap(spx(6.0))
                     .child(
                         div()
                             .id("docker-refresh-all")
                             .flex()
                             .items_center()
-                            .gap(px(5.0))
-                            .px(px(10.0))
-                            .h(px(26.0))
-                            .rounded(px(metrics::RADIUS))
+                            .gap(spx(5.0))
+                            .px(spx(10.0))
+                            .h(spx(26.0))
+                            .rounded(spx(metrics::RADIUS))
                             .bg(bg_tertiary())
                             .border_1()
                             .border_color(border_subtle())
                             .hover(|s| s.bg(bg_active_pill()))
                             .cursor_pointer()
-                            .text_size(px(11.5))
+                            .text_size(spx(11.5))
                             .text_color(text_primary())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.backend.load_docker(sid_refresh.clone());
@@ -256,7 +257,7 @@ impl LiteConnectGpuiApp {
                             .child(
                                 svg()
                                     .path("icons/refresh.svg")
-                                    .size(px(12.0))
+                                    .size(spx(12.0))
                                     .text_color(icon_muted()),
                             )
                             .child("刷新"),
@@ -266,16 +267,16 @@ impl LiteConnectGpuiApp {
                             .id("docker-back-terminal")
                             .flex()
                             .items_center()
-                            .gap(px(5.0))
-                            .px(px(10.0))
-                            .h(px(26.0))
-                            .rounded(px(metrics::RADIUS))
+                            .gap(spx(5.0))
+                            .px(spx(10.0))
+                            .h(spx(26.0))
+                            .rounded(spx(metrics::RADIUS))
                             .bg(bg_tertiary())
                             .border_1()
                             .border_color(border_subtle())
                             .hover(|s| s.bg(bg_active_pill()))
                             .cursor_pointer()
-                            .text_size(px(11.5))
+                            .text_size(spx(11.5))
                             .text_color(text_secondary())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(s) = this.sessions.get_mut(idx) {
@@ -301,8 +302,8 @@ impl LiteConnectGpuiApp {
             .flex_1()
             .min_h_0()
             .min_w_0()
-            .p(px(14.0))
-            .gap(px(12.0))
+            .p(spx(14.0))
+            .gap(spx(12.0))
             .child(left_col);
 
         if let Some(container) = selected_container {
@@ -318,15 +319,15 @@ impl LiteConnectGpuiApp {
             .when_some(banner_text, |d, msg| {
                 d.child(
                     div()
-                        .mx(px(14.0))
-                        .mt(px(10.0))
-                        .px(px(12.0))
-                        .py(px(8.0))
-                        .rounded(px(6.0))
+                        .mx(spx(14.0))
+                        .mt(spx(10.0))
+                        .px(spx(12.0))
+                        .py(spx(8.0))
+                        .rounded(spx(6.0))
                         .bg(Hsla::from(status_color).alpha(0.12))
                         .border_1()
                         .border_color(Hsla::from(status_color).alpha(0.35))
-                        .text_size(px(12.0))
+                        .text_size(spx(12.0))
                         .text_color(text_primary())
                         .child(msg),
                 )
@@ -367,13 +368,13 @@ impl LiteConnectGpuiApp {
             let active = cur_filter == f;
             div()
                 .id(id)
-                .px(px(9.0))
-                .h(px(26.0))
+                .px(spx(9.0))
+                .h(spx(26.0))
                 .flex()
                 .items_center()
-                .rounded(px(5.0))
+                .rounded(spx(5.0))
                 .cursor_pointer()
-                .text_size(px(11.5))
+                .text_size(spx(11.5))
                 .when(active, |d| {
                     d.bg(bg_active_pill())
                         .text_color(text_primary())
@@ -396,7 +397,7 @@ impl LiteConnectGpuiApp {
         let toolbar = div()
             .flex()
             .items_center()
-            .gap(px(8.0))
+            .gap(spx(8.0))
             .flex_shrink_0()
             .child(
                 div()
@@ -404,7 +405,7 @@ impl LiteConnectGpuiApp {
                     .items_center()
                     .gap(px(2.0))
                     .p(px(2.0))
-                    .rounded(px(6.0))
+                    .rounded(spx(6.0))
                     .bg(bg_secondary())
                     .border_1()
                     .border_color(border_subtle())
@@ -427,28 +428,28 @@ impl LiteConnectGpuiApp {
             .child(
                 div()
                     .flex_1()
-                    .min_w(px(140.0))
+                    .min_w(spx(140.0))
                     .child(self.input_view(InputId::DockerSearch)),
             );
 
         let table_head = div()
             .flex()
             .items_center()
-            .h(px(28.0))
-            .px(px(10.0))
-            .gap(px(10.0))
+            .h(spx(28.0))
+            .px(spx(10.0))
+            .gap(spx(10.0))
             .flex_shrink_0()
             .bg(bg_panel())
             .border_b_1()
             .border_color(border_subtle())
-            .text_size(px(11.0))
+            .text_size(spx(11.0))
             .text_color(text_secondary())
-            .child(div().w(px(72.0)).flex_shrink_0().child("状态"))
+            .child(div().w(spx(72.0)).flex_shrink_0().child("状态"))
             .child(div().flex_1().min_w_0().child("容器 / 镜像"))
             .when(!has_detail, |d| {
-                d.child(div().w(px(190.0)).flex_shrink_0().child("端口 / 运行状态"))
+                d.child(div().w(spx(190.0)).flex_shrink_0().child("端口 / 运行状态"))
             })
-            .child(div().w(px(68.0)).flex_shrink_0().child("操作"));
+            .child(div().w(spx(68.0)).flex_shrink_0().child("操作"));
 
         let mut list = div()
             .id("docker-scroll")
@@ -471,11 +472,11 @@ impl LiteConnectGpuiApp {
             };
             list = list.child(
                 div()
-                    .py(px(36.0))
+                    .py(spx(36.0))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(12.5))
+                    .text_size(spx(12.5))
                     .text_color(text_secondary())
                     .child(empty_msg),
             );
@@ -502,9 +503,9 @@ impl LiteConnectGpuiApp {
                         .id(("docker-row", i))
                         .flex()
                         .items_center()
-                        .px(px(10.0))
-                        .py(px(8.0))
-                        .gap(px(10.0))
+                        .px(spx(10.0))
+                        .py(spx(8.0))
+                        .gap(spx(10.0))
                         .cursor_pointer()
                         .border_b_1()
                         .border_color(border_subtle())
@@ -518,21 +519,21 @@ impl LiteConnectGpuiApp {
                         }))
                         .child(
                             div()
-                                .w(px(72.0))
+                                .w(spx(72.0))
                                 .flex_shrink_0()
                                 .child(
                                     div()
                                         .flex()
                                         .items_center()
-                                        .gap(px(5.0))
-                                        .px(px(6.0))
+                                        .gap(spx(5.0))
+                                        .px(spx(6.0))
                                         .py(px(2.0))
                                         .rounded_full()
                                         .bg(Hsla::from(state_col).alpha(0.14))
-                                        .child(div().size(px(6.0)).rounded_full().bg(state_col))
+                                        .child(div().size(spx(6.0)).rounded_full().bg(state_col))
                                         .child(
                                             div()
-                                                .text_size(px(10.5))
+                                                .text_size(spx(10.5))
                                                 .text_color(state_col)
                                                 .child(state_lbl),
                                         ),
@@ -547,7 +548,7 @@ impl LiteConnectGpuiApp {
                                 .gap(px(2.0))
                                 .child(
                                     div()
-                                        .text_size(px(12.5))
+                                        .text_size(spx(12.5))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(text_primary())
                                         .truncate()
@@ -555,7 +556,7 @@ impl LiteConnectGpuiApp {
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(11.0))
+                                        .text_size(spx(11.0))
                                         .text_color(text_secondary())
                                         .truncate()
                                         .child(if c.image.is_empty() {
@@ -568,7 +569,7 @@ impl LiteConnectGpuiApp {
                         .when(!has_detail, |d| {
                             d.child(
                                 div()
-                                    .w(px(190.0))
+                                    .w(spx(190.0))
                                     .flex_shrink_0()
                                     .flex()
                                     .flex_col()
@@ -576,14 +577,14 @@ impl LiteConnectGpuiApp {
                                     .child(
                                         div()
                                             .font_family(metrics::mono_font())
-                                            .text_size(px(10.5))
+                                            .text_size(spx(10.5))
                                             .text_color(text_primary())
                                             .truncate()
                                             .child(runtime_top),
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(10.5))
+                                            .text_size(spx(10.5))
                                             .text_color(text_secondary())
                                             .truncate()
                                             .child(c.status.clone()),
@@ -592,11 +593,11 @@ impl LiteConnectGpuiApp {
                         })
                         .child(
                             div()
-                                .w(px(68.0))
+                                .w(spx(68.0))
                                 .flex_shrink_0()
                                 .flex()
                                 .items_center()
-                                .gap(px(4.0))
+                                .gap(spx(4.0))
                                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
                                     cx.stop_propagation();
                                 })
@@ -606,8 +607,8 @@ impl LiteConnectGpuiApp {
                                         .flex()
                                         .items_center()
                                         .justify_center()
-                                        .size(px(26.0))
-                                        .rounded(px(5.0))
+                                        .size(spx(26.0))
+                                        .rounded(spx(5.0))
                                         .bg(bg_tertiary())
                                         .hover(|s| s.bg(bg_hover()))
                                         .cursor_pointer()
@@ -637,7 +638,7 @@ impl LiteConnectGpuiApp {
                                                 } else {
                                                     "icons/play.svg"
                                                 })
-                                                .size(px(12.0))
+                                                .size(spx(12.0))
                                                 .text_color(if running {
                                                     danger()
                                                 } else {
@@ -651,8 +652,8 @@ impl LiteConnectGpuiApp {
                                         .flex()
                                         .items_center()
                                         .justify_center()
-                                        .size(px(26.0))
-                                        .rounded(px(5.0))
+                                        .size(spx(26.0))
+                                        .rounded(spx(5.0))
                                         .bg(bg_tertiary())
                                         .hover(|s| s.bg(bg_hover()))
                                         .cursor_pointer()
@@ -669,7 +670,7 @@ impl LiteConnectGpuiApp {
                                         .child(
                                             svg()
                                                 .path("icons/refresh.svg")
-                                                .size(px(12.0))
+                                                .size(spx(12.0))
                                                 .text_color(icon_muted()),
                                         ),
                                 ),
@@ -683,7 +684,7 @@ impl LiteConnectGpuiApp {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .rounded(px(8.0))
+            .rounded(spx(8.0))
             .bg(bg_secondary())
             .border_1()
             .border_color(border_color())
@@ -708,12 +709,12 @@ impl LiteConnectGpuiApp {
             .flex_col()
             .min_h_0()
             .min_w_0()
-            .gap(px(10.0))
+            .gap(spx(10.0))
             .child(toolbar)
             .child(table_card);
 
         if has_detail {
-            col = col.w(px(420.0)).flex_shrink_0();
+            col = col.w(spx(420.0)).flex_shrink_0();
         } else {
             col = col.flex_1();
         }
@@ -742,12 +743,12 @@ impl LiteConnectGpuiApp {
             let active = active_tab == tab;
             div()
                 .id(id)
-                .px(px(12.0))
-                .h(px(32.0))
+                .px(spx(12.0))
+                .h(spx(32.0))
                 .flex()
                 .items_center()
                 .cursor_pointer()
-                .text_size(px(12.0))
+                .text_size(spx(12.0))
                 .border_b_2()
                 .when(active, |d| {
                     d.border_color(accent())
@@ -778,19 +779,19 @@ impl LiteConnectGpuiApp {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .px(px(14.0))
-                    .pt(px(10.0))
-                    .pb(px(6.0))
-                    .gap(px(8.0))
+                    .px(spx(14.0))
+                    .pt(spx(10.0))
+                    .pb(spx(6.0))
+                    .gap(spx(8.0))
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(8.0))
+                            .gap(spx(8.0))
                             .min_w_0()
                             .child(
                                 div()
-                                    .text_size(px(14.0))
+                                    .text_size(spx(14.0))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(text_primary())
                                     .truncate()
@@ -802,19 +803,19 @@ impl LiteConnectGpuiApp {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(6.0))
+                            .gap(spx(6.0))
                             .flex_shrink_0()
                             .when(avail_ok, |d| {
                                 d.child(
                                     div()
                                         .id("docker-detail-toggle")
-                                        .px(px(10.0))
-                                        .h(px(26.0))
+                                        .px(spx(10.0))
+                                        .h(spx(26.0))
                                         .flex()
                                         .items_center()
-                                        .rounded(px(5.0))
+                                        .rounded(spx(5.0))
                                         .cursor_pointer()
-                                        .text_size(px(11.5))
+                                        .text_size(spx(11.5))
                                         .bg(if running { bg_tertiary() } else { accent() })
                                         .text_color(if running {
                                             text_primary()
@@ -840,16 +841,16 @@ impl LiteConnectGpuiApp {
                                 .child(
                                     div()
                                         .id("docker-detail-restart")
-                                        .px(px(10.0))
-                                        .h(px(26.0))
+                                        .px(spx(10.0))
+                                        .h(spx(26.0))
                                         .flex()
                                         .items_center()
-                                        .rounded(px(5.0))
+                                        .rounded(spx(5.0))
                                         .cursor_pointer()
                                         .bg(bg_tertiary())
                                         .border_1()
                                         .border_color(border_subtle())
-                                        .text_size(px(11.5))
+                                        .text_size(spx(11.5))
                                         .text_color(text_primary())
                                         .hover(|s| s.bg(bg_hover()))
                                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -869,8 +870,8 @@ impl LiteConnectGpuiApp {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .size(px(26.0))
-                                    .rounded(px(5.0))
+                                    .size(spx(26.0))
+                                    .rounded(spx(5.0))
                                     .cursor_pointer()
                                     .hover(|s| s.bg(bg_hover()))
                                     .tooltip(make_tooltip("关闭详情"))
@@ -881,7 +882,7 @@ impl LiteConnectGpuiApp {
                                     .child(
                                         svg()
                                             .path("icons/close.svg")
-                                            .size(px(12.0))
+                                            .size(spx(12.0))
                                             .text_color(icon_muted()),
                                     ),
                             ),
@@ -891,7 +892,7 @@ impl LiteConnectGpuiApp {
                 div()
                     .flex()
                     .items_center()
-                    .px(px(8.0))
+                    .px(spx(8.0))
                     .gap(px(2.0))
                     .child(tab_btn(
                         "docker-tab-overview",
@@ -932,7 +933,7 @@ impl LiteConnectGpuiApp {
             .flex_1()
             .min_w_0()
             .min_h_0()
-            .rounded(px(8.0))
+            .rounded(spx(8.0))
             .bg(bg_secondary())
             .border_1()
             .border_color(border_color())
@@ -956,15 +957,15 @@ impl LiteConnectGpuiApp {
             div()
                 .flex()
                 .items_start()
-                .gap(px(12.0))
-                .py(px(4.0))
+                .gap(spx(12.0))
+                .py(spx(4.0))
                 .border_b_1()
                 .border_color(border_subtle())
                 .child(
                     div()
-                        .w(px(86.0))
+                        .w(spx(86.0))
                         .flex_shrink_0()
-                        .text_size(px(11.5))
+                        .text_size(spx(11.5))
                         .text_color(text_secondary())
                         .child(label),
                 )
@@ -973,7 +974,7 @@ impl LiteConnectGpuiApp {
                         .flex_1()
                         .min_w_0()
                         .font_family(metrics::mono_font())
-                        .text_size(px(11.5))
+                        .text_size(spx(11.5))
                         .text_color(text_primary())
                         .child(value),
                 )
@@ -986,18 +987,18 @@ impl LiteConnectGpuiApp {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .p(px(14.0))
-            .gap(px(12.0))
+            .p(spx(14.0))
+            .gap(spx(12.0))
             .overflow_y_scroll();
 
         if let Some(err) = &sess.docker_inspect_error {
             content = content.child(
                 div()
-                    .px(px(10.0))
-                    .py(px(6.0))
-                    .rounded(px(6.0))
+                    .px(spx(10.0))
+                    .py(spx(6.0))
+                    .rounded(spx(6.0))
                     .bg(Hsla::from(danger()).alpha(0.12))
-                    .text_size(px(11.5))
+                    .text_size(spx(11.5))
                     .text_color(danger())
                     .child(format!("加载详情失败：{err}")),
             );
@@ -1025,8 +1026,8 @@ impl LiteConnectGpuiApp {
         let mut info_card = div()
             .flex()
             .flex_col()
-            .p(px(12.0))
-            .rounded(px(8.0))
+            .p(spx(12.0))
+            .rounded(spx(8.0))
             .bg(bg_panel())
             .border_1()
             .border_color(border_subtle())
@@ -1035,10 +1036,10 @@ impl LiteConnectGpuiApp {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .pb(px(6.0))
+                    .pb(spx(6.0))
                     .child(
                         div()
-                            .text_size(px(12.0))
+                            .text_size(spx(12.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(text_primary())
                             .child("基本信息"),
@@ -1046,13 +1047,13 @@ impl LiteConnectGpuiApp {
                     .child(
                         div()
                             .id("docker-copy-id")
-                            .px(px(7.0))
+                            .px(spx(7.0))
                             .py(px(2.0))
-                            .rounded(px(4.0))
+                            .rounded(spx(4.0))
                             .bg(bg_tertiary())
                             .cursor_pointer()
                             .hover(|s| s.bg(bg_hover()))
-                            .text_size(px(10.5))
+                            .text_size(spx(10.5))
                             .text_color(text_secondary())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.write_to_clipboard(ClipboardItem::new_string(id_copy.clone()));
@@ -1082,7 +1083,7 @@ impl LiteConnectGpuiApp {
         if let Some(ov) = inspect
             && !ov.networks.is_empty()
         {
-            let mut nets = div().flex().flex_wrap().gap(px(6.0));
+            let mut nets = div().flex().flex_wrap().gap(spx(6.0));
             for n in &ov.networks {
                 nets = nets.child(badge_pill(n.clone(), accent()));
             }
@@ -1090,15 +1091,15 @@ impl LiteConnectGpuiApp {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(6.0))
-                    .p(px(12.0))
-                    .rounded(px(8.0))
+                    .gap(spx(6.0))
+                    .p(spx(12.0))
+                    .rounded(spx(8.0))
                     .bg(bg_panel())
                     .border_1()
                     .border_color(border_subtle())
                     .child(
                         div()
-                            .text_size(px(12.0))
+                            .text_size(spx(12.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(text_primary())
                             .child("网络"),
@@ -1109,7 +1110,7 @@ impl LiteConnectGpuiApp {
 
         let ports = inspect.map_or(&container.ports, |ov| &ov.ports);
         if !ports.is_empty() {
-            let mut rows = div().flex().flex_col().gap(px(4.0));
+            let mut rows = div().flex().flex_col().gap(spx(4.0));
             for p in ports {
                 let mapping = match p.public_port {
                     Some(pub_p) => {
@@ -1121,7 +1122,7 @@ impl LiteConnectGpuiApp {
                 rows = rows.child(
                     div()
                         .font_family(metrics::mono_font())
-                        .text_size(px(11.0))
+                        .text_size(spx(11.0))
                         .text_color(text_primary())
                         .child(mapping),
                 );
@@ -1130,15 +1131,15 @@ impl LiteConnectGpuiApp {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(6.0))
-                    .p(px(12.0))
-                    .rounded(px(8.0))
+                    .gap(spx(6.0))
+                    .p(spx(12.0))
+                    .rounded(spx(8.0))
                     .bg(bg_panel())
                     .border_1()
                     .border_color(border_subtle())
                     .child(
                         div()
-                            .text_size(px(12.0))
+                            .text_size(spx(12.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(text_primary())
                             .child("端口映射"),
@@ -1149,7 +1150,7 @@ impl LiteConnectGpuiApp {
 
         let mounts = inspect.map_or(&container.mounts, |ov| &ov.mounts);
         if !mounts.is_empty() {
-            let mut rows = div().flex().flex_col().gap(px(6.0));
+            let mut rows = div().flex().flex_col().gap(spx(6.0));
             for m in mounts {
                 let src = if m.source.is_empty() {
                     &m.name
@@ -1161,11 +1162,11 @@ impl LiteConnectGpuiApp {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(px(8.0))
+                        .gap(spx(8.0))
                         .child(
                             div()
                                 .font_family(metrics::mono_font())
-                                .text_size(px(11.0))
+                                .text_size(spx(11.0))
                                 .text_color(text_primary())
                                 .min_w_0()
                                 .truncate()
@@ -1181,15 +1182,15 @@ impl LiteConnectGpuiApp {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(6.0))
-                    .p(px(12.0))
-                    .rounded(px(8.0))
+                    .gap(spx(6.0))
+                    .p(spx(12.0))
+                    .rounded(spx(8.0))
                     .bg(bg_panel())
                     .border_1()
                     .border_color(border_subtle())
                     .child(
                         div()
-                            .text_size(px(12.0))
+                            .text_size(spx(12.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(text_primary())
                             .child("挂载卷"),
@@ -1222,25 +1223,26 @@ impl LiteConnectGpuiApp {
         let sid_logs = sess.session_id.clone();
         let cur_tail = sess.docker_log_tail;
         let follow = sess.docker_log_follow;
-        let lines = sess
+        let line_count = sess
             .docker_logs
             .as_ref()
             .filter(|p| p.container_id == container_id)
-            .map(|p| p.lines.clone())
-            .unwrap_or_default();
-        let copy_text = lines.join("\n");
+            .map_or(0, |p| p.lines.len());
+        let cid_copy = container_id.to_owned();
+        let cid_list = container_id.to_owned();
+        let sid_copy = sid_logs.clone();
 
-        let mut tail_group = div().flex().items_center().gap(px(3.0));
+        let mut tail_group = div().flex().items_center().gap(spx(3.0));
         for tail_opt in [100u32, 200, 500, 1000] {
             let active = cur_tail == tail_opt;
             tail_group = tail_group.child(
                 div()
                     .id(SharedString::from(format!("docker-tail-{tail_opt}")))
-                    .px(px(6.0))
+                    .px(spx(6.0))
                     .py(px(2.0))
-                    .rounded(px(4.0))
+                    .rounded(spx(4.0))
                     .cursor_pointer()
-                    .text_size(px(10.5))
+                    .text_size(spx(10.5))
                     .when(active, |d| {
                         d.bg(bg_active_pill()).text_color(text_primary())
                     })
@@ -1263,8 +1265,8 @@ impl LiteConnectGpuiApp {
             .flex()
             .items_center()
             .justify_between()
-            .px(px(12.0))
-            .py(px(6.0))
+            .px(spx(12.0))
+            .py(spx(6.0))
             .flex_shrink_0()
             .bg(bg_panel())
             .border_b_1()
@@ -1274,15 +1276,15 @@ impl LiteConnectGpuiApp {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(6.0))
+                    .gap(spx(6.0))
                     .child(
                         div()
                             .id("docker-log-follow")
-                            .px(px(7.0))
+                            .px(spx(7.0))
                             .py(px(2.0))
-                            .rounded(px(4.0))
+                            .rounded(spx(4.0))
                             .cursor_pointer()
-                            .text_size(px(10.5))
+                            .text_size(spx(10.5))
                             .when(follow, |d| {
                                 d.bg(Hsla::from(accent()).alpha(0.18)).text_color(accent())
                             })
@@ -1301,16 +1303,24 @@ impl LiteConnectGpuiApp {
                     .child(
                         div()
                             .id("docker-logs-copy")
-                            .px(px(7.0))
+                            .px(spx(7.0))
                             .py(px(2.0))
-                            .rounded(px(4.0))
+                            .rounded(spx(4.0))
                             .bg(bg_tertiary())
                             .hover(|s| s.bg(bg_hover()))
                             .cursor_pointer()
-                            .text_size(px(10.5))
+                            .text_size(spx(10.5))
                             .text_color(text_secondary())
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone()));
+                                let copy_text = this
+                                    .sessions
+                                    .iter()
+                                    .find(|s| s.session_id == sid_copy)
+                                    .and_then(|s| s.docker_logs.as_ref())
+                                    .filter(|p| p.container_id == cid_copy)
+                                    .map(|p| p.lines.join("\n"))
+                                    .unwrap_or_default();
+                                cx.write_to_clipboard(ClipboardItem::new_string(copy_text));
                                 "已复制容器日志".clone_into(&mut this.status_line);
                                 cx.notify();
                             }))
@@ -1319,13 +1329,13 @@ impl LiteConnectGpuiApp {
                     .child(
                         div()
                             .id("docker-logs-clear")
-                            .px(px(7.0))
+                            .px(spx(7.0))
                             .py(px(2.0))
-                            .rounded(px(4.0))
+                            .rounded(spx(4.0))
                             .bg(bg_tertiary())
                             .hover(|s| s.bg(bg_hover()))
                             .cursor_pointer()
-                            .text_size(px(10.5))
+                            .text_size(spx(10.5))
                             .text_color(text_secondary())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(sess) = this
@@ -1342,33 +1352,65 @@ impl LiteConnectGpuiApp {
                     ),
             );
 
-        let mut log_scroll = div()
-            .id("docker-logs-scroll")
-            .track_scroll(&self.docker_logs_scroll)
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .p(px(12.0))
-            .gap(px(2.0))
-            .bg(bg_primary())
-            .font_family(metrics::mono_font())
-            .text_size(px(11.5))
-            .text_color(text_primary())
-            .overflow_y_scroll();
-
-        if lines.is_empty() {
-            log_scroll = log_scroll.child(
-                div()
-                    .text_size(px(12.0))
-                    .text_color(text_secondary())
-                    .child("暂无日志输出…"),
-            );
+        let base_scroll = self.docker_logs_scroll.0.borrow().base_handle.clone();
+        let log_body = if line_count == 0 {
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .p(spx(12.0))
+                .bg(bg_primary())
+                .text_size(spx(12.0))
+                .text_color(text_secondary())
+                .child("暂无日志输出…")
+                .into_any_element()
         } else {
-            for line in lines {
-                log_scroll = log_scroll.child(div().whitespace_nowrap().child(line));
-            }
-        }
+            let sid_list = sess.session_id.clone();
+            gpui::uniform_list(
+                "docker-logs-scroll",
+                line_count,
+                cx.processor(move |this, range: std::ops::Range<usize>, _window, _cx| {
+                    let Some(lines) = this
+                        .sessions
+                        .iter()
+                        .find(|s| s.session_id == sid_list)
+                        .and_then(|s| s.docker_logs.as_ref())
+                        .filter(|p| p.container_id == cid_list)
+                        .map(|p| &p.lines)
+                    else {
+                        return Vec::new();
+                    };
+                    let mut out = Vec::with_capacity(range.len());
+                    for i in range {
+                        let Some(line) = lines.get(i) else {
+                            continue;
+                        };
+                        out.push(
+                            div()
+                                .h(spx(18.0))
+                                .px(spx(12.0))
+                                .flex()
+                                .items_center()
+                                .whitespace_nowrap()
+                                .font_family(metrics::mono_font())
+                                .text_size(spx(11.5))
+                                .text_color(text_primary())
+                                .child(line.clone())
+                                .into_any_element(),
+                        );
+                    }
+                    out
+                }),
+            )
+            .with_horizontal_sizing_behavior(gpui::ListHorizontalSizingBehavior::Unconstrained)
+            .track_scroll(&self.docker_logs_scroll)
+            .flex_1()
+            .w_full()
+            .h_full()
+            .bg(bg_primary())
+            .into_any_element()
+        };
 
         div()
             .flex()
@@ -1383,10 +1425,14 @@ impl LiteConnectGpuiApp {
                     .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .child(log_scroll)
+                    .child(log_body)
                     .child(crate::ui::vertical_scrollbar(
                         "docker-logs-sb",
-                        self.docker_logs_scroll.clone(),
+                        base_scroll.clone(),
+                    ))
+                    .child(crate::ui::horizontal_scrollbar(
+                        "docker-logs-hsb",
+                        base_scroll,
                     )),
             )
     }
@@ -1424,28 +1470,28 @@ impl LiteConnectGpuiApp {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .px(px(12.0))
-                        .py(px(6.0))
+                        .px(spx(12.0))
+                        .py(spx(6.0))
                         .flex_shrink_0()
                         .bg(bg_panel())
                         .border_b_1()
                         .border_color(border_subtle())
                         .child(
                             div()
-                                .text_size(px(11.5))
+                                .text_size(spx(11.5))
                                 .text_color(text_secondary())
                                 .child(format!("已连接容器终端 ({})", shell.as_str())),
                         )
                         .child(
                             div()
                                 .id("docker-exec-close")
-                                .px(px(8.0))
+                                .px(spx(8.0))
                                 .py(px(2.0))
-                                .rounded(px(4.0))
+                                .rounded(spx(4.0))
                                 .bg(bg_tertiary())
                                 .hover(|s| s.bg(bg_hover()))
                                 .cursor_pointer()
-                                .text_size(px(11.0))
+                                .text_size(spx(11.0))
                                 .text_color(text_primary())
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.backend.stop_docker_exec(&tid_close);
@@ -1557,11 +1603,11 @@ impl LiteConnectGpuiApp {
             let active = shell == s_kind;
             div()
                 .id(id)
-                .px(px(10.0))
-                .py(px(4.0))
-                .rounded(px(5.0))
+                .px(spx(10.0))
+                .py(spx(4.0))
+                .rounded(spx(5.0))
                 .cursor_pointer()
-                .text_size(px(12.0))
+                .text_size(spx(12.0))
                 .when(active, |d| {
                     d.bg(bg_active_pill())
                         .text_color(text_primary())
@@ -1589,11 +1635,11 @@ impl LiteConnectGpuiApp {
             .flex_1()
             .items_center()
             .justify_center()
-            .gap(px(12.0))
-            .p(px(24.0))
+            .gap(spx(12.0))
+            .p(spx(24.0))
             .child(
                 div()
-                    .text_size(px(12.5))
+                    .text_size(spx(12.5))
                     .text_color(text_secondary())
                     .child(if running {
                         "选择 Shell 并连接容器交互终端"
@@ -1606,7 +1652,7 @@ impl LiteConnectGpuiApp {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(6.0))
+                        .gap(spx(6.0))
                         .child(shell_btn("docker-shell-sh", DockerExecShell::Sh, "sh"))
                         .child(shell_btn(
                             "docker-shell-bash",
@@ -1617,11 +1663,11 @@ impl LiteConnectGpuiApp {
                 .child(
                     div()
                         .id("docker-exec-connect")
-                        .px(px(16.0))
-                        .py(px(6.0))
-                        .rounded(px(6.0))
+                        .px(spx(16.0))
+                        .py(spx(6.0))
+                        .rounded(spx(6.0))
                         .bg(accent())
-                        .text_size(px(12.5))
+                        .text_size(spx(12.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(accent_text())
                         .cursor_pointer()
@@ -1657,9 +1703,9 @@ impl LiteConnectGpuiApp {
             .flex()
             .items_center()
             .justify_end()
-            .gap(px(6.0))
-            .px(px(12.0))
-            .py(px(6.0))
+            .gap(spx(6.0))
+            .px(spx(12.0))
+            .py(spx(6.0))
             .flex_shrink_0()
             .bg(bg_panel())
             .border_b_1()
@@ -1667,13 +1713,13 @@ impl LiteConnectGpuiApp {
             .child(
                 div()
                     .id("docker-inspect-refresh")
-                    .px(px(8.0))
+                    .px(spx(8.0))
                     .py(px(2.0))
-                    .rounded(px(4.0))
+                    .rounded(spx(4.0))
                     .bg(bg_tertiary())
                     .hover(|s| s.bg(bg_hover()))
                     .cursor_pointer()
-                    .text_size(px(10.5))
+                    .text_size(spx(10.5))
                     .text_color(text_secondary())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(sess) = this
@@ -1692,13 +1738,13 @@ impl LiteConnectGpuiApp {
             .child(
                 div()
                     .id("docker-inspect-copy")
-                    .px(px(8.0))
+                    .px(spx(8.0))
                     .py(px(2.0))
-                    .rounded(px(4.0))
+                    .rounded(spx(4.0))
                     .bg(bg_tertiary())
                     .hover(|s| s.bg(bg_hover()))
                     .cursor_pointer()
-                    .text_size(px(10.5))
+                    .text_size(spx(10.5))
                     .text_color(text_secondary())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(copy_json.clone()));
@@ -1715,10 +1761,10 @@ impl LiteConnectGpuiApp {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .p(px(12.0))
+            .p(spx(12.0))
             .bg(bg_primary())
             .font_family(metrics::mono_font())
-            .text_size(px(11.0))
+            .text_size(spx(11.0))
             .text_color(text_primary())
             .overflow_y_scroll()
             .child(if sess.docker_inspect_loading {
@@ -1816,25 +1862,25 @@ fn render_metric_bar(label: &str, ratio: f32, color: gpui::Rgba) -> impl IntoEle
     div()
         .flex()
         .flex_col()
-        .gap(px(4.0))
+        .gap(spx(4.0))
         .child(
             div()
-                .text_size(px(metrics::CAPTION))
+                .text_size(spx(metrics::CAPTION))
                 .text_color(text_primary())
                 .child(label.to_owned()),
         )
         .child(
             div()
                 .w_full()
-                .h(px(6.0))
-                .rounded(px(3.0))
+                .h(spx(6.0))
+                .rounded(spx(3.0))
                 .bg(bg_tertiary())
                 .overflow_hidden()
                 .child(
                     div()
                         .h_full()
                         .w(gpui::relative(pct / 100.0))
-                        .rounded(px(3.0))
+                        .rounded(spx(3.0))
                         .bg(color),
                 ),
         )

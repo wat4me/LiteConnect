@@ -32,7 +32,46 @@ async fn mcp_http_gateway_enforces_bearer_auth_and_runs_builtin_tools()
     let tools = list_resp["result"]["tools"]
         .as_array()
         .ok_or("missing tools array")?;
-    assert!(tools.len() >= 3);
+    assert!(tools.len() >= 12);
+    let names: Vec<&str> = tools
+        .iter()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    for expected in [
+        "list_sessions",
+        "disconnect",
+        "exec",
+        "list_jobs",
+        "get_job",
+        "cancel_job",
+        "read_file",
+        "write_file",
+        "edit_file",
+        "list_dir",
+        "grep",
+        "download_file",
+        "upload_file",
+        "classify_bash_command",
+    ] {
+        assert!(names.contains(&expected), "missing MCP tool `{expected}`");
+    }
+
+    // 2b. `list_jobs` returns an empty JSON array when no background jobs exist.
+    let jobs_resp: Value = client
+        .post(&status.url)
+        .bearer_auth(&status.token)
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 22,
+            "method": "tools/call",
+            "params": { "name": "list_jobs", "arguments": {} }
+        }))
+        .send()
+        .await?
+        .json()
+        .await?;
+    assert_eq!(jobs_resp["result"]["isError"], false);
+    assert_eq!(jobs_resp["result"]["content"][0]["text"], "[]");
 
     // 3. Call native tree-sitter-bash classifier via JSON-RPC `tools/call`.
     let call_resp: Value = client

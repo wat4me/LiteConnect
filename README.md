@@ -20,7 +20,7 @@
 │   ├── lc-store/          # 兼容 liteconnect.sqlite 的 SQLite 存储层 + DPAPI/AES 加密
 │   ├── lc-ssh/            # russh PTY Actor、非 TOFU HostKey、SFTP 并发流水线与监控
 │   ├── lc-docker/         # Docker-over-SSH 引擎 (日志流、容器 PTY 终端)
-│   ├── lc-db/             # MySQL + PostgreSQL 异步驱动 (sqlx) + SSH 隧道 + 事务/CRUD
+│   ├── lc-db/             # MySQL + PostgreSQL + Oracle 异步驱动 (sqlx + oracledb) + SSH 隧道 + 事务/CRUD
 │   ├── lc-ai/             # 多协议流式 SSE 引擎 (OpenAI Chat / Responses / Anthropic)
 │   └── lc-mcp/            # 内嵌 Axum HTTP MCP JSON-RPC 2.0 网关 + tree-sitter-bash 安全分类
 ├── apps/

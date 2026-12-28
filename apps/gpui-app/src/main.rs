@@ -2,14 +2,10 @@
 
 mod app;
 mod assets;
-mod backend;
-mod host_tabs;
+pub(crate) use lc_backend as backend;
+pub(crate) use lc_ui::{host_tabs, pwd_tracker, terminal, theme, ui};
 mod inputs;
-mod pwd_tracker;
 mod quick_connect;
-mod terminal;
-mod theme;
-mod ui;
 mod views_ai;
 mod views_batch_mcp;
 mod views_connections;

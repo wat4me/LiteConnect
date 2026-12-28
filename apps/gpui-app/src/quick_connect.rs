@@ -1,3 +1,4 @@
+use crate::ui::spx;
 use crate::app::LiteConnectGpuiApp;
 use crate::inputs::InputId;
 use crate::theme::*;
@@ -178,14 +179,14 @@ impl LiteConnectGpuiApp {
             .id("quick-connect-results")
             .flex()
             .flex_col()
-            .gap(px(3.0))
+            .gap(spx(3.0))
             .max_h(px(342.0).min((viewport.height - px(140.0)).max(px(48.0))))
             .overflow_y_scroll()
             .track_scroll(&picker.scroll);
         if rows.is_empty() {
             list = list.child(
                 div()
-                    .p(px(14.0))
+                    .p(spx(14.0))
                     .text_color(text_secondary())
                     .child(if snippets {
                         "没有匹配的命令片段"
@@ -202,11 +203,11 @@ impl LiteConnectGpuiApp {
                     .id(("quick-connect-row", index))
                     .flex()
                     .items_center()
-                    .gap(px(10.0))
+                    .gap(spx(10.0))
                     .flex_shrink_0()
-                    .h(px(50.0))
-                    .px(px(10.0))
-                    .rounded(px(metrics::RADIUS))
+                    .h(spx(50.0))
+                    .px(spx(10.0))
+                    .rounded(spx(metrics::RADIUS))
                     .cursor_pointer()
                     .when(index == picker.selected, |d| d.bg(bg_active_pill()))
                     .hover(|s| s.bg(bg_hover()))
@@ -220,7 +221,7 @@ impl LiteConnectGpuiApp {
                             } else {
                                 "icons/terminal.svg"
                             })
-                            .size(px(15.0))
+                            .size(spx(15.0))
                             .text_color(accent()),
                     )
                     .child(
@@ -230,12 +231,12 @@ impl LiteConnectGpuiApp {
                             .min_w_0()
                             .flex_1()
                             .gap(px(2.0))
-                            .child(div().truncate().text_size(px(13.0)).child(title))
+                            .child(div().truncate().text_size(spx(13.0)).child(title))
                             .child(
                                 div()
                                     .truncate()
                                     .text_color(text_secondary())
-                                    .text_size(px(metrics::CAPTION))
+                                    .text_size(spx(metrics::CAPTION))
                                     .child(subtitle),
                             ),
                     ),
@@ -258,11 +259,11 @@ impl LiteConnectGpuiApp {
                     .top(px(39.0))
                     .left(left)
                     .w(width)
-                    .p(px(10.0))
+                    .p(spx(10.0))
                     .bg(bg_primary())
                     .border_1()
                     .border_color(border_subtle())
-                    .rounded(px(metrics::PANEL_RADIUS))
+                    .rounded(spx(metrics::PANEL_RADIUS))
                     .shadow_lg()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(self.input_view(if snippets {
@@ -272,9 +273,9 @@ impl LiteConnectGpuiApp {
                     }))
                     .child(
                         div()
-                            .px(px(6.0))
-                            .py(px(9.0))
-                            .text_size(px(metrics::CAPTION))
+                            .px(spx(6.0))
+                            .py(spx(9.0))
+                            .text_size(spx(metrics::CAPTION))
                             .text_color(text_secondary())
                             .child(heading),
                     )

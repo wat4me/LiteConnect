@@ -1,9 +1,9 @@
+use crate::ui::metrics::spx;
 use crate::theme::{bg_panel, border_color, border_subtle, text_primary};
 use crate::ui::IconButton;
 use crate::ui::metrics;
 use gpui::{
-    App, ClickEvent, Div, ElementId, MouseButton, SharedString, Stateful, Window, div, prelude::*,
-    px, rgba,
+    App, ClickEvent, Div, ElementId, MouseButton, SharedString, Stateful, Window, div, prelude::*, rgba,
 };
 
 pub fn modal_backdrop(id: impl Into<ElementId>) -> Stateful<Div> {
@@ -12,7 +12,7 @@ pub fn modal_backdrop(id: impl Into<ElementId>) -> Stateful<Div> {
         .absolute()
         .inset_0()
         .occlude()
-        .p(px(16.0))
+        .p(spx(16.0))
         .flex()
         .items_center()
         .justify_center()
@@ -24,13 +24,13 @@ pub fn modal_surface(id: impl Into<ElementId>, width: f32) -> Stateful<Div> {
         .id(id)
         .flex()
         .flex_col()
-        .w(px(width))
+        .w(spx(width))
         .max_w_full()
         .max_h_full()
         .overflow_y_scroll()
-        .p(px(18.0))
-        .gap(px(metrics::INSET))
-        .rounded(px(metrics::PANEL_RADIUS))
+        .p(spx(18.0))
+        .gap(spx(metrics::INSET))
+        .rounded(spx(metrics::PANEL_RADIUS))
         .bg(bg_panel())
         .border_1()
         .border_color(border_color())
@@ -45,8 +45,8 @@ pub fn modal_footer() -> Div {
         .flex_shrink_0()
         .items_center()
         .justify_between()
-        .gap(px(metrics::GAP))
-        .pt(px(metrics::INSET))
+        .gap(spx(metrics::GAP))
+        .pt(spx(metrics::INSET))
         .border_t_1()
         .border_color(border_subtle())
 }
@@ -64,15 +64,15 @@ pub fn modal_card(
             .flex_shrink_0()
             .items_center()
             .justify_between()
-            .gap(px(metrics::GAP))
-            .pb(px(metrics::INSET))
+            .gap(spx(metrics::GAP))
+            .pb(spx(metrics::INSET))
             .border_b_1()
             .border_color(border_subtle())
             .child(
                 div()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(15.0))
+                    .text_size(spx(15.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(text_primary())
                     .child(title.into()),

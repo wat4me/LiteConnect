@@ -1,3 +1,4 @@
+use crate::ui::metrics::spx;
 use crate::theme::{accent, bg_hover, bg_primary, danger, icon_muted, success, text_primary, warning};
 use crate::ui::metrics;
 use gpui::{
@@ -85,7 +86,7 @@ pub fn render_toast_stack(
         .flex()
         .flex_col()
         .items_end()
-        .gap(px(6.0));
+        .gap(spx(6.0));
 
     for item in toasts {
         let color = match item.tone {
@@ -108,11 +109,11 @@ pub fn render_toast_stack(
                 .id(("global-toast", id))
                 .flex()
                 .items_center()
-                .gap(px(8.0))
-                .max_w(px(460.0))
-                .px(px(12.0))
-                .py(px(8.0))
-                .rounded(px(metrics::PANEL_RADIUS))
+                .gap(spx(8.0))
+                .max_w(spx(460.0))
+                .px(spx(12.0))
+                .py(spx(8.0))
+                .rounded(spx(metrics::PANEL_RADIUS))
                 .bg(bg_primary())
                 .border_1()
                 .border_color(Hsla::from(color).alpha(0.38))
@@ -127,17 +128,17 @@ pub fn render_toast_stack(
                         .flex()
                         .items_center()
                         .justify_center()
-                        .size(px(18.0))
+                        .size(spx(18.0))
                         .flex_shrink_0()
-                        .rounded(px(99.0))
+                        .rounded(spx(99.0))
                         .bg(Hsla::from(color).alpha(0.14))
-                        .child(svg().path(icon).size(px(11.0)).text_color(color)),
+                        .child(svg().path(icon).size(spx(11.0)).text_color(color)),
                 )
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(px(12.0))
+                        .text_size(spx(12.0))
                         .text_color(text_primary())
                         .child(item.message.clone()),
                 )
@@ -147,9 +148,9 @@ pub fn render_toast_stack(
                         .flex()
                         .items_center()
                         .justify_center()
-                        .size(px(18.0))
+                        .size(spx(18.0))
                         .flex_shrink_0()
-                        .rounded(px(4.0))
+                        .rounded(spx(4.0))
                         .hover(|s| s.bg(bg_hover()))
                         .on_click(move |_, window, cx| {
                             cx.stop_propagation();
@@ -158,7 +159,7 @@ pub fn render_toast_stack(
                         .child(
                             svg()
                                 .path("icons/close.svg")
-                                .size(px(10.0))
+                                .size(spx(10.0))
                                 .text_color(icon_muted()),
                         ),
                 ),

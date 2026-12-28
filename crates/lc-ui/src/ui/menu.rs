@@ -1,3 +1,4 @@
+use crate::ui::metrics::spx;
 use crate::theme::{
     bg_hover, bg_primary, border_color, border_subtle, danger, icon_muted, text_primary,
     text_secondary,
@@ -19,11 +20,11 @@ pub fn menu_item(
         .id(id)
         .flex()
         .items_center()
-        .gap(px(metrics::GAP))
-        .px(px(8.0))
-        .h(px(metrics::CONTROL))
+        .gap(spx(metrics::GAP))
+        .px(spx(8.0))
+        .h(spx(metrics::CONTROL))
         .flex_shrink_0()
-        .rounded(px(metrics::RADIUS))
+        .rounded(spx(metrics::RADIUS))
         .cursor_pointer()
         .hover(move |s| {
             if is_danger {
@@ -33,14 +34,14 @@ pub fn menu_item(
             }
         })
         .on_click(on_click)
-        .child(svg().path(icon).size(px(13.0)).text_color(if is_danger {
+        .child(svg().path(icon).size(spx(13.0)).text_color(if is_danger {
             danger()
         } else {
             icon_muted()
         }))
         .child(
             div()
-                .text_size(px(12.0))
+                .text_size(spx(12.0))
                 .text_color(if is_danger { danger() } else { text_primary() })
                 .child(label.into()),
         )
@@ -48,11 +49,11 @@ pub fn menu_item(
 
 pub fn menu_header(title: impl Into<SharedString>) -> Div {
     div()
-        .px(px(8.0))
-        .py(px(4.0))
+        .px(spx(8.0))
+        .py(spx(4.0))
         .border_b_1()
         .border_color(border_subtle())
-        .text_size(px(11.0))
+        .text_size(spx(11.0))
         .text_color(text_secondary())
         .overflow_hidden()
         .whitespace_nowrap()
@@ -75,10 +76,10 @@ pub fn menu_container(
         .overflow_y_scroll()
         .flex()
         .flex_col()
-        .w(px(width))
-        .p(px(5.0))
+        .w(spx(width))
+        .p(spx(5.0))
         .gap(px(2.0))
-        .rounded(px(metrics::PANEL_RADIUS))
+        .rounded(spx(metrics::PANEL_RADIUS))
         .bg(bg_primary())
         .border_1()
         .border_color(border_color())

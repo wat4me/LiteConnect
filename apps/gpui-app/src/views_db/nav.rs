@@ -1,3 +1,4 @@
+use crate::ui::spx;
 use super::{
     DbNavContextMenu, DbNavScope, DbTablePanel, engine_badge, format_row_count, is_system_database,
 };
@@ -97,9 +98,9 @@ impl LiteConnectGpuiApp {
         } else if visible_conns.is_empty() {
             tree = tree.child(
                 div()
-                    .px(px(10.0))
-                    .py(px(16.0))
-                    .text_size(px(11.5))
+                    .px(spx(10.0))
+                    .py(spx(16.0))
+                    .text_size(spx(11.5))
                     .text_color(text_secondary())
                     .child(if scope == DbNavScope::Online {
                         "当前没有在线数据库连接"
@@ -129,11 +130,11 @@ impl LiteConnectGpuiApp {
                             .id(("db-nav-grp", key_seq))
                             .flex()
                             .items_center()
-                            .gap(px(5.0))
-                            .px(px(6.0))
-                            .py(px(4.0))
+                            .gap(spx(5.0))
+                            .px(spx(6.0))
+                            .py(spx(4.0))
                             .mt(px(2.0))
-                            .rounded(px(5.0))
+                            .rounded(spx(5.0))
                             .cursor_pointer()
                             .hover(|s| s.bg(bg_hover()))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -149,20 +150,20 @@ impl LiteConnectGpuiApp {
                                     } else {
                                         "icons/chevron-right.svg"
                                     })
-                                    .size(px(11.0))
+                                    .size(spx(11.0))
                                     .text_color(icon_muted()),
                             )
                             .child(
                                 div()
                                     .flex_1()
                                     .truncate()
-                                    .text_size(px(11.0))
+                                    .text_size(spx(11.0))
                                     .text_color(text_secondary())
                                     .child(label),
                             )
                             .child(
                                 div()
-                                    .text_size(px(10.0))
+                                    .text_size(spx(10.0))
                                     .text_color(text_secondary())
                                     .child(count.to_string()),
                             ),
@@ -197,10 +198,10 @@ impl LiteConnectGpuiApp {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(5.0))
-                    .px(px(8.0))
-                    .pt(px(7.0))
-                    .pb(px(4.0))
+                    .gap(spx(5.0))
+                    .px(spx(8.0))
+                    .pt(spx(7.0))
+                    .pb(spx(4.0))
                     .child(div().flex_1().child(self.input_view(InputId::DbNavSearch)))
                     .child(
                         IconButton::new(
@@ -233,8 +234,8 @@ impl LiteConnectGpuiApp {
                     .flex_col()
                     .flex_1()
                     .min_h_0()
-                    .px(px(6.0))
-                    .py(px(4.0))
+                    .px(spx(6.0))
+                    .py(spx(4.0))
                     .border_t_1()
                     .border_color(border_subtle())
                     .child(tree),
@@ -248,13 +249,13 @@ impl LiteConnectGpuiApp {
             .flex()
             .items_center()
             .justify_between()
-            .px(px(10.0))
-            .py(px(7.0))
+            .px(spx(10.0))
+            .py(spx(7.0))
             .border_b_1()
             .border_color(border_subtle())
             .child(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(spx(12.0))
                     .text_color(text_primary())
                     .child("连接导航"),
             )
@@ -318,10 +319,10 @@ impl LiteConnectGpuiApp {
         let mut row = div()
             .flex()
             .gap(px(2.0))
-            .mx(px(8.0))
-            .mb(px(6.0))
+            .mx(spx(8.0))
+            .mb(spx(6.0))
             .p(px(2.0))
-            .rounded(px(6.0))
+            .rounded(spx(6.0))
             .bg(bg_tertiary());
         for (idx, (val, label, enabled)) in items.into_iter().enumerate() {
             let active = scope == val;
@@ -332,8 +333,8 @@ impl LiteConnectGpuiApp {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .h(px(22.0))
-                    .rounded(px(4.0))
+                    .h(spx(22.0))
+                    .rounded(spx(4.0))
                     .bg(if active {
                         gpui::Hsla::from(bg_active_pill())
                     } else {
@@ -341,7 +342,7 @@ impl LiteConnectGpuiApp {
                     })
                     .when(enabled, |d| d.cursor_pointer().hover(|s| s.text_color(text_primary())))
                     .when(!enabled, |d| d.opacity(0.45))
-                    .text_size(px(11.0))
+                    .text_size(spx(11.0))
                     .text_color(if active {
                         text_primary()
                     } else {
@@ -391,10 +392,10 @@ impl LiteConnectGpuiApp {
                 .id(("db-conn-row", key_seq))
                 .flex()
                 .items_center()
-                .gap(px(4.0))
-                .h(px(30.0))
-                .px(px(6.0))
-                .rounded(px(6.0))
+                .gap(spx(4.0))
+                .h(spx(30.0))
+                .px(spx(6.0))
+                .rounded(spx(6.0))
                 .bg(if is_focused {
                     gpui::Hsla::from(bg_active_pill())
                 } else {
@@ -431,14 +432,14 @@ impl LiteConnectGpuiApp {
                         } else {
                             "icons/chevron-right.svg"
                         })
-                        .size(px(11.0))
+                        .size(spx(11.0))
                         .flex_shrink_0()
                         .text_color(icon_muted()),
                 )
                 .child(
                     svg()
                         .path("icons/server.svg")
-                        .size(px(13.0))
+                        .size(spx(13.0))
                         .flex_shrink_0()
                         .text_color(if is_online { accent() } else { icon_muted() }),
                 )
@@ -447,17 +448,17 @@ impl LiteConnectGpuiApp {
                         .flex_1()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(12.0))
+                        .text_size(spx(12.0))
                         .text_color(text_primary())
                         .child(conn.name.clone()),
                 )
                 .when(is_online, |d| {
-                    d.child(div().size(px(6.0)).rounded(px(99.0)).flex_shrink_0().bg(success()))
+                    d.child(div().size(spx(6.0)).rounded(spx(99.0)).flex_shrink_0().bg(success()))
                 })
                 .when(!is_online && is_connecting, |d| {
                     d.child(
                         div()
-                            .text_size(px(10.0))
+                            .text_size(spx(10.0))
                             .text_color(accent())
                             .child("…"),
                     )
@@ -497,8 +498,8 @@ impl LiteConnectGpuiApp {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .size(px(20.0))
-                                    .rounded(px(4.0))
+                                    .size(spx(20.0))
+                                    .rounded(spx(4.0))
                                     .hover(|s| s.bg(gpui::Hsla::from(danger()).alpha(0.18)))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         cx.stop_propagation();
@@ -513,7 +514,7 @@ impl LiteConnectGpuiApp {
                                     .child(
                                         svg()
                                             .path("icons/trash.svg")
-                                            .size(px(11.0))
+                                            .size(spx(11.0))
                                             .text_color(icon_muted())
                                             .opacity(0.65),
                                     ),
@@ -523,7 +524,7 @@ impl LiteConnectGpuiApp {
         );
 
         if is_expanded && let Some(live) = db_ui.live_sessions.get(&conn.id) {
-            let mut db_children = div().flex().flex_col().pl(px(12.0)).gap(px(1.0));
+            let mut db_children = div().flex().flex_col().pl(spx(12.0)).gap(px(1.0));
             let default_qdb = db_ui.default_query_db_of(&conn.id);
             let engine = live.session.engine;
             let mut tbl_row_seq: usize = 0;
@@ -565,10 +566,10 @@ impl LiteConnectGpuiApp {
                         .id(("db-tree-db", db_row_id))
                         .flex()
                         .items_center()
-                        .gap(px(5.0))
-                        .h(px(26.0))
-                        .px(px(6.0))
-                        .rounded(px(5.0))
+                        .gap(spx(5.0))
+                        .h(spx(26.0))
+                        .px(spx(6.0))
+                        .rounded(spx(5.0))
                         .hover(|s| s.bg(bg_hover()))
                         .cursor_pointer()
                         .on_mouse_down(
@@ -607,14 +608,14 @@ impl LiteConnectGpuiApp {
                                 } else {
                                     "icons/chevron-right.svg"
                                 })
-                                .size(px(10.0))
+                                .size(spx(10.0))
                                 .flex_shrink_0()
                                 .text_color(icon_muted()),
                         )
                         .child(
                             svg()
                                 .path("icons/database.svg")
-                                .size(px(12.0))
+                                .size(spx(12.0))
                                 .flex_shrink_0()
                                 .text_color(if db_expanded { accent() } else { icon_muted() }),
                         )
@@ -623,25 +624,25 @@ impl LiteConnectGpuiApp {
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_size(px(11.5))
+                                .text_size(spx(11.5))
                                 .text_color(text_primary())
                                 .child(db_name.clone()),
                         )
                         .when(is_default, |d| {
                             d.child(
                                 div()
-                                    .text_size(px(9.5))
+                                    .text_size(spx(9.5))
                                     .text_color(text_secondary())
                                     .child("默认"),
                             )
                         })
                         .when(db_loading, |d| {
-                            d.child(div().text_size(px(10.0)).text_color(accent()).child("…"))
+                            d.child(div().text_size(spx(10.0)).text_color(accent()).child("…"))
                         }),
                 );
 
                 if db_expanded {
-                    let mut tbl_list = div().flex().flex_col().pl(px(18.0)).gap(px(1.0));
+                    let mut tbl_list = div().flex().flex_col().pl(spx(18.0)).gap(px(1.0));
                     for (_ti, tbl) in matching_tables.into_iter().enumerate() {
                         let is_view = tbl.kind.eq_ignore_ascii_case("view");
                         let cid_t = conn.id.clone();
@@ -666,10 +667,10 @@ impl LiteConnectGpuiApp {
                                 .id(("db-tree-tbl", tbl_row_id))
                                 .flex()
                                 .items_center()
-                                .gap(px(5.0))
-                                .h(px(24.0))
-                                .px(px(6.0))
-                                .rounded(px(4.0))
+                                .gap(spx(5.0))
+                                .h(spx(24.0))
+                                .px(spx(6.0))
+                                .rounded(spx(4.0))
                                 .bg(if is_selected {
                                     gpui::Hsla::from(bg_active_pill())
                                 } else {
@@ -706,7 +707,7 @@ impl LiteConnectGpuiApp {
                                         } else {
                                             "icons/table.svg"
                                         })
-                                        .size(px(11.5))
+                                        .size(spx(11.5))
                                         .flex_shrink_0()
                                         .text_color(if is_view {
                                             warning()
@@ -719,7 +720,7 @@ impl LiteConnectGpuiApp {
                                         .flex_1()
                                         .min_w_0()
                                         .truncate()
-                                        .text_size(px(11.5))
+                                        .text_size(spx(11.5))
                                         .text_color(text_primary())
                                         .child(tbl.name.clone()),
                                 )
@@ -728,7 +729,7 @@ impl LiteConnectGpuiApp {
                                         div()
                                             .flex_shrink_0()
                                             .font_family(metrics::mono_font())
-                                            .text_size(px(9.5))
+                                            .text_size(spx(9.5))
                                             .text_color(text_secondary())
                                             .child(cnt),
                                     )
@@ -740,13 +741,13 @@ impl LiteConnectGpuiApp {
                             .id(("db-tree-reload", db_row_id))
                             .flex()
                             .items_center()
-                            .gap(px(4.0))
-                            .px(px(6.0))
+                            .gap(spx(4.0))
+                            .px(spx(6.0))
                             .py(px(2.0))
-                            .rounded(px(4.0))
+                            .rounded(spx(4.0))
                             .cursor_pointer()
                             .hover(|s| s.bg(bg_hover()))
-                            .text_size(px(10.5))
+                            .text_size(spx(10.5))
                             .text_color(text_secondary())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(live) =
@@ -764,7 +765,7 @@ impl LiteConnectGpuiApp {
                             .child(
                                 svg()
                                     .path("icons/refresh.svg")
-                                    .size(px(10.0))
+                                    .size(spx(10.0))
                                     .text_color(icon_muted()),
                             )
                             .child("刷新表"),
@@ -775,9 +776,9 @@ impl LiteConnectGpuiApp {
             if live.databases.is_empty() {
                 db_children = db_children.child(
                     div()
-                        .px(px(10.0))
-                        .py(px(4.0))
-                        .text_size(px(11.0))
+                        .px(spx(10.0))
+                        .py(spx(4.0))
+                        .text_size(spx(11.0))
                         .text_color(text_secondary())
                         .child("暂无数据库"),
                 );
@@ -786,9 +787,9 @@ impl LiteConnectGpuiApp {
         } else if is_expanded && is_connecting {
             block = block.child(
                 div()
-                    .pl(px(26.0))
-                    .py(px(4.0))
-                    .text_size(px(11.0))
+                    .pl(spx(26.0))
+                    .py(spx(4.0))
+                    .text_size(spx(11.0))
                     .text_color(text_secondary())
                     .child("正在连接…"),
             );

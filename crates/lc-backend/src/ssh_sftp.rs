@@ -1276,6 +1276,9 @@ impl GpuiBackend {
     pub fn open_local_in_explorer(local_path: &str) {
         #[cfg(target_os = "windows")]
         {
+            if local_path.is_empty() {
+                return;
+            }
             let win_path = local_path.replace('/', "\\");
             let _ = std::process::Command::new("explorer")
                 .arg("/select,")
@@ -1285,6 +1288,220 @@ impl GpuiBackend {
         #[cfg(not(target_os = "windows"))]
         {
             let _ = local_path;
+        }
+    }
+
+    /// Creates a native OS virtual-file drag-out provider backed by live SFTP streaming.
+    pub fn create_sftp_drag_provider(
+        &self,
+        session_id: SessionId,
+        roots: Vec<SftpEntry>,
+    ) -> Arc<dyn lc_dnd::VirtualFileProvider> {
+        Arc::new(SftpVirtualDragProvider {
+            rt: self.rt.handle().clone(),
+            ssh: self.ssh.clone(),
+            transfers: self.transfers.clone(),
+            tx: self.ui_tx.clone(),
+            session_id,
+            roots,
+            resolved: std::sync::Mutex::new(None),
+        })
+    }
+}
+
+struct SftpVirtualDragProvider {
+    rt: tokio::runtime::Handle,
+    ssh: SessionRegistry,
+    transfers: lc_ssh::TransferTracker,
+    tx: async_channel::Sender<UiEvent>,
+    session_id: SessionId,
+    roots: Vec<SftpEntry>,
+    resolved: std::sync::Mutex<Option<Vec<lc_ssh::SftpTreeItem>>>,
+}
+
+impl SftpVirtualDragProvider {
+    fn ensure_resolved(&self) -> Result<Vec<lc_ssh::SftpTreeItem>, String> {
+        {
+            let guard = self
+                .resolved
+                .lock()
+                .map_err(|_| "drag provider lock poisoned".to_owned())?;
+            if let Some(items) = guard.as_ref() {
+                return Ok(items.clone());
+            }
+        }
+
+        // Fast path: dragging files only needs zero SFTP round-trips before drop.
+        let items = if self.roots.iter().any(|e| e.is_dir) {
+            let ssh = self.ssh.clone();
+            let sid = self.session_id.clone();
+            let roots = self.roots.clone();
+            self.rt.block_on(async move {
+                let sftp = ssh.open_sftp(sid).await.map_err(|e| e.to_string())?;
+                sftp.collect_tree_entries(&roots)
+                    .await
+                    .map_err(|e| e.to_string())
+            })?
+        } else {
+            self.roots
+                .iter()
+                .filter_map(|e| {
+                    let rel = e.name.trim_matches(['/', '\\']).to_owned();
+                    (!rel.is_empty()).then(|| lc_ssh::SftpTreeItem {
+                        relative_path: rel,
+                        remote_path: e.path.clone(),
+                        is_dir: false,
+                        size: e.size,
+                        modified_ms: e.modified_ms,
+                    })
+                })
+                .collect()
+        };
+
+        let mut guard = self
+            .resolved
+            .lock()
+            .map_err(|_| "drag provider lock poisoned".to_owned())?;
+        Ok(guard.get_or_insert(items).clone())
+    }
+}
+
+impl lc_dnd::VirtualFileProvider for SftpVirtualDragProvider {
+    fn entries(&self) -> Result<Vec<lc_dnd::VirtualFileEntry>, String> {
+        let items = self.ensure_resolved()?;
+        Ok(items
+            .into_iter()
+            .map(|item| lc_dnd::VirtualFileEntry {
+                relative_path: item.relative_path,
+                is_dir: item.is_dir,
+                size: item.size,
+                modified_ms: item.modified_ms,
+            })
+            .collect())
+    }
+
+    fn open_stream(&self, index: usize) -> Result<Box<dyn std::io::Read + Send>, String> {
+        let items = self.ensure_resolved()?;
+        let Some(item) = items.get(index).cloned() else {
+            return Err(format!("drag file index out of range: {index}"));
+        };
+        if item.is_dir {
+            return Err(format!(
+                "cannot stream directory entry: {}",
+                item.relative_path
+            ));
+        }
+
+        let display_name = item
+            .relative_path
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(&item.relative_path)
+            .to_owned();
+        let transfer_id = format!("drag-dl-{}", uuid::Uuid::new_v4());
+        let _ = self.tx.try_send(UiEvent::TransferStarted {
+            id: transfer_id.clone(),
+            is_upload: false,
+            file_name: display_name,
+            local_path: String::new(),
+        });
+
+        let (chunk_tx, chunk_rx) = tokio::sync::mpsc::channel::<Result<Vec<u8>, String>>(16);
+        let (cancel, guard) = self.transfers.register(transfer_id.clone());
+        let cancel_on_drop = cancel.clone();
+        let ssh = self.ssh.clone();
+        let sid = self.session_id.clone();
+        let tx = self.tx.clone();
+        let remote_path = item.remote_path;
+
+        self.rt.spawn(async move {
+            let _guard = guard;
+            let sink: Arc<dyn TransferEventSink> = Arc::new(GpuiTransferSink { tx: tx.clone() });
+            match ssh.open_sftp(sid).await {
+                Ok(sftp) => {
+                    let _ = sftp
+                        .pipelined_download_stream(
+                            &transfer_id,
+                            &remote_path,
+                            TransferOptions::default(),
+                            cancel,
+                            sink,
+                            chunk_tx,
+                        )
+                        .await;
+                }
+                Err(err) => {
+                    let msg = err.to_string();
+                    let _ = chunk_tx.try_send(Err(msg.clone()));
+                    sink.send(lc_protocol::TransferEvent::Failed {
+                        transfer_id,
+                        message: msg,
+                    });
+                }
+            }
+        });
+
+        Ok(Box::new(ChannelStreamReader {
+            rx: chunk_rx,
+            buf: Vec::new(),
+            offset: 0,
+            eof: false,
+            cancel: cancel_on_drop,
+        }))
+    }
+
+    fn on_async_finished(&self, succeeded: bool) {
+        let msg = if succeeded {
+            "拖出下载已完成".to_owned()
+        } else {
+            "拖出下载已取消".to_owned()
+        };
+        let _ = self.tx.try_send(UiEvent::StatusNotice(msg));
+    }
+}
+
+struct ChannelStreamReader {
+    rx: tokio::sync::mpsc::Receiver<Result<Vec<u8>, String>>,
+    buf: Vec<u8>,
+    offset: usize,
+    eof: bool,
+    cancel: tokio_util::sync::CancellationToken,
+}
+
+impl std::io::Read for ChannelStreamReader {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        if out.is_empty() || self.eof {
+            return Ok(0);
+        }
+        while self.offset >= self.buf.len() {
+            match self.rx.blocking_recv() {
+                Some(Ok(chunk)) if chunk.is_empty() => {}
+                Some(Ok(chunk)) => {
+                    self.buf = chunk;
+                    self.offset = 0;
+                }
+                Some(Err(err)) => {
+                    self.eof = true;
+                    return Err(std::io::Error::other(err));
+                }
+                None => {
+                    self.eof = true;
+                    return Ok(0);
+                }
+            }
+        }
+        let avail = &self.buf[self.offset..];
+        let to_copy = avail.len().min(out.len());
+        out[..to_copy].copy_from_slice(&avail[..to_copy]);
+        self.offset += to_copy;
+        Ok(to_copy)
+    }
+}
+
+impl Drop for ChannelStreamReader {
+    fn drop(&mut self) {
+        if !self.eof {
+            self.cancel.cancel();
         }
     }
 }

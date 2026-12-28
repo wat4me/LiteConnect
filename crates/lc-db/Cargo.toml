@@ -8,6 +8,7 @@ rust-version.workspace = true
 [dependencies]
 lc-protocol.workspace = true
 lc-ssh.workspace = true
+oracledb.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true

@@ -1,3 +1,4 @@
+use crate::ui::spx;
 use crate::app::{AppMode, LiteConnectGpuiApp};
 use crate::inputs::InputId;
 use crate::theme::{
@@ -38,7 +39,8 @@ const SHORTCUTS_LIST: &[(&str, &str, &str)] = &[
     ("Ctrl + Shift + D", "切换 Docker", "工作区"),
     ("Ctrl + Shift + T", "新建同主机终端", "终端"),
     ("Ctrl + Tab / Ctrl + Shift + Tab", "切换同主机终端", "终端"),
-    ("Ctrl + = / − / 0", "放大、缩小、恢复字号", "终端"),
+    ("Ctrl + = / − / 0", "放大、缩小、重置界面缩放", "全局"),
+    ("Ctrl + Alt + = / − / 0", "放大、缩小、恢复终端字号", "终端"),
     ("Ctrl + F", "搜索历史输出", "终端"),
     ("Enter / Shift + Enter", "下一处、上一处", "终端搜索"),
     ("Shift + PgUp / PgDn", "按页滚动", "终端"),
@@ -90,12 +92,12 @@ impl LiteConnectGpuiApp {
             .flex()
             .flex_col()
             .id("settings-navigation")
-            .w(px(metrics::SIDEBAR))
+            .w(spx(metrics::SIDEBAR))
             .flex_shrink_0()
             .overflow_y_scroll()
             .h_full()
-            .p(px(14.0))
-            .gap(px(metrics::INSET))
+            .p(spx(14.0))
+            .gap(spx(metrics::INSET))
             .bg(bg_panel())
             .border_r_1()
             .border_color(border_subtle())
@@ -104,10 +106,10 @@ impl LiteConnectGpuiApp {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .px(px(6.0))
+                    .px(spx(6.0))
                     .child(
                         div()
-                            .text_size(px(15.0))
+                            .text_size(spx(15.0))
                             .text_color(text_primary())
                             .child("设置"),
                     )
@@ -117,8 +119,8 @@ impl LiteConnectGpuiApp {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .size(px(24.0))
-                            .rounded(px(5.0))
+                            .size(spx(24.0))
+                            .rounded(spx(5.0))
                             .cursor_pointer()
                             .hover(|s| s.bg(bg_hover()))
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -128,18 +130,18 @@ impl LiteConnectGpuiApp {
                             .child(
                                 svg()
                                     .path("icons/close.svg")
-                                    .size(px(13.0))
+                                    .size(spx(13.0))
                                     .text_color(icon_muted()),
                             ),
                     ),
             );
 
         for (group_label, items) in nav_groups {
-            let mut g_box = div().flex().flex_col().gap(px(3.0)).child(
+            let mut g_box = div().flex().flex_col().gap(spx(3.0)).child(
                 div()
-                    .px(px(8.0))
-                    .pb(px(3.0))
-                    .text_size(px(11.0))
+                    .px(spx(8.0))
+                    .pb(spx(3.0))
+                    .text_size(spx(11.0))
                     .text_color(text_secondary())
                     .child(*group_label),
             );
@@ -160,15 +162,15 @@ impl LiteConnectGpuiApp {
                 g_box = g_box.child(
                     div()
                         .id(SharedString::from(format!("settings-nav-{label}")))
-                        .px(px(10.0))
+                        .px(spx(10.0))
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
+                        .gap(spx(8.0))
                         .flex_shrink_0()
-                        .h(px(metrics::TOOL))
-                        .rounded(px(metrics::RADIUS))
+                        .h(spx(metrics::TOOL))
+                        .rounded(spx(metrics::RADIUS))
                         .cursor_pointer()
-                        .text_size(px(metrics::BODY))
+                        .text_size(spx(metrics::BODY))
                         .when(active, |d| {
                             d.bg(bg_active_pill())
                                 .font_weight(gpui::FontWeight::MEDIUM)
@@ -188,7 +190,7 @@ impl LiteConnectGpuiApp {
                         .child(
                             svg()
                                 .path(icon_path)
-                                .size(px(13.5))
+                                .size(spx(13.5))
                                 .flex_shrink_0()
                                 .text_color(if active { accent() } else { icon_muted() }),
                         )
@@ -231,14 +233,14 @@ impl LiteConnectGpuiApp {
                             .flex_col()
                             .flex_1()
                             .h_full()
-                            .p(px(24.0))
+                            .p(spx(24.0))
                             .overflow_y_scroll()
                             .child(
                                 div()
                                     .flex()
                                     .flex_col()
                                     .w_full()
-                                    .max_w(px(760.0))
+                                    .max_w(spx(760.0))
                                     .mx_auto()
                                     .child(content),
                             ),
@@ -253,7 +255,7 @@ impl LiteConnectGpuiApp {
     #[allow(clippy::too_many_lines)]
     fn render_settings_appearance(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let active_id = current_theme().id;
-        let mut grid = div().flex().flex_wrap().gap(px(10.0)).pt(px(8.0));
+        let mut grid = div().flex().flex_wrap().gap(spx(10.0)).pt(spx(8.0));
 
         for (i, theme) in THEMES.iter().enumerate() {
             let is_cur = theme.id == active_id;
@@ -264,10 +266,10 @@ impl LiteConnectGpuiApp {
                     .id(("settings-theme-card", i))
                     .flex()
                     .flex_col()
-                    .w(px(228.0))
-                    .p(px(10.0))
-                    .gap(px(metrics::GAP))
-                    .rounded(px(metrics::PANEL_RADIUS))
+                    .w(spx(228.0))
+                    .p(spx(10.0))
+                    .gap(spx(metrics::GAP))
+                    .rounded(spx(metrics::PANEL_RADIUS))
                     .bg(rgb(theme.bg_panel))
                     .border_1()
                     .border_color(if is_cur {
@@ -290,7 +292,7 @@ impl LiteConnectGpuiApp {
                             .justify_between()
                             .child(
                                 div()
-                                    .text_size(px(metrics::BODY))
+                                    .text_size(spx(metrics::BODY))
                                     .text_color(rgb(theme.text_primary))
                                     .child(theme.label),
                             )
@@ -298,7 +300,7 @@ impl LiteConnectGpuiApp {
                                 d.child(
                                     svg()
                                         .path("icons/check.svg")
-                                        .size(px(13.0))
+                                        .size(spx(13.0))
                                         .text_color(rgb(theme.accent)),
                                 )
                             }),
@@ -307,18 +309,18 @@ impl LiteConnectGpuiApp {
                         div()
                             .flex()
                             .flex_col()
-                            .gap(px(4.0))
-                            .p(px(metrics::GAP))
+                            .gap(spx(4.0))
+                            .p(spx(metrics::GAP))
                             .bg(rgb(theme.bg_primary))
-                            .rounded(px(metrics::RADIUS))
+                            .rounded(spx(metrics::RADIUS))
                             .border_1()
                             .border_color(rgb(theme.border_subtle))
                             .font_family(metrics::mono_font())
-                            .text_size(px(metrics::CAPTION))
+                            .text_size(spx(metrics::CAPTION))
                             .child(
                                 div()
                                     .flex()
-                                    .gap(px(6.0))
+                                    .gap(spx(6.0))
                                     .child(div().text_color(rgb(theme.accent)).child("$"))
                                     .child(
                                         div().text_color(rgb(theme.text_primary)).child("ssh dev"),
@@ -354,8 +356,123 @@ impl LiteConnectGpuiApp {
         );
         let res_vis = self.prefs.titlebar_resources_visible;
         let sc_vis = self.prefs.titlebar_shortcuts_visible;
+        let scale_pct = metrics::ui_scale_percent(self.prefs.ui_scale);
+        let at_min_scale = scale_pct <= metrics::ui_scale_percent(metrics::UI_SCALE_MIN);
+        let at_max_scale = scale_pct >= metrics::ui_scale_percent(metrics::UI_SCALE_MAX);
+        let mut scale_controls = div().flex().flex_wrap().items_center().gap(spx(6.0)).justify_end();
+        for (pi, &(preset_scale, preset_label)) in metrics::UI_SCALE_PRESETS.iter().enumerate() {
+            let preset_pct = metrics::ui_scale_percent(preset_scale);
+            let active = scale_pct == preset_pct;
+            scale_controls = scale_controls.child(
+                div()
+                    .id(("settings-ui-scale-preset", pi))
+                    .px(spx(9.0))
+                    .py(spx(4.0))
+                    .rounded(spx(metrics::RADIUS))
+                    .border_1()
+                    .border_color(if active { accent() } else { border_subtle() })
+                    .bg(if active {
+                        gpui::Hsla::from(accent()).alpha(0.14)
+                    } else {
+                        gpui::Hsla::from(bg_tertiary())
+                    })
+                    .cursor_pointer()
+                    .hover(|s| s.bg(bg_active_pill()))
+                    .text_size(spx(11.5))
+                    .text_color(if active { accent() } else { text_primary() })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.set_ui_scale(preset_scale, window, cx);
+                    }))
+                    .child(format!("{preset_label} {preset_pct}%")),
+            );
+        }
+        scale_controls = scale_controls.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(2.0))
+                .p(px(2.0))
+                .rounded(spx(metrics::RADIUS))
+                .border_1()
+                .border_color(border_subtle())
+                .bg(bg_tertiary())
+                .child(
+                    div()
+                        .id("settings-ui-scale-dec")
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(spx(22.0))
+                        .rounded(spx(4.0))
+                        .text_size(spx(13.0))
+                        .text_color(if at_min_scale {
+                            text_secondary()
+                        } else {
+                            text_primary()
+                        })
+                        .when(!at_min_scale, |d| {
+                            d.cursor_pointer()
+                                .hover(|s| s.bg(bg_active_pill()))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.adjust_ui_scale(-1, window, cx);
+                                }))
+                        })
+                        .child("−"),
+                )
+                .child(
+                    div()
+                        .w(spx(44.0))
+                        .text_center()
+                        .text_size(spx(11.5))
+                        .text_color(text_primary())
+                        .child(format!("{scale_pct}%")),
+                )
+                .child(
+                    div()
+                        .id("settings-ui-scale-inc")
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(spx(22.0))
+                        .rounded(spx(4.0))
+                        .text_size(spx(13.0))
+                        .text_color(if at_max_scale {
+                            text_secondary()
+                        } else {
+                            text_primary()
+                        })
+                        .when(!at_max_scale, |d| {
+                            d.cursor_pointer()
+                                .hover(|s| s.bg(bg_active_pill()))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.adjust_ui_scale(1, window, cx);
+                                }))
+                        })
+                        .child("+"),
+                ),
+        );
+        if scale_pct != 100 {
+            scale_controls = scale_controls.child(
+                div()
+                    .id("settings-ui-scale-reset")
+                    .px(spx(8.0))
+                    .py(spx(4.0))
+                    .rounded(spx(metrics::RADIUS))
+                    .border_1()
+                    .border_color(border_subtle())
+                    .bg(bg_tertiary())
+                    .cursor_pointer()
+                    .hover(|s| s.bg(bg_active_pill()))
+                    .text_size(spx(11.5))
+                    .text_color(text_secondary())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.set_ui_scale(1.0, window, cx);
+                    }))
+                    .child("重置"),
+            );
+        }
         let cur_ui_font = self.prefs.ui_font_family.clone();
-        let mut ui_font_chips = div().flex().flex_wrap().gap(px(6.0)).justify_end();
+        let mut ui_font_chips = div().flex().flex_wrap().gap(spx(6.0)).justify_end();
         for (fi, opt) in self.available_ui_fonts.iter().enumerate() {
             let active = cur_ui_font.eq_ignore_ascii_case(opt.family);
             let fam = opt.family;
@@ -363,9 +480,9 @@ impl LiteConnectGpuiApp {
             ui_font_chips = ui_font_chips.child(
                 div()
                     .id(("settings-ui-font", fi))
-                    .px(px(10.0))
-                    .py(px(4.0))
-                    .rounded(px(metrics::RADIUS))
+                    .px(spx(10.0))
+                    .py(spx(4.0))
+                    .rounded(spx(metrics::RADIUS))
                     .border_1()
                     .border_color(if active { accent() } else { border_subtle() })
                     .bg(if active {
@@ -376,7 +493,7 @@ impl LiteConnectGpuiApp {
                     .cursor_pointer()
                     .hover(|s| s.bg(bg_active_pill()))
                     .font_family(fam)
-                    .text_size(px(11.5))
+                    .text_size(spx(11.5))
                     .text_color(if active { accent() } else { text_primary() })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         fam.clone_into(&mut this.prefs.ui_font_family);
@@ -392,18 +509,18 @@ impl LiteConnectGpuiApp {
         div()
             .flex()
             .flex_col()
-            .gap(px(metrics::INSET))
+            .gap(spx(metrics::INSET))
             .w_full()
             .child(
                 div()
-                    .text_size(px(metrics::TITLE))
+                    .text_size(spx(metrics::TITLE))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(text_primary())
                     .child("外观"),
             )
             .child(
                 div()
-                    .text_size(px(metrics::BODY))
+                    .text_size(spx(metrics::BODY))
                     .text_color(text_secondary())
                     .child("选择应用主题配色、列表密度与标题栏快捷按钮，修改后立即生效并自动保存。"),
             )
@@ -411,14 +528,14 @@ impl LiteConnectGpuiApp {
                 div()
                     .flex()
                     .flex_col()
-                    .p(px(16.0))
-                    .rounded(px(10.0))
+                    .p(spx(16.0))
+                    .rounded(spx(10.0))
                     .bg(bg_panel())
                     .border_1()
                     .border_color(border_subtle())
                     .child(
                         div()
-                            .text_size(px(13.0))
+                            .text_size(spx(13.0))
                             .text_color(text_primary())
                             .child("主题配色"),
                     )
@@ -428,19 +545,25 @@ impl LiteConnectGpuiApp {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(12.0))
-                    .p(px(16.0))
-                    .rounded(px(10.0))
+                    .gap(spx(12.0))
+                    .p(spx(16.0))
+                    .rounded(spx(10.0))
                     .bg(bg_panel())
                     .border_1()
                     .border_color(border_subtle())
                     .child(
                         div()
-                            .text_size(px(13.0))
+                            .text_size(spx(13.0))
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(text_primary())
                             .child("界面与标题栏"),
                     )
+                    .child(setting_row(
+                        "界面缩放",
+                        "等比调整全局文字、图标与控件尺寸（快捷键 Ctrl + = / − / 0），终端字号保持独立。",
+                        scale_controls,
+                    ))
+                    .child(div().h(px(1.0)).w_full().bg(border_subtle()))
                     .child(setting_row(
                         "连接列表密度",
                         "控制首页连接行的行高与留白密度。",
@@ -498,18 +621,18 @@ impl LiteConnectGpuiApp {
         div()
             .flex()
             .flex_col()
-            .gap(px(metrics::INSET))
+            .gap(spx(metrics::INSET))
             .w_full()
             .child(
                 div()
-                    .text_size(px(metrics::TITLE))
+                    .text_size(spx(metrics::TITLE))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(text_primary())
                     .child("应用"),
             )
             .child(
                 div()
-                    .text_size(px(metrics::BODY))
+                    .text_size(spx(metrics::BODY))
                     .text_color(text_secondary())
                     .child("管理常规偏好设置、工具栏布局与默认配置。"),
             )
@@ -517,15 +640,15 @@ impl LiteConnectGpuiApp {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(12.0))
-                    .p(px(16.0))
-                    .rounded(px(10.0))
+                    .gap(spx(12.0))
+                    .p(spx(16.0))
+                    .rounded(spx(10.0))
                     .bg(bg_panel())
                     .border_1()
                     .border_color(border_subtle())
                     .child(
                         div()
-                            .text_size(px(13.0))
+                            .text_size(spx(13.0))
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(text_primary())
                             .child("工作区工具栏布局"),
@@ -551,13 +674,13 @@ impl LiteConnectGpuiApp {
                         "将所有 SSH 工作区图标恢复至左侧默认顺序。",
                         div()
                             .id("settings-reset-dock")
-                            .px(px(12.0))
-                            .py(px(6.0))
-                            .rounded(px(metrics::RADIUS))
+                            .px(spx(12.0))
+                            .py(spx(6.0))
+                            .rounded(spx(metrics::RADIUS))
                             .bg(bg_tertiary())
                             .hover(|s| s.bg(bg_active_pill()))
                             .cursor_pointer()
-                            .text_size(px(12.0))
+                            .text_size(spx(12.0))
                             .text_color(text_primary())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.reset_workspace_layout_default();
@@ -570,9 +693,9 @@ impl LiteConnectGpuiApp {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(10.0))
-                    .p(px(16.0))
-                    .rounded(px(10.0))
+                    .gap(spx(10.0))
+                    .p(spx(16.0))
+                    .rounded(spx(10.0))
                     .bg(bg_panel())
                     .border_1()
                     .border_color(border_subtle())
@@ -581,13 +704,13 @@ impl LiteConnectGpuiApp {
                         "重置主题、密度、终端、文件、数据库、网络与工具栏配置（不影响已保存连接）。",
                         div()
                             .id("settings-reset-defaults")
-                            .px(px(12.0))
-                            .py(px(6.0))
-                            .rounded(px(metrics::RADIUS))
+                            .px(spx(12.0))
+                            .py(spx(6.0))
+                            .rounded(spx(metrics::RADIUS))
                             .bg(bg_tertiary())
                             .hover(|s| s.bg(bg_active_pill()))
                             .cursor_pointer()
-                            .text_size(px(12.0))
+                            .text_size(spx(12.0))
                             .text_color(text_primary())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.prefs = crate::backend::AppPreferences::default();
@@ -636,18 +759,18 @@ impl LiteConnectGpuiApp {
             .flex_col()
             .flex_shrink_0()
             .gap(px(0.0))
-            .rounded(px(metrics::RADIUS))
+            .rounded(spx(metrics::RADIUS))
             .bg(bg_primary())
-            .p(px(metrics::INSET))
+            .p(spx(metrics::INSET))
             .font_family(metrics::mono_font())
-            .text_size(px(cur_fs))
-            .line_height(px(
+            .text_size(spx(cur_fs))
+            .line_height(spx(
                 (cur_fs * f32::from(self.prefs.line_spacing) / 100.0).round()
             ))
             .child(
                 div()
                     .flex()
-                    .gap(px(metrics::GAP))
+                    .gap(spx(metrics::GAP))
                     .child(div().text_color(success()).child("dev@server"))
                     .child(div().text_color(accent()).child("~/app $"))
                     .child("ls -lh"),
@@ -656,17 +779,17 @@ impl LiteConnectGpuiApp {
             .child("-rw-r--r--  1 dev  1.2K  Cargo.toml");
         let cur_ka = self.prefs.keepalive_secs;
 
-        let mut ka_row = div().flex().gap(px(6.0));
+        let mut ka_row = div().flex().gap(spx(6.0));
         for &(secs, label) in &[(0_u32, "关闭"), (15, "15 秒"), (30, "30 秒"), (60, "60 秒")] {
             let active = cur_ka == secs;
             ka_row = ka_row.child(
                 div()
                     .id(("settings-ka", secs as usize))
-                    .px(px(10.0))
-                    .py(px(4.0))
-                    .rounded(px(metrics::RADIUS))
+                    .px(spx(10.0))
+                    .py(spx(4.0))
+                    .rounded(spx(metrics::RADIUS))
                     .cursor_pointer()
-                    .text_size(px(12.0))
+                    .text_size(spx(12.0))
                     .bg(if active { accent() } else { bg_tertiary() })
                     .text_color(if active {
                         accent_text()
@@ -684,7 +807,7 @@ impl LiteConnectGpuiApp {
         }
 
         let cur_mono = self.prefs.terminal_font_family.clone();
-        let mut mono_chips = div().flex().flex_wrap().gap(px(6.0)).pt(px(6.0));
+        let mut mono_chips = div().flex().flex_wrap().gap(spx(6.0)).pt(spx(6.0));
         for (fi, opt) in self.available_mono_fonts.iter().enumerate() {
             let active = cur_mono.eq_ignore_ascii_case(opt.family);
             let fam = opt.family;
@@ -695,10 +818,10 @@ impl LiteConnectGpuiApp {
                     .id(("settings-mono-font", fi))
                     .flex()
                     .items_center()
-                    .gap(px(6.0))
-                    .px(px(10.0))
-                    .py(px(6.0))
-                    .rounded(px(metrics::RADIUS))
+                    .gap(spx(6.0))
+                    .px(spx(10.0))
+                    .py(spx(6.0))
+                    .rounded(spx(metrics::RADIUS))
                     .border_1()
                     .border_color(if active { accent() } else { border_subtle() })
                     .bg(if active {
@@ -718,18 +841,18 @@ impl LiteConnectGpuiApp {
                     .child(
                         div()
                             .font_family(fam)
-                            .text_size(px(12.0))
+                            .text_size(spx(12.0))
                             .text_color(if active { accent() } else { text_primary() })
                             .child(lbl),
                     )
                     .when(builtin, |d| {
                         d.child(
                             div()
-                                .px(px(5.0))
+                                .px(spx(5.0))
                                 .py(px(1.0))
-                                .rounded(px(4.0))
+                                .rounded(spx(4.0))
                                 .bg(gpui::Hsla::from(success()).alpha(0.16))
-                                .text_size(px(9.5))
+                                .text_size(spx(9.5))
                                 .text_color(success())
                                 .child("内置"),
                         )
@@ -740,18 +863,18 @@ impl LiteConnectGpuiApp {
         div()
             .flex()
             .flex_col()
-            .gap(px(metrics::INSET))
+            .gap(spx(metrics::INSET))
             .w_full()
             .child(
                 div()
-                    .text_size(px(metrics::TITLE))
+                    .text_size(spx(metrics::TITLE))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(text_primary())
                     .child("终端"),
             )
             .child(
                 div()
-                    .text_size(px(metrics::BODY))
+                    .text_size(spx(metrics::BODY))
                     .text_color(text_secondary())
                     .child("字体、字号和行距会同步应用到已打开的终端与 SQL/代码编辑器。"),
             )
@@ -759,9 +882,9 @@ impl LiteConnectGpuiApp {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(14.0))
-                    .p(px(16.0))
-                    .rounded(px(10.0))
+                    .gap(spx(14.0))
+                    .p(spx(16.0))
+                    .rounded(spx(10.0))
                     .bg(bg_panel())
                     .border_1()
                     .border_color(border_subtle())
@@ -769,16 +892,16 @@ impl LiteConnectGpuiApp {
                         div()
                             .flex()
                             .flex_col()
-                            .gap(px(4.0))
+                            .gap(spx(4.0))
                             .child(
                                 div()
-                                    .text_size(px(13.0))
+                                    .text_size(spx(13.0))
                                     .text_color(text_primary())
                                     .child("终端与代码字体"),
                             )
                             .child(
                                 div()
-                                    .text_size(px(metrics::CAPTION))
+                                    .text_size(spx(metrics::CAPTION))
                                     .text_color(text_secondary())
                                     .child("内置 JetBrains Mono 与 Fira Code，并自动列出本机已安装的等宽字体。"),
                             )
@@ -797,13 +920,13 @@ impl LiteConnectGpuiApp {
                                     .gap(px(2.0))
                                     .child(
                                         div()
-                                            .text_size(px(13.0))
+                                            .text_size(spx(13.0))
                                             .text_color(text_primary())
                                             .child("字体大小"),
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(metrics::CAPTION))
+                                            .text_size(spx(metrics::CAPTION))
                                             .text_color(text_secondary())
                                             .child(
                                                 "应用于新建和已打开的所有终端会话（10 – 24 px）。",
@@ -814,17 +937,17 @@ impl LiteConnectGpuiApp {
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(px(metrics::GAP))
+                                    .gap(spx(metrics::GAP))
                                     .child(
                                         div()
                                             .id("settings-font-dec")
-                                            .px(px(10.0))
-                                            .py(px(4.0))
-                                            .rounded(px(metrics::RADIUS))
+                                            .px(spx(10.0))
+                                            .py(spx(4.0))
+                                            .rounded(spx(metrics::RADIUS))
                                             .bg(bg_tertiary())
                                             .hover(|s| s.bg(bg_active_pill()))
                                             .cursor_pointer()
-                                            .text_size(px(13.0))
+                                            .text_size(spx(13.0))
                                             .text_color(text_primary())
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 let next = (this.prefs.terminal_font_size - 1.0)
@@ -836,23 +959,23 @@ impl LiteConnectGpuiApp {
                                     )
                                     .child(
                                         div()
-                                            .w(px(52.0))
+                                            .w(spx(52.0))
                                             .text_center()
                                             .font_family(metrics::mono_font())
-                                            .text_size(px(metrics::BODY))
+                                            .text_size(spx(metrics::BODY))
                                             .text_color(text_primary())
                                             .child(format!("{cur_fs:.1} px")),
                                     )
                                     .child(
                                         div()
                                             .id("settings-font-inc")
-                                            .px(px(10.0))
-                                            .py(px(4.0))
-                                            .rounded(px(metrics::RADIUS))
+                                            .px(spx(10.0))
+                                            .py(spx(4.0))
+                                            .rounded(spx(metrics::RADIUS))
                                             .bg(bg_tertiary())
                                             .hover(|s| s.bg(bg_active_pill()))
                                             .cursor_pointer()
-                                            .text_size(px(13.0))
+                                            .text_size(spx(13.0))
                                             .text_color(text_primary())
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 let next = (this.prefs.terminal_font_size + 1.0)
@@ -886,13 +1009,13 @@ impl LiteConnectGpuiApp {
                                     .gap(px(2.0))
                                     .child(
                                         div()
-                                            .text_size(px(13.0))
+                                            .text_size(spx(13.0))
                                             .text_color(text_primary())
                                             .child("默认心跳保活"),
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(metrics::CAPTION))
+                                            .text_size(spx(metrics::CAPTION))
                                             .text_color(text_secondary())
                                             .child("定期发送保活包，防止空闲连接被防火墙断开。"),
                                     ),
@@ -962,18 +1085,18 @@ impl LiteConnectGpuiApp {
         div()
             .flex()
             .flex_col()
-            .gap(px(metrics::INSET))
+            .gap(spx(metrics::INSET))
             .w_full()
             .child(
                 div()
-                    .text_size(px(metrics::TITLE))
+                    .text_size(spx(metrics::TITLE))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(text_primary())
                     .child("文件传输"),
             )
             .child(
                 div()
-                    .text_size(px(metrics::BODY))
+                    .text_size(spx(metrics::BODY))
                     .text_color(text_secondary())
                     .child("配置 SFTP 默认下载目录、同名冲突策略与目录传输并发数。"),
             )
@@ -981,44 +1104,44 @@ impl LiteConnectGpuiApp {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(10.0))
-                    .p(px(16.0))
-                    .rounded(px(10.0))
+                    .gap(spx(10.0))
+                    .p(spx(16.0))
+                    .rounded(spx(10.0))
                     .bg(bg_panel())
                     .border_1()
                     .border_color(border_subtle())
                     .child(
                         div()
-                            .text_size(px(13.0))
+                            .text_size(spx(13.0))
                             .text_color(text_primary())
                             .child("默认下载目录"),
                     )
                     .child(
                         div()
-                            .px(px(10.0))
-                            .py(px(7.0))
-                            .rounded(px(metrics::RADIUS))
+                            .px(spx(10.0))
+                            .py(spx(7.0))
+                            .rounded(spx(metrics::RADIUS))
                             .bg(bg_secondary())
                             .border_1()
                             .border_color(border_subtle())
                             .font_family(metrics::mono_font())
-                            .text_size(px(12.0))
+                            .text_size(spx(12.0))
                             .text_color(text_primary())
                             .child(dir_display),
                     )
                     .child(
                         div()
                             .flex()
-                            .gap(px(metrics::GAP))
+                            .gap(spx(metrics::GAP))
                             .child(
                                 div()
                                     .id("settings-pick-download-dir")
-                                    .px(px(12.0))
-                                    .py(px(6.0))
-                                    .rounded(px(metrics::RADIUS))
+                                    .px(spx(12.0))
+                                    .py(spx(6.0))
+                                    .rounded(spx(metrics::RADIUS))
                                     .bg(accent())
                                     .cursor_pointer()
-                                    .text_size(px(12.0))
+                                    .text_size(spx(12.0))
                                     .text_color(accent_text())
                                     .on_click(cx.listener(|_this, _, _, cx| {
                                         let rx = cx.prompt_for_paths(PathPromptOptions {
@@ -1050,13 +1173,13 @@ impl LiteConnectGpuiApp {
                             .child(
                                 div()
                                     .id("settings-reset-download-dir")
-                                    .px(px(10.0))
-                                    .py(px(6.0))
-                                    .rounded(px(metrics::RADIUS))
+                                    .px(spx(10.0))
+                                    .py(spx(6.0))
+                                    .rounded(spx(metrics::RADIUS))
                                     .bg(bg_tertiary())
                                     .hover(|s| s.bg(bg_active_pill()))
                                     .cursor_pointer()
-                                    .text_size(px(12.0))
+                                    .text_size(spx(12.0))
                                     .text_color(text_primary())
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.prefs.download_dir.clear();
@@ -1072,15 +1195,15 @@ impl LiteConnectGpuiApp {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(12.0))
-                    .p(px(16.0))
-                    .rounded(px(10.0))
+                    .gap(spx(12.0))
+                    .p(spx(16.0))
+                    .rounded(spx(10.0))
                     .bg(bg_panel())
                     .border_1()
                     .border_color(border_subtle())
                     .child(
                         div()
-                            .text_size(px(13.0))
+                            .text_size(spx(13.0))
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(text_primary())
                             .child("传输行为"),
@@ -1165,18 +1288,18 @@ impl LiteConnectGpuiApp {
         div()
             .flex()
             .flex_col()
-            .gap(px(metrics::INSET))
+            .gap(spx(metrics::INSET))
             .w_full()
             .child(
                 div()
-                    .text_size(px(metrics::TITLE))
+                    .text_size(spx(metrics::TITLE))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(text_primary())
                     .child("数据库"),
             )
             .child(
                 div()
-                    .text_size(px(metrics::BODY))
+                    .text_size(spx(metrics::BODY))
                     .text_color(text_secondary())
                     .child("配置新建查询标签页与表数据浏览标签页的默认参数。"),
             )
@@ -1184,15 +1307,15 @@ impl LiteConnectGpuiApp {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(12.0))
-                    .p(px(16.0))
-                    .rounded(px(10.0))
+                    .gap(spx(12.0))
+                    .p(spx(16.0))
+                    .rounded(spx(10.0))
                     .bg(bg_panel())
                     .border_1()
                     .border_color(border_subtle())
                     .child(
                         div()
-                            .text_size(px(13.0))
+                            .text_size(spx(13.0))
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(text_primary())
                             .child("查询与浏览默认值"),
@@ -1282,18 +1405,18 @@ impl LiteConnectGpuiApp {
         div()
             .flex()
             .flex_col()
-            .gap(px(metrics::INSET))
+            .gap(spx(metrics::INSET))
             .w_full()
             .child(
                 div()
-                    .text_size(px(metrics::TITLE))
+                    .text_size(spx(metrics::TITLE))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(text_primary())
                     .child("网络"),
             )
             .child(
                 div()
-                    .text_size(px(metrics::BODY))
+                    .text_size(spx(metrics::BODY))
                     .text_color(text_secondary())
                     .child("配置 SSH 连接保活、断线自动重连与监控采集偏好。"),
             )
@@ -1301,15 +1424,15 @@ impl LiteConnectGpuiApp {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(12.0))
-                    .p(px(16.0))
-                    .rounded(px(10.0))
+                    .gap(spx(12.0))
+                    .p(spx(16.0))
+                    .rounded(spx(10.0))
                     .bg(bg_panel())
                     .border_1()
                     .border_color(border_subtle())
                     .child(
                         div()
-                            .text_size(px(13.0))
+                            .text_size(spx(13.0))
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(text_primary())
                             .child("连接与监控"),
@@ -1352,9 +1475,9 @@ impl LiteConnectGpuiApp {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(12.0))
-                    .p(px(16.0))
-                    .rounded(px(10.0))
+                    .gap(spx(12.0))
+                    .p(spx(16.0))
+                    .rounded(spx(10.0))
                     .bg(bg_panel())
                     .border_1()
                     .border_color(border_subtle())
@@ -1365,7 +1488,7 @@ impl LiteConnectGpuiApp {
                             .justify_between()
                             .child(
                                 div()
-                                    .text_size(px(13.0))
+                                    .text_size(spx(13.0))
                                     .font_weight(gpui::FontWeight::MEDIUM)
                                     .text_color(text_primary())
                                     .child("X11 图形转发"),
@@ -1377,7 +1500,7 @@ impl LiteConnectGpuiApp {
                     )
                     .child(
                         div()
-                            .text_size(px(metrics::CAPTION))
+                            .text_size(spx(metrics::CAPTION))
                             .text_color(if x11_found {
                                 success()
                             } else {
@@ -1404,39 +1527,39 @@ impl LiteConnectGpuiApp {
                         div()
                             .flex()
                             .flex_col()
-                            .gap(px(8.0))
+                            .gap(spx(8.0))
                             .child(
                                 div()
-                                    .text_size(px(13.0))
+                                    .text_size(spx(13.0))
                                     .text_color(text_primary())
                                     .child("X11 可执行文件路径"),
                             )
                             .child(
                                 div()
-                                    .px(px(10.0))
-                                    .py(px(7.0))
-                                    .rounded(px(metrics::RADIUS))
+                                    .px(spx(10.0))
+                                    .py(spx(7.0))
+                                    .rounded(spx(metrics::RADIUS))
                                     .bg(bg_secondary())
                                     .border_1()
                                     .border_color(border_subtle())
                                     .font_family(metrics::mono_font())
-                                    .text_size(px(12.0))
+                                    .text_size(spx(12.0))
                                     .text_color(text_primary())
                                     .child(x11_exe_display),
                             )
                             .child(
                                 div()
                                     .flex()
-                                    .gap(px(metrics::GAP))
+                                    .gap(spx(metrics::GAP))
                                     .child(
                                         div()
                                             .id("settings-pick-x11-exe")
-                                            .px(px(12.0))
-                                            .py(px(6.0))
-                                            .rounded(px(metrics::RADIUS))
+                                            .px(spx(12.0))
+                                            .py(spx(6.0))
+                                            .rounded(spx(metrics::RADIUS))
                                             .bg(accent())
                                             .cursor_pointer()
-                                            .text_size(px(12.0))
+                                            .text_size(spx(12.0))
                                             .text_color(accent_text())
                                             .on_click(cx.listener(|_this, _, _, cx| {
                                                 let rx = cx.prompt_for_paths(PathPromptOptions {
@@ -1469,13 +1592,13 @@ impl LiteConnectGpuiApp {
                                     .child(
                                         div()
                                             .id("settings-reset-x11-exe")
-                                            .px(px(10.0))
-                                            .py(px(6.0))
-                                            .rounded(px(metrics::RADIUS))
+                                            .px(spx(10.0))
+                                            .py(spx(6.0))
+                                            .rounded(spx(metrics::RADIUS))
                                             .bg(bg_tertiary())
                                             .hover(|s| s.bg(bg_active_pill()))
                                             .cursor_pointer()
-                                            .text_size(px(12.0))
+                                            .text_size(spx(12.0))
                                             .text_color(text_primary())
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.prefs.x11_executable_path.clear();
@@ -1489,13 +1612,13 @@ impl LiteConnectGpuiApp {
                                     .child(
                                         div()
                                             .id("settings-test-x11")
-                                            .px(px(10.0))
-                                            .py(px(6.0))
-                                            .rounded(px(metrics::RADIUS))
+                                            .px(spx(10.0))
+                                            .py(spx(6.0))
+                                            .rounded(spx(metrics::RADIUS))
                                             .bg(bg_tertiary())
                                             .hover(|s| s.bg(bg_active_pill()))
                                             .cursor_pointer()
-                                            .text_size(px(12.0))
+                                            .text_size(spx(12.0))
                                             .text_color(text_primary())
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 "正在测试内置 X11 服务…"
@@ -1514,13 +1637,13 @@ impl LiteConnectGpuiApp {
 
     #[allow(clippy::too_many_lines)]
     fn render_settings_host_keys(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut list = div().flex().flex_col().gap(px(6.0)).pt(px(6.0));
+        let mut list = div().flex().flex_col().gap(spx(6.0)).pt(spx(6.0));
         if self.known_hosts.is_empty() {
             list = list.child(
                 div()
-                    .py(px(24.0))
+                    .py(spx(24.0))
                     .text_center()
-                    .text_size(px(metrics::BODY))
+                    .text_size(spx(metrics::BODY))
                     .text_color(text_secondary())
                     .child("暂无已信任的主机指纹记录。"),
             );
@@ -1534,10 +1657,10 @@ impl LiteConnectGpuiApp {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(px(10.0))
-                        .px(px(12.0))
-                        .py(px(9.0))
-                        .rounded(px(7.0))
+                        .gap(spx(10.0))
+                        .px(spx(12.0))
+                        .py(spx(9.0))
+                        .rounded(spx(7.0))
                         .bg(bg_secondary())
                         .border_1()
                         .border_color(border_subtle())
@@ -1549,14 +1672,14 @@ impl LiteConnectGpuiApp {
                                 .overflow_hidden()
                                 .child(
                                     div()
-                                        .text_size(px(metrics::BODY))
+                                        .text_size(spx(metrics::BODY))
                                         .text_color(text_primary())
                                         .child(format!("{}:{}", entry.host, entry.port)),
                                 )
                                 .child(
                                     div()
                                         .font_family(metrics::mono_font())
-                                        .text_size(px(11.0))
+                                        .text_size(spx(11.0))
                                         .text_color(text_secondary())
                                         .overflow_hidden()
                                         .whitespace_nowrap()
@@ -1566,13 +1689,13 @@ impl LiteConnectGpuiApp {
                         .child(
                             div()
                                 .id(("known-host-del", i))
-                                .px(px(9.0))
-                                .py(px(4.0))
-                                .rounded(px(5.0))
+                                .px(spx(9.0))
+                                .py(spx(4.0))
+                                .rounded(spx(5.0))
                                 .bg(bg_tertiary())
                                 .hover(|s| s.bg(rgb(0x0046_2929)))
                                 .cursor_pointer()
-                                .text_size(px(metrics::CAPTION))
+                                .text_size(spx(metrics::CAPTION))
                                 .text_color(danger())
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if this.backend.remove_known_host(&host, port).is_ok() {
@@ -1590,7 +1713,7 @@ impl LiteConnectGpuiApp {
         div()
             .flex()
             .flex_col()
-            .gap(px(metrics::INSET))
+            .gap(spx(metrics::INSET))
             .w_full()
             .child(
                 div()
@@ -1599,20 +1722,20 @@ impl LiteConnectGpuiApp {
                     .justify_between()
                     .child(
                         div()
-                            .text_size(px(metrics::TITLE)).font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_size(spx(metrics::TITLE)).font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(text_primary())
                             .child("主机信任"),
                     )
                     .child(
                         div()
                             .id("known-hosts-refresh")
-                            .px(px(10.0))
-                            .py(px(4.0))
-                            .rounded(px(metrics::RADIUS))
+                            .px(spx(10.0))
+                            .py(spx(4.0))
+                            .rounded(spx(metrics::RADIUS))
                             .bg(bg_tertiary())
                             .hover(|s| s.bg(bg_active_pill()))
                             .cursor_pointer()
-                            .text_size(px(12.0))
+                            .text_size(spx(12.0))
                             .text_color(text_primary())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.known_hosts = this.backend.list_known_hosts();
@@ -1623,7 +1746,7 @@ impl LiteConnectGpuiApp {
             )
             .child(
                 div()
-                    .text_size(px(metrics::BODY))
+                    .text_size(spx(metrics::BODY))
                     .text_color(text_secondary())
                     .child("首次连接确认后的 SSH 服务器公钥指纹保存在此，若服务器重装系统可在此移除旧指纹。"),
             )
@@ -1631,8 +1754,8 @@ impl LiteConnectGpuiApp {
                 div()
                     .flex()
                     .flex_col()
-                    .p(px(14.0))
-                    .rounded(px(10.0))
+                    .p(spx(14.0))
+                    .rounded(spx(10.0))
                     .bg(bg_panel())
                     .border_1()
                     .border_color(border_subtle())
@@ -1641,16 +1764,16 @@ impl LiteConnectGpuiApp {
     }
 
     fn render_settings_shortcuts() -> impl IntoElement {
-        let mut rows = div().flex().flex_col().gap(px(6.0));
+        let mut rows = div().flex().flex_col().gap(spx(6.0));
         for &(keys, desc, scope) in SHORTCUTS_LIST {
             rows = rows.child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .px(px(12.0))
-                    .py(px(8.0))
-                    .rounded(px(7.0))
+                    .px(spx(12.0))
+                    .py(spx(8.0))
+                    .rounded(spx(7.0))
                     .bg(bg_secondary())
                     .border_1()
                     .border_color(border_subtle())
@@ -1661,27 +1784,27 @@ impl LiteConnectGpuiApp {
                             .gap(px(1.0))
                             .child(
                                 div()
-                                    .text_size(px(metrics::BODY))
+                                    .text_size(spx(metrics::BODY))
                                     .text_color(text_primary())
                                     .child(desc),
                             )
                             .child(
                                 div()
-                                    .text_size(px(11.0))
+                                    .text_size(spx(11.0))
                                     .text_color(text_secondary())
                                     .child(scope),
                             ),
                     )
                     .child(
                         div()
-                            .px(px(8.0))
-                            .py(px(3.0))
-                            .rounded(px(5.0))
+                            .px(spx(8.0))
+                            .py(spx(3.0))
+                            .rounded(spx(5.0))
                             .bg(bg_tertiary())
                             .border_1()
                             .border_color(border_color())
                             .font_family(metrics::mono_font())
-                            .text_size(px(metrics::CAPTION))
+                            .text_size(spx(metrics::CAPTION))
                             .text_color(accent())
                             .child(keys),
                     ),
@@ -1691,18 +1814,18 @@ impl LiteConnectGpuiApp {
         div()
             .flex()
             .flex_col()
-            .gap(px(metrics::INSET))
+            .gap(spx(metrics::INSET))
             .w_full()
             .child(
                 div()
-                    .text_size(px(metrics::TITLE))
+                    .text_size(spx(metrics::TITLE))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(text_primary())
                     .child("快捷键"),
             )
             .child(
                 div()
-                    .text_size(px(metrics::BODY))
+                    .text_size(spx(metrics::BODY))
                     .text_color(text_secondary())
                     .child("常用全局及终端操作快捷键速查。"),
             )
@@ -1716,11 +1839,11 @@ impl LiteConnectGpuiApp {
         div()
             .flex()
             .flex_col()
-            .gap(px(metrics::INSET))
+            .gap(spx(metrics::INSET))
             .w_full()
             .child(
                 div()
-                    .text_size(px(metrics::TITLE))
+                    .text_size(spx(metrics::TITLE))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(text_primary())
                     .child("关于 LiteConnect"),
@@ -1729,21 +1852,21 @@ impl LiteConnectGpuiApp {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(metrics::GAP))
-                    .p(px(16.0))
-                    .rounded(px(10.0))
+                    .gap(spx(metrics::GAP))
+                    .p(spx(16.0))
+                    .rounded(spx(10.0))
                     .bg(bg_panel())
                     .border_1()
                     .border_color(border_subtle())
                     .child(
                         div()
-                            .text_size(px(15.0))
+                            .text_size(spx(15.0))
                             .text_color(text_primary())
                             .child("LiteConnect v1.0.22"),
                     )
                     .child(
                         div()
-                            .text_size(px(metrics::BODY))
+                            .text_size(spx(metrics::BODY))
                             .text_color(text_secondary())
                             .child(
                                 "轻量、安全的一体化 SSH、SFTP、Docker、数据库与 AI 运维客户端。",
@@ -1754,7 +1877,7 @@ impl LiteConnectGpuiApp {
                         div()
                             .flex()
                             .flex_wrap()
-                            .gap(px(16.0))
+                            .gap(spx(16.0))
                             .child(Self::stat_chip("内存占用", format!("{mem_mb:.1} MB")))
                             .child(Self::stat_chip("活跃会话", self.sessions.len().to_string()))
                             .child(Self::stat_chip(
@@ -1774,22 +1897,22 @@ impl LiteConnectGpuiApp {
             .flex()
             .flex_col()
             .gap(px(2.0))
-            .px(px(12.0))
-            .py(px(8.0))
-            .rounded(px(8.0))
+            .px(spx(12.0))
+            .py(spx(8.0))
+            .rounded(spx(8.0))
             .bg(bg_secondary())
             .border_1()
             .border_color(border_subtle())
             .child(
                 div()
-                    .text_size(px(11.0))
+                    .text_size(spx(11.0))
                     .text_color(text_secondary())
                     .child(label),
             )
             .child(
                 div()
                     .font_family(metrics::mono_font())
-                    .text_size(px(14.0))
+                    .text_size(spx(14.0))
                     .text_color(success())
                     .child(value),
             )
@@ -1802,12 +1925,12 @@ impl LiteConnectGpuiApp {
             .absolute()
             .top(px(40.0))
             .right(px(148.0))
-            .w(px(270.0))
-            .p(px(14.0))
+            .w(spx(270.0))
+            .p(spx(14.0))
             .flex()
             .flex_col()
-            .gap(px(10.0))
-            .rounded(px(10.0))
+            .gap(spx(10.0))
+            .rounded(spx(10.0))
             .bg(bg_primary())
             .border_1()
             .border_color(border_color())
@@ -1819,7 +1942,7 @@ impl LiteConnectGpuiApp {
                     .justify_between()
                     .child(
                         div()
-                            .text_size(px(13.0))
+                            .text_size(spx(13.0))
                             .text_color(text_primary())
                             .child("应用资源"),
                     )
@@ -1829,8 +1952,8 @@ impl LiteConnectGpuiApp {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .size(px(20.0))
-                            .rounded(px(4.0))
+                            .size(spx(20.0))
+                            .rounded(spx(4.0))
                             .cursor_pointer()
                             .hover(|s| s.bg(bg_hover()))
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -1840,7 +1963,7 @@ impl LiteConnectGpuiApp {
                             .child(
                                 svg()
                                     .path("icons/close.svg")
-                                    .size(px(11.0))
+                                    .size(spx(11.0))
                                     .text_color(icon_muted()),
                             ),
                     ),
@@ -1849,7 +1972,7 @@ impl LiteConnectGpuiApp {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(6.0))
+                    .gap(spx(6.0))
                     .child(Self::resource_row(
                         "当前内存占用",
                         format!("{mem_mb:.1} MB"),
@@ -1878,20 +2001,20 @@ impl LiteConnectGpuiApp {
             .flex()
             .items_center()
             .justify_between()
-            .px(px(8.0))
-            .py(px(5.0))
-            .rounded(px(metrics::RADIUS))
+            .px(spx(8.0))
+            .py(spx(5.0))
+            .rounded(spx(metrics::RADIUS))
             .bg(bg_secondary())
             .child(
                 div()
-                    .text_size(px(metrics::CAPTION))
+                    .text_size(spx(metrics::CAPTION))
                     .text_color(text_secondary())
                     .child(label),
             )
             .child(
                 div()
                     .font_family(metrics::mono_font())
-                    .text_size(px(metrics::CAPTION))
+                    .text_size(spx(metrics::CAPTION))
                     .text_color(text_primary())
                     .child(value),
             )
@@ -1902,9 +2025,9 @@ impl LiteConnectGpuiApp {
             .id("shortcut-scroll")
             .flex()
             .flex_col()
-            .max_h(px(460.0))
+            .max_h(spx(460.0))
             .overflow_y_scroll()
-            .gap(px(6.0));
+            .gap(spx(6.0));
         for &(keys, desc, scope) in SHORTCUTS_LIST {
             list = list.child(
                 div()
@@ -1912,36 +2035,36 @@ impl LiteConnectGpuiApp {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .px(px(10.0))
-                    .py(px(6.0))
-                    .rounded(px(metrics::RADIUS))
+                    .px(spx(10.0))
+                    .py(spx(6.0))
+                    .rounded(spx(metrics::RADIUS))
                     .bg(bg_secondary())
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(metrics::GAP))
+                            .gap(spx(metrics::GAP))
                             .child(
                                 div()
-                                    .text_size(px(12.0))
+                                    .text_size(spx(12.0))
                                     .text_color(text_primary())
                                     .child(desc),
                             )
                             .child(
                                 div()
-                                    .text_size(px(10.5))
+                                    .text_size(spx(10.5))
                                     .text_color(text_secondary())
                                     .child(scope),
                             ),
                     )
                     .child(
                         div()
-                            .px(px(7.0))
+                            .px(spx(7.0))
                             .py(px(2.0))
-                            .rounded(px(4.0))
+                            .rounded(spx(4.0))
                             .bg(bg_tertiary())
                             .font_family(metrics::mono_font())
-                            .text_size(px(11.0))
+                            .text_size(spx(11.0))
                             .text_color(accent())
                             .child(keys),
                     ),
@@ -1966,12 +2089,12 @@ impl LiteConnectGpuiApp {
                     .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .flex()
                     .flex_col()
-                    .w(px(560.0))
+                    .w(spx(560.0))
                     .max_w_full()
                     .max_h_full()
-                    .p(px(18.0))
-                    .gap(px(metrics::INSET))
-                    .rounded(px(12.0))
+                    .p(spx(18.0))
+                    .gap(spx(metrics::INSET))
+                    .rounded(spx(12.0))
                     .bg(bg_primary())
                     .border_1()
                     .border_color(border_color())
@@ -1983,7 +2106,7 @@ impl LiteConnectGpuiApp {
                             .justify_between()
                             .child(
                                 div()
-                                    .text_size(px(15.0))
+                                    .text_size(spx(15.0))
                                     .text_color(text_primary())
                                     .child("快捷键"),
                             )
@@ -1993,8 +2116,8 @@ impl LiteConnectGpuiApp {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .size(px(22.0))
-                                    .rounded(px(5.0))
+                                    .size(spx(22.0))
+                                    .rounded(spx(5.0))
                                     .cursor_pointer()
                                     .hover(|s| s.bg(bg_hover()))
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -2004,7 +2127,7 @@ impl LiteConnectGpuiApp {
                                     .child(
                                         svg()
                                             .path("icons/close.svg")
-                                            .size(px(12.0))
+                                            .size(spx(12.0))
                                             .text_color(icon_muted()),
                                     ),
                             ),
@@ -2021,8 +2144,8 @@ impl LiteConnectGpuiApp {
             .id("jump-results-scroll")
             .flex()
             .flex_col()
-            .max_h(px(340.0))
-            .gap(px(4.0))
+            .max_h(spx(340.0))
+            .gap(spx(4.0))
             .overflow_y_scroll();
 
         // 1. Matching saved SSH connections
@@ -2044,9 +2167,9 @@ impl LiteConnectGpuiApp {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .px(px(10.0))
-                    .py(px(7.0))
-                    .rounded(px(metrics::RADIUS))
+                    .px(spx(10.0))
+                    .py(spx(7.0))
+                    .rounded(spx(metrics::RADIUS))
                     .cursor_pointer()
                     .hover(|s| s.bg(bg_hover()))
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -2063,16 +2186,16 @@ impl LiteConnectGpuiApp {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(metrics::GAP))
+                            .gap(spx(metrics::GAP))
                             .child(
                                 svg()
                                     .path("icons/terminal.svg")
-                                    .size(px(13.0))
+                                    .size(spx(13.0))
                                     .text_color(accent()),
                             )
                             .child(
                                 div()
-                                    .text_size(px(metrics::BODY))
+                                    .text_size(spx(metrics::BODY))
                                     .text_color(text_primary())
                                     .child(conn.profile.name.clone()),
                             ),
@@ -2080,7 +2203,7 @@ impl LiteConnectGpuiApp {
                     .child(
                         div()
                             .font_family(metrics::mono_font())
-                            .text_size(px(11.0))
+                            .text_size(spx(11.0))
                             .text_color(text_secondary())
                             .child(subtitle),
                     ),
@@ -2117,9 +2240,9 @@ impl LiteConnectGpuiApp {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .px(px(10.0))
-                    .py(px(7.0))
-                    .rounded(px(metrics::RADIUS))
+                    .px(spx(10.0))
+                    .py(spx(7.0))
+                    .rounded(spx(metrics::RADIUS))
                     .cursor_pointer()
                     .hover(|s| s.bg(bg_hover()))
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -2132,13 +2255,13 @@ impl LiteConnectGpuiApp {
                     }))
                     .child(
                         div()
-                            .text_size(px(metrics::BODY))
+                            .text_size(spx(metrics::BODY))
                             .text_color(text_primary())
                             .child(label),
                     )
                     .child(
                         div()
-                            .text_size(px(11.0))
+                            .text_size(spx(11.0))
                             .text_color(text_secondary())
                             .child(tag),
                     ),
@@ -2153,7 +2276,7 @@ impl LiteConnectGpuiApp {
             .flex()
             .items_start()
             .justify_center()
-            .pt(px(90.0))
+            .pt(spx(90.0))
             .bg(gpui::rgba(0x0c0a_0890))
             .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, window, cx| {
                 this.jump_open = false;
@@ -2165,10 +2288,10 @@ impl LiteConnectGpuiApp {
                     .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .flex()
                     .flex_col()
-                    .w(px(520.0))
-                    .p(px(metrics::INSET))
-                    .gap(px(metrics::GAP))
-                    .rounded(px(12.0))
+                    .w(spx(520.0))
+                    .p(spx(metrics::INSET))
+                    .gap(spx(metrics::GAP))
+                    .rounded(spx(12.0))
                     .bg(bg_primary())
                     .border_1()
                     .border_color(border_color())
@@ -2188,7 +2311,7 @@ fn setting_row(
         .flex()
         .items_center()
         .justify_between()
-        .gap(px(16.0))
+        .gap(spx(16.0))
         .child(
             div()
                 .flex()
@@ -2198,13 +2321,13 @@ fn setting_row(
                 .min_w_0()
                 .child(
                     div()
-                        .text_size(px(13.0))
+                        .text_size(spx(13.0))
                         .text_color(text_primary())
                         .child(title),
                 )
                 .child(
                     div()
-                        .text_size(px(metrics::CAPTION))
+                        .text_size(spx(metrics::CAPTION))
                         .text_color(text_secondary())
                         .child(desc),
                 ),
@@ -2222,10 +2345,10 @@ fn setting_toggle_pill(
         .flex()
         .items_center()
         .justify_center()
-        .min_w(px(58.0))
-        .px(px(12.0))
-        .py(px(5.0))
-        .rounded(px(99.0))
+        .min_w(spx(58.0))
+        .px(spx(12.0))
+        .py(spx(5.0))
+        .rounded(spx(99.0))
         .border_1()
         .border_color(if enabled { accent() } else { border_color() })
         .bg(if enabled {
@@ -2235,7 +2358,7 @@ fn setting_toggle_pill(
         })
         .cursor_pointer()
         .hover(|s| s.opacity(0.88))
-        .text_size(px(11.5))
+        .text_size(spx(11.5))
         .font_weight(if enabled {
             gpui::FontWeight::MEDIUM
         } else {

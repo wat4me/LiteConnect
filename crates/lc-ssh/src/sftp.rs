@@ -17,6 +17,22 @@ use tracing::{debug, info};
 
 const PROGRESS_THROTTLE: Duration = Duration::from_millis(80);
 const MAX_EDITOR_FILE_BYTES: u64 = 10 * 1024 * 1024;
+const MAX_TREE_COLLECT_DEPTH: usize = 32;
+const MAX_TREE_COLLECT_ENTRIES: usize = 10_000;
+
+/// One flattened entry produced by [`SftpClient::collect_tree_entries`], ordered
+/// parent-directory-first so consumers (e.g. OLE virtual drag-out) can recreate
+/// nested folder hierarchies in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SftpTreeItem {
+    /// Relative path using `/` separators (e.g. `"logs"` or `"logs/2026/app.log"`).
+    pub relative_path: String,
+    /// Full remote path on the SFTP server.
+    pub remote_path: String,
+    pub is_dir: bool,
+    pub size: u64,
+    pub modified_ms: Option<u64>,
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -439,6 +455,289 @@ impl SftpClient {
             total_bytes: transferred,
             elapsed_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
         })
+    }
+
+    /// Streams `remote_path` in offset order into `chunk_tx` using a bounded sliding-window
+    /// pipeline, reporting progress via `sink`.
+    ///
+    /// Dropping the consumer half of `chunk_tx` (for example when Windows Explorer cancels a
+    /// virtual drag-out transfer) immediately aborts in-flight SFTP reads, closes the remote
+    /// handle, and emits [`TransferEvent::Cancelled`]. Any read or cancellation error is pushed
+    /// onto `chunk_tx` before returning so the consumer never mistakes a truncated stream for EOF.
+    pub async fn pipelined_download_stream(
+        &self,
+        transfer_id: &str,
+        remote_path: &str,
+        options: TransferOptions,
+        cancel: CancellationToken,
+        sink: Arc<dyn TransferEventSink>,
+        chunk_tx: tokio::sync::mpsc::Sender<Result<Vec<u8>, String>>,
+    ) -> LcResult<TransferSummary> {
+        let chunk_size = options.chunk_size.clamp(4 * 1024, 64 * 1024);
+        let max_in_flight = options.max_in_flight.clamp(1, 128);
+        let started = Instant::now();
+
+        let total_bytes = match self.stat_size(remote_path).await {
+            Ok(size) => size,
+            Err(err) => {
+                let msg = err.to_string();
+                let _ = chunk_tx.try_send(Err(msg.clone()));
+                sink.send(TransferEvent::Failed {
+                    transfer_id: transfer_id.to_owned(),
+                    message: msg,
+                });
+                return Err(err);
+            }
+        };
+
+        let remote_handle = match self
+            .raw
+            .open(remote_path, OpenFlags::READ, FileAttributes::empty())
+            .await
+            .map_err(|err| map_sftp_err("open(read)", err))
+        {
+            Ok(pkt) => pkt.handle,
+            Err(err) => {
+                let msg = err.to_string();
+                let _ = chunk_tx.try_send(Err(msg.clone()));
+                sink.send(TransferEvent::Failed {
+                    transfer_id: transfer_id.to_owned(),
+                    message: msg,
+                });
+                return Err(err);
+            }
+        };
+
+        let result = self
+            .run_stream_download_loop(
+                transfer_id,
+                &remote_handle,
+                total_bytes,
+                chunk_size,
+                max_in_flight,
+                &cancel,
+                sink.as_ref(),
+                &chunk_tx,
+                started,
+            )
+            .await;
+
+        let _ = self.raw.close(remote_handle).await;
+
+        match result {
+            Ok(summary) => {
+                sink.send(TransferEvent::Completed {
+                    transfer_id: summary.transfer_id.clone(),
+                    total_bytes: summary.total_bytes,
+                    elapsed_ms: summary.elapsed_ms,
+                });
+                info!(
+                    transfer_id,
+                    total_bytes = summary.total_bytes,
+                    elapsed_ms = summary.elapsed_ms,
+                    max_in_flight,
+                    "SFTP pipelined stream download completed"
+                );
+                Ok(summary)
+            }
+            Err(LcError::TransferCancelled(id)) => {
+                let _ = chunk_tx.try_send(Err("transfer cancelled".to_owned()));
+                sink.send(TransferEvent::Cancelled {
+                    transfer_id: id.clone(),
+                });
+                Err(LcError::TransferCancelled(id))
+            }
+            Err(err) => {
+                let msg = err.to_string();
+                let _ = chunk_tx.try_send(Err(msg.clone()));
+                sink.send(TransferEvent::Failed {
+                    transfer_id: transfer_id.to_owned(),
+                    message: msg,
+                });
+                Err(err)
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run_stream_download_loop(
+        &self,
+        transfer_id: &str,
+        remote_handle: &SftpHandle,
+        total_bytes: u64,
+        chunk_size: u32,
+        max_in_flight: usize,
+        cancel: &CancellationToken,
+        sink: &dyn TransferEventSink,
+        chunk_tx: &tokio::sync::mpsc::Sender<Result<Vec<u8>, String>>,
+        started: Instant,
+    ) -> LcResult<TransferSummary> {
+        let semaphore = Arc::new(Semaphore::new(max_in_flight));
+        let mut in_flight: VecDeque<JoinHandle<LcResult<Vec<u8>>>> =
+            VecDeque::with_capacity(max_in_flight);
+        let mut next_offset: u64 = 0;
+        let mut transferred: u64 = 0;
+        let mut last_progress_at = Instant::now();
+
+        loop {
+            if cancel.is_cancelled() || chunk_tx.is_closed() {
+                abort_all(&mut in_flight);
+                return Err(LcError::TransferCancelled(transfer_id.to_owned()));
+            }
+
+            while in_flight.len() < max_in_flight && next_offset < total_bytes {
+                let permit = tokio::select! {
+                    () = cancel.cancelled() => {
+                        abort_all(&mut in_flight);
+                        return Err(LcError::TransferCancelled(transfer_id.to_owned()));
+                    }
+                    () = chunk_tx.closed() => {
+                        abort_all(&mut in_flight);
+                        return Err(LcError::TransferCancelled(transfer_id.to_owned()));
+                    }
+                    acquired = Arc::clone(&semaphore).acquire_owned() => {
+                        acquired.map_err(|_| LcError::Internal("stream download semaphore closed".to_owned()))?
+                    }
+                };
+
+                let remaining = total_bytes.saturating_sub(next_offset);
+                let len = u32::try_from(remaining.min(u64::from(chunk_size))).unwrap_or(chunk_size);
+                let offset = next_offset;
+                next_offset = next_offset.saturating_add(u64::from(len));
+
+                let raw = Arc::clone(&self.raw);
+                let handle = remote_handle.clone();
+                let task = tokio::spawn(async move {
+                    let _permit = permit;
+                    read_full_chunk(&raw, &handle, offset, len).await
+                });
+                in_flight.push_back(task);
+            }
+
+            let Some(mut head_task) = in_flight.pop_front() else {
+                break;
+            };
+
+            let chunk = tokio::select! {
+                () = cancel.cancelled() => {
+                    head_task.abort();
+                    abort_all(&mut in_flight);
+                    return Err(LcError::TransferCancelled(transfer_id.to_owned()));
+                }
+                () = chunk_tx.closed() => {
+                    head_task.abort();
+                    abort_all(&mut in_flight);
+                    return Err(LcError::TransferCancelled(transfer_id.to_owned()));
+                }
+                joined = &mut head_task => {
+                    match joined {
+                        Ok(Ok(data)) => data,
+                        Ok(Err(err)) => {
+                            abort_all(&mut in_flight);
+                            return Err(err);
+                        }
+                        Err(err) => {
+                            abort_all(&mut in_flight);
+                            return Err(LcError::Internal(format!("stream download worker panicked: {err}")));
+                        }
+                    }
+                }
+            };
+
+            if chunk.is_empty() {
+                abort_all(&mut in_flight);
+                break;
+            }
+
+            let chunk_len = u64::try_from(chunk.len()).unwrap_or(0);
+            let sent = tokio::select! {
+                () = cancel.cancelled() => {
+                    abort_all(&mut in_flight);
+                    return Err(LcError::TransferCancelled(transfer_id.to_owned()));
+                }
+                res = chunk_tx.send(Ok(chunk)) => res.is_ok(),
+            };
+            if !sent {
+                abort_all(&mut in_flight);
+                return Err(LcError::TransferCancelled(transfer_id.to_owned()));
+            }
+
+            transferred = transferred.saturating_add(chunk_len);
+
+            if last_progress_at.elapsed() >= PROGRESS_THROTTLE || transferred >= total_bytes {
+                last_progress_at = Instant::now();
+                sink.send(TransferEvent::Progress {
+                    transfer_id: transfer_id.to_owned(),
+                    transferred_bytes: transferred,
+                    total_bytes,
+                    bytes_per_sec: compute_rate(transferred, started.elapsed()),
+                });
+            }
+        }
+
+        Ok(TransferSummary {
+            transfer_id: transfer_id.to_owned(),
+            total_bytes: transferred,
+            elapsed_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        })
+    }
+
+    /// Recursively collects a parent-first flattened list of remote files and directories
+    /// starting from `roots`, bounded by depth and total entry count to protect against cycles
+    /// or huge directory trees. Symlink directories are not traversed to prevent loops.
+    pub async fn collect_tree_entries(&self, roots: &[SftpEntry]) -> LcResult<Vec<SftpTreeItem>> {
+        let mut out = Vec::new();
+        let mut stack: Vec<(String, String, usize)> = Vec::new();
+
+        for root in roots {
+            if out.len() >= MAX_TREE_COLLECT_ENTRIES {
+                break;
+            }
+            let rel = root.name.trim_matches(['/', '\\']).to_owned();
+            if rel.is_empty() {
+                continue;
+            }
+            out.push(SftpTreeItem {
+                relative_path: rel.clone(),
+                remote_path: root.path.clone(),
+                is_dir: root.is_dir,
+                size: if root.is_dir { 0 } else { root.size },
+                modified_ms: root.modified_ms,
+            });
+            if root.is_dir && !root.is_symlink {
+                stack.push((root.path.clone(), rel, 0));
+            }
+
+            while let Some((remote_dir, rel_prefix, depth)) = stack.pop() {
+                if depth >= MAX_TREE_COLLECT_DEPTH || out.len() >= MAX_TREE_COLLECT_ENTRIES {
+                    continue;
+                }
+                let children = self.list_dir(&remote_dir).await?;
+                let mut subdirs = Vec::new();
+                for child in children {
+                    if out.len() >= MAX_TREE_COLLECT_ENTRIES {
+                        break;
+                    }
+                    let child_rel = format!("{rel_prefix}/{}", child.name);
+                    out.push(SftpTreeItem {
+                        relative_path: child_rel.clone(),
+                        remote_path: child.path.clone(),
+                        is_dir: child.is_dir,
+                        size: if child.is_dir { 0 } else { child.size },
+                        modified_ms: child.modified_ms,
+                    });
+                    if child.is_dir && !child.is_symlink {
+                        subdirs.push((child.path, child_rel, depth + 1));
+                    }
+                }
+                // Push in reverse so DFS preserves sorted directory order.
+                for sub in subdirs.into_iter().rev() {
+                    stack.push(sub);
+                }
+            }
+        }
+
+        Ok(out)
     }
 
     /// Uploads `local_path` to `remote_path` using concurrent offset-addressed SFTP writes.

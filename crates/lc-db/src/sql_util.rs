@@ -10,9 +10,23 @@ pub fn quote_pg_ident(ident: &str) -> String {
     format!("\"{}\"", ident.replace('"', "\"\""))
 }
 
+/// Escapes an `Oracle` identifier with double quotes (`FOO` -> `"FOO"`).
+pub fn quote_oracle_ident(ident: &str) -> String {
+    quote_pg_ident(ident)
+}
+
 /// Splits an optional `schema.table` display name into `(schema, table)` for `PostgreSQL`.
 pub fn split_pg_table(table: &str) -> (&str, &str) {
     table.split_once('.').unwrap_or(("public", table))
+}
+
+/// Splits an optional `owner.table` display name into `(owner, table)` for `Oracle`.
+/// Falls back to `database` (the schema/owner selected in the UI), never `"public"`.
+pub fn split_oracle_table<'a>(database: &'a str, table: &'a str) -> (&'a str, &'a str) {
+    match table.split_once('.') {
+        Some((owner, tbl)) => (owner.trim(), tbl.trim()),
+        None => (database.trim(), table.trim()),
+    }
 }
 
 /// Escapes a SQL single-quoted string literal safely (ANSI standard: doubles `'`).
@@ -39,13 +53,22 @@ pub fn quote_sql_literal_for(engine: DbEngine, value: &str) -> String {
 pub fn format_sql_value_for(engine: DbEngine, value: &serde_json::Value) -> String {
     match value {
         serde_json::Value::Null => "NULL".to_owned(),
-        serde_json::Value::Bool(b) => {
-            if *b {
-                "TRUE".to_owned()
-            } else {
-                "FALSE".to_owned()
+        serde_json::Value::Bool(b) => match engine {
+            DbEngine::Oracle => {
+                if *b {
+                    "1".to_owned()
+                } else {
+                    "0".to_owned()
+                }
             }
-        }
+            DbEngine::Mysql | DbEngine::Postgres => {
+                if *b {
+                    "TRUE".to_owned()
+                } else {
+                    "FALSE".to_owned()
+                }
+            }
+        },
         serde_json::Value::Number(n) => n.to_string(),
         serde_json::Value::String(s) => quote_sql_literal_for(engine, s),
         other => quote_sql_literal_for(engine, &other.to_string()),
@@ -550,6 +573,21 @@ mod tests {
         assert_eq!(
             quote_sql_literal_for(DbEngine::Mysql, "a\0b"),
             r"'a\0b'"
+        );
+        assert_eq!(quote_oracle_ident("EMP\"1"), "\"EMP\"\"1\"");
+        assert_eq!(split_oracle_table("HR", "EMPLOYEES"), ("HR", "EMPLOYEES"));
+        assert_eq!(split_oracle_table("HR", "SCOTT.EMP"), ("SCOTT", "EMP"));
+        assert_eq!(
+            format_sql_value_for(DbEngine::Oracle, &serde_json::json!(true)),
+            "1"
+        );
+        assert_eq!(
+            format_sql_value_for(DbEngine::Oracle, &serde_json::json!(false)),
+            "0"
+        );
+        assert_eq!(
+            format_sql_value_for(DbEngine::Oracle, &serde_json::json!("O'Reilly")),
+            "'O''Reilly'"
         );
     }
 }

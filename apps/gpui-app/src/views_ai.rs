@@ -1,3 +1,4 @@
+use crate::ui::spx;
 use crate::backend::{AiChatSegment, AiKnowledgeMode, AiToolPermission, AiToolRunItem, AiToolRunStatus};
 use crate::ui::metrics;
 use crate::app::LiteConnectGpuiApp;
@@ -7,14 +8,17 @@ use crate::theme::{
     bg_secondary, bg_tertiary, border_color, border_subtle, danger, icon_muted, success,
     text_primary, text_secondary,
 };
-use crate::ui::{badge_pill, icon_btn, pill_btn};
+use crate::ui::{badge_pill, icon_btn, make_tooltip, pill_btn};
 use bytes::Bytes;
 use gpui::{
     ClipboardItem, Context, Div, ElementId, FontStyle, FontWeight, HighlightStyle, SharedString,
     Stateful, StyledText, UnderlineStyle, div, prelude::*, px, svg,
 };
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
+use std::sync::Arc;
 use lc_ai::{AiProtocol, AiRole, AiUsage};
 
 #[derive(Debug, Clone)]
@@ -30,18 +34,7 @@ pub struct AiChatBubble {
     pub streaming: bool,
 }
 
-#[derive(Debug, Clone)]
-pub struct AiThreadSummary {
-    pub scope_id: String,
-    pub id: String,
-    pub title: String,
-    pub host_label: String,
-    pub connection_ids: Vec<String>,
-    pub updated_at: i64,
-    pub message_count: usize,
-    pub pinned: bool,
-    pub archived: bool,
-}
+pub use crate::backend::AiThreadSummary;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum InlineSpanKind {
@@ -61,6 +54,140 @@ enum RichMdBlock {
     Blockquote(String),
     Rule,
     Paragraph(String),
+}
+
+#[derive(Debug, Clone)]
+struct ParsedInlineText {
+    plain: SharedString,
+    spans: Vec<(Range<usize>, InlineSpanKind)>,
+}
+
+impl ParsedInlineText {
+    fn parse(text: &str) -> Self {
+        let (plain, spans) = parse_inline_markdown(text);
+        Self {
+            plain: SharedString::from(plain),
+            spans,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+enum CachedRichMdBlock {
+    Heading {
+        level: u8,
+        inline: ParsedInlineText,
+    },
+    Code {
+        lang: String,
+        code: String,
+    },
+    Table {
+        headers: Vec<ParsedInlineText>,
+        rows: Vec<Vec<ParsedInlineText>>,
+    },
+    ListItem {
+        marker: SharedString,
+        inline: ParsedInlineText,
+    },
+    Blockquote(ParsedInlineText),
+    Rule,
+    Paragraph(ParsedInlineText),
+}
+
+struct MdCacheEntry {
+    source: String,
+    blocks: Arc<Vec<CachedRichMdBlock>>,
+    last_used: u64,
+}
+
+#[derive(Default)]
+struct MdCacheState {
+    tick: u64,
+    entries: HashMap<(usize, u64), MdCacheEntry>,
+}
+
+const MD_CACHE_MAX_ENTRIES: usize = 256;
+
+thread_local! {
+    static RICH_MD_CACHE: RefCell<MdCacheState> = RefCell::new(MdCacheState::default());
+}
+
+fn hash_md_key(content: &str) -> (usize, u64) {
+    let mut hasher = DefaultHasher::new();
+    content.hash(&mut hasher);
+    (content.len(), hasher.finish())
+}
+
+fn compile_cached_rich_markdown(content: &str) -> Vec<CachedRichMdBlock> {
+    parse_rich_markdown(content)
+        .into_iter()
+        .map(|block| match block {
+            RichMdBlock::Heading { level, text } => CachedRichMdBlock::Heading {
+                level,
+                inline: ParsedInlineText::parse(&text),
+            },
+            RichMdBlock::Code { lang, code } => CachedRichMdBlock::Code { lang, code },
+            RichMdBlock::Table { headers, rows } => CachedRichMdBlock::Table {
+                headers: headers
+                    .iter()
+                    .map(|h| ParsedInlineText::parse(h))
+                    .collect(),
+                rows: rows
+                    .iter()
+                    .map(|r| r.iter().map(|c| ParsedInlineText::parse(c)).collect())
+                    .collect(),
+            },
+            RichMdBlock::ListItem { marker, text } => CachedRichMdBlock::ListItem {
+                marker: SharedString::from(marker),
+                inline: ParsedInlineText::parse(&text),
+            },
+            RichMdBlock::Blockquote(text) => {
+                CachedRichMdBlock::Blockquote(ParsedInlineText::parse(&text))
+            }
+            RichMdBlock::Rule => CachedRichMdBlock::Rule,
+            RichMdBlock::Paragraph(text) => {
+                CachedRichMdBlock::Paragraph(ParsedInlineText::parse(&text))
+            }
+        })
+        .collect()
+}
+
+fn cached_rich_markdown(content: &str) -> Arc<Vec<CachedRichMdBlock>> {
+    let key = hash_md_key(content);
+    RICH_MD_CACHE.with(|cell| {
+        let mut state = cell.borrow_mut();
+        state.tick = state.tick.wrapping_add(1);
+        let tick = state.tick;
+        if let Some(entry) = state.entries.get_mut(&key)
+            && entry.source == content
+        {
+            entry.last_used = tick;
+            return Arc::clone(&entry.blocks);
+        }
+        let blocks = Arc::new(compile_cached_rich_markdown(content));
+        if state.entries.len() >= MD_CACHE_MAX_ENTRIES {
+            let mut order: Vec<((usize, u64), u64)> = state
+                .entries
+                .iter()
+                .map(|(k, v)| (*k, v.last_used))
+                .collect();
+            order.sort_unstable_by_key(|(_, ts)| *ts);
+            let evict_count = order.len() / 2;
+            for (k, _) in order.into_iter().take(evict_count) {
+                state.entries.remove(&k);
+            }
+        }
+        state.entries.insert(
+            key,
+            MdCacheEntry {
+                source: content.to_owned(),
+                blocks: Arc::clone(&blocks),
+                last_used: tick,
+            },
+        );
+        blocks
+    })
 }
 
 fn push_bold_inner(
@@ -184,42 +311,169 @@ fn parse_inline_markdown(input: &str) -> (String, Vec<(Range<usize>, InlineSpanK
     (out, spans)
 }
 
-fn render_inline_md(text: &str) -> StyledText {
-    let (plain, raw_spans) = parse_inline_markdown(text);
-    let highlights = raw_spans.into_iter().map(|(range, kind)| {
-        let style = match kind {
-            InlineSpanKind::Bold => HighlightStyle {
-                font_weight: Some(FontWeight::SEMIBOLD),
+fn clamp_char_boundary(text: &str, idx: usize) -> usize {
+    let mut i = idx.min(text.len());
+    while i > 0 && !text.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
+fn word_bounds_at(text: &str, byte_ix: usize) -> Range<usize> {
+    if text.is_empty() {
+        return 0..0;
+    }
+    let idx = clamp_char_boundary(text, byte_ix).min(text.len());
+    let classify = |ch: char| -> u8 {
+        if ch.is_whitespace() {
+            0
+        } else if ch.is_alphanumeric() || ch == '_' || ch == '-' || ch == '.' {
+            1
+        } else if !ch.is_ascii() {
+            2
+        } else {
+            3
+        }
+    };
+    let anchor_ch = text[idx..]
+        .chars()
+        .next()
+        .or_else(|| text[..idx].chars().next_back());
+    let Some(anchor_ch) = anchor_ch else {
+        return 0..0;
+    };
+    let target_kind = classify(anchor_ch);
+    let mut start = idx;
+    for (off, ch) in text[..idx].char_indices().rev() {
+        if classify(ch) == target_kind {
+            start = off;
+        } else {
+            break;
+        }
+    }
+    let mut end = idx;
+    for (off, ch) in text[idx..].char_indices() {
+        if classify(ch) == target_kind {
+            end = idx + off + ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    start..end
+}
+
+fn merge_selection_highlight(
+    base: Vec<(Range<usize>, HighlightStyle)>,
+    sel: Option<Range<usize>>,
+    sel_bg: gpui::Hsla,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let Some(sel) = sel.filter(|r| r.start < r.end) else {
+        return base;
+    };
+    let mut out = Vec::with_capacity(base.len() + 3);
+    let mut cursor = sel.start;
+    for (range, style) in base {
+        if range.end <= sel.start || range.start >= sel.end {
+            if range.start >= sel.end && cursor < sel.end {
+                out.push((
+                    cursor..sel.end,
+                    HighlightStyle {
+                        background_color: Some(sel_bg),
+                        ..Default::default()
+                    },
+                ));
+                cursor = sel.end;
+            }
+            out.push((range, style));
+            continue;
+        }
+        // Part before selection
+        if range.start < sel.start {
+            out.push((range.start..sel.start, style));
+        }
+        // Unstyled gap inside selection before this span
+        let ov_start = range.start.max(sel.start);
+        if cursor < ov_start {
+            out.push((
+                cursor..ov_start,
+                HighlightStyle {
+                    background_color: Some(sel_bg),
+                    ..Default::default()
+                },
+            ));
+        }
+        // Overlapping part inside selection
+        let ov_end = range.end.min(sel.end);
+        if ov_start < ov_end {
+            let mut merged_style = style;
+            merged_style.background_color = Some(sel_bg);
+            out.push((ov_start..ov_end, merged_style));
+            cursor = ov_end;
+        }
+        // Part after selection
+        if range.end > sel.end {
+            out.push((sel.end..range.end, style));
+        }
+    }
+    if cursor < sel.end {
+        out.push((
+            cursor..sel.end,
+            HighlightStyle {
+                background_color: Some(sel_bg),
                 ..Default::default()
             },
-            InlineSpanKind::BoldCode => HighlightStyle {
-                color: Some(text_primary().into()),
-                font_weight: Some(FontWeight::SEMIBOLD),
-                background_color: Some(bg_tertiary().into()),
-                ..Default::default()
-            },
-            InlineSpanKind::Italic => HighlightStyle {
-                font_style: Some(FontStyle::Italic),
-                ..Default::default()
-            },
-            InlineSpanKind::Code => HighlightStyle {
-                color: Some(text_primary().into()),
-                background_color: Some(bg_tertiary().into()),
-                ..Default::default()
-            },
-            InlineSpanKind::Link => HighlightStyle {
-                color: Some(accent().into()),
-                underline: Some(UnderlineStyle {
-                    thickness: px(1.0),
+        ));
+    }
+    out
+}
+
+fn ai_sel_key(a: u64, b: u64, c: u64) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325_u64;
+    for v in [a, b, c] {
+        h ^= v;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+fn inline_md_highlights(inline: &ParsedInlineText) -> Vec<(Range<usize>, HighlightStyle)> {
+    inline
+        .spans
+        .iter()
+        .map(|(range, kind)| {
+            let style = match kind {
+                InlineSpanKind::Bold => HighlightStyle {
+                    font_weight: Some(FontWeight::SEMIBOLD),
+                    ..Default::default()
+                },
+                InlineSpanKind::BoldCode => HighlightStyle {
+                    color: Some(text_primary().into()),
+                    font_weight: Some(FontWeight::SEMIBOLD),
+                    background_color: Some(bg_tertiary().into()),
+                    ..Default::default()
+                },
+                InlineSpanKind::Italic => HighlightStyle {
+                    font_style: Some(FontStyle::Italic),
+                    ..Default::default()
+                },
+                InlineSpanKind::Code => HighlightStyle {
+                    color: Some(text_primary().into()),
+                    background_color: Some(bg_tertiary().into()),
+                    ..Default::default()
+                },
+                InlineSpanKind::Link => HighlightStyle {
                     color: Some(accent().into()),
-                    wavy: false,
-                }),
-                ..Default::default()
-            },
-        };
-        (range, style)
-    });
-    StyledText::new(plain).with_highlights(highlights)
+                    underline: Some(UnderlineStyle {
+                        thickness: px(1.0),
+                        color: Some(accent().into()),
+                        wavy: false,
+                    }),
+                    ..Default::default()
+                },
+            };
+            (range.clone(), style)
+        })
+        .collect()
 }
 
 fn is_md_rule(trimmed: &str) -> bool {
@@ -472,8 +726,28 @@ fn format_tool_run_display(run: &AiToolRunItem) -> (String, String) {
         "action",
         "jobId",
     ];
+    let parsed_args = serde_json::from_str::<serde_json::Value>(run.args.trim()).ok();
     let label = match run.name.as_str() {
-        "exec" | "ssh_exec" | "run_command" => "执行命令",
+        "exec" | "ssh_exec" | "run_command" => {
+            let is_sched = parsed_args.as_ref().is_some_and(|v| {
+                v.get("startAfterMs").is_some() || v.get("startAt").is_some()
+            });
+            let is_bg = parsed_args
+                .as_ref()
+                .and_then(|v| v.get("background"))
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            if is_sched {
+                "定时执行命令"
+            } else if is_bg {
+                "后台执行命令"
+            } else {
+                "执行命令"
+            }
+        }
+        "get_job" => "查看后台任务",
+        "cancel_job" => "取消后台任务",
+        "list_jobs" => "列出后台任务",
         "read_file" | "sftp_read" => "读取文件",
         "write_file" | "sftp_write" => "写入文件",
         "edit_file" => "编辑文件",
@@ -481,7 +755,7 @@ fn format_tool_run_display(run: &AiToolRunItem) -> (String, String) {
         "grep" | "search_files" => "搜索内容",
         "upload_file" => "上传文件",
         "download_file" => "下载文件",
-        "knowledge_list" => "查看知识库",
+        "knowledge_list" | "knowledge_search" => "检索知识库",
         "knowledge_read" => "读取知识文档",
         "knowledge_save" => "保存知识文档",
         other => other,
@@ -489,8 +763,7 @@ fn format_tool_run_display(run: &AiToolRunItem) -> (String, String) {
     .to_owned();
 
     let raw = run.args.trim();
-    let hint = serde_json::from_str::<serde_json::Value>(raw)
-        .ok()
+    let hint = parsed_args
         .and_then(|v| {
             let obj = v.as_object()?;
             HINT_KEYS.iter().find_map(|key| {
@@ -515,6 +788,22 @@ fn truncate_chars_simple(s: &str, max: usize) -> String {
         format!("{head}…")
     } else {
         head
+    }
+}
+
+fn format_duration_short(secs: i64, countdown: bool) -> String {
+    let s = secs.max(0);
+    let text = if s >= 3600 {
+        format!("{}h{}m", s / 3600, (s % 3600) / 60)
+    } else if s >= 60 {
+        format!("{}m{}s", s / 60, s % 60)
+    } else {
+        format!("{s}s")
+    };
+    if countdown {
+        format!("{text} 后")
+    } else {
+        text
     }
 }
 
@@ -664,111 +953,105 @@ impl LiteConnectGpuiApp {
         let header = self.render_ai_workspace_header(cx);
         let host_picker_card = self.ai_host_picker_open.then(|| {
             div()
-                .w_full()
-                .max_w(px(780.0))
-                .mx_auto()
-                .px(px(24.0))
-                .pt(px(8.0))
-                .child(
-                    div()
-                        .p(px(12.0))
-                        .rounded(px(10.0))
-                        .bg(bg_panel())
-                        .border_1()
-                        .border_color(border_color())
-                        .shadow_sm()
-                        .child(self.render_ai_ws_hosts_section(cx)),
-                )
+                .p(spx(12.0))
+                .rounded(spx(10.0))
+                .bg(bg_panel())
+                .border_1()
+                .border_color(border_color())
+                .shadow_lg()
+                .child(self.render_ai_ws_hosts_section(cx))
                 .into_any_element()
         });
-        let config_card = self.ai_show_config.then(|| {
-            div()
-                .w_full()
-                .max_w(px(780.0))
-                .mx_auto()
-                .px(px(24.0))
-                .pt(px(8.0))
-                .child(self.render_ai_config_panel(cx))
-                .into_any_element()
-        });
+        let config_card = self
+            .ai_show_config
+            .then(|| self.render_ai_config_panel(cx).into_any_element());
 
         let total_msgs = self.ai_messages.len();
-        let start_idx = total_msgs.saturating_sub(self.ai_messages_limit);
-
-        let mut inner = div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .max_w(px(780.0))
-            .mx_auto()
-            .px(px(24.0))
-            .py(px(18.0))
-            .gap(px(18.0));
-
-        if total_msgs == 0 {
-            inner = inner.child(self.render_ai_workspace_empty(cx));
-        } else {
-            if start_idx > 0 {
-                inner = inner.child(
-                    div()
-                        .flex()
-                        .justify_center()
-                        .child(
-                            div()
-                                .id("ai-ws-load-more-msgs")
-                                .px(px(12.0))
-                                .py(px(5.0))
-                                .rounded_full()
-                                .bg(bg_panel())
-                                .border_1()
-                                .border_color(border_subtle())
-                                .cursor_pointer()
-                                .hover(|s| s.bg(bg_hover()).border_color(border_color()))
-                                .text_size(px(11.5))
-                                .text_color(text_secondary())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.ai_messages_limit += 30;
-                                    cx.notify();
-                                }))
-                                .child(format!("加载更早的 {start_idx} 条消息")),
-                        ),
-                );
-            }
-            for (idx, msg) in self.ai_messages.iter().enumerate().skip(start_idx) {
-                let is_last = idx + 1 == total_msgs;
-                inner = inner.child(self.render_ai_ws_message(idx, msg, is_last, false, cx));
+        if self.ai_ws_list.item_count() != total_msgs {
+            self.ai_ws_list.reset(total_msgs);
+            if total_msgs > 0 {
+                self.ai_ws_list.set_follow_mode(gpui::FollowMode::Tail);
+                self.ai_ws_list.scroll_to_end();
             }
         }
 
-        let scroll_btn = self.render_ai_scroll_to_bottom("ai-ws-scroll-bottom", cx);
+        let scroll_btn =
+            self.render_ai_scroll_to_bottom("ai-ws-scroll-bottom", self.ai_ws_list.clone(), cx);
         let float_bottom = if scroll_btn.is_some() { 52.0 } else { 14.0 };
-        let msg_area = div()
-            .relative()
-            .flex()
+        let msg_area = if total_msgs == 0 {
+            div()
+                .relative()
+                .flex()
+                .flex_1()
+                .w_full()
+                .min_h_0()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .w_full()
+                        .h_full()
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .w_full()
+                                .max_w(spx(780.0))
+                                .mx_auto()
+                                .px(spx(24.0))
+                                .py(spx(18.0))
+                                .child(self.render_ai_workspace_empty(cx)),
+                        ),
+                )
+                .when_some(
+                    self.render_ai_background_task_float("ai-ws-task", float_bottom, cx),
+                    gpui::ParentElement::child,
+                )
+        } else {
+            let ws_list = gpui::list(
+                self.ai_ws_list.clone(),
+                cx.processor(|this, idx, _window, cx| {
+                    let Some(msg) = this.ai_messages.get(idx) else {
+                        return div().into_any_element();
+                    };
+                    let is_last = idx + 1 == this.ai_messages.len();
+                    div()
+                        .w_full()
+                        .child(
+                            div()
+                                .w_full()
+                                .max_w(spx(780.0))
+                                .mx_auto()
+                                .px(spx(24.0))
+                                .when(idx == 0, |d| d.pt(spx(18.0)))
+                                .pb(spx(18.0))
+                                .child(this.render_ai_ws_message(idx, msg, is_last, false, cx)),
+                        )
+                        .into_any_element()
+                }),
+            )
             .flex_1()
             .w_full()
-            .min_h_0()
-            .child(
-                div()
-                    .id("ai-ws-messages-scroll")
-                    .track_scroll(&self.ai_messages_scroll)
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .w_full()
-                    .h_full()
-                    .overflow_y_scroll()
-                    .child(inner),
-            )
-            .child(crate::ui::vertical_scrollbar(
-                "ai-ws-messages-sb",
-                self.ai_messages_scroll.clone(),
-            ))
-            .when_some(scroll_btn, gpui::ParentElement::child)
-            .when_some(
-                self.render_ai_background_task_float("ai-ws-task", float_bottom, cx),
-                gpui::ParentElement::child,
-            );
+            .h_full();
+            div()
+                .relative()
+                .flex()
+                .flex_1()
+                .w_full()
+                .min_h_0()
+                .child(ws_list)
+                .child(crate::ui::list_vertical_scrollbar(
+                    "ai-ws-messages-sb",
+                    self.ai_ws_list.clone(),
+                ))
+                .when_some(scroll_btn, gpui::ParentElement::child)
+                .when_some(
+                    self.render_ai_background_task_float("ai-ws-task", float_bottom, cx),
+                    gpui::ParentElement::child,
+                )
+        };
 
         let composer_footer = div()
             .w_full()
@@ -776,34 +1059,80 @@ impl LiteConnectGpuiApp {
             .child(
                 div()
                     .w_full()
-                    .max_w(px(780.0))
+                    .max_w(spx(780.0))
                     .mx_auto()
-                    .px(px(24.0))
-                    .pt(px(6.0))
-                    .pb(px(14.0))
+                    .px(spx(24.0))
+                    .pt(spx(6.0))
+                    .pb(spx(14.0))
                     .child(self.render_ai_ws_composer(false, cx)),
             );
+
+        let mut chat_col = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .h_full()
+            .min_w_0()
+            .bg(bg_primary())
+            .overflow_hidden()
+            .child(header)
+            .child(msg_area)
+            .child(composer_footer);
+
+        if let Some(popover_body) = host_picker_card.or(config_card) {
+            chat_col = chat_col
+                .child(
+                    div()
+                        .id("ai-ws-popover-backdrop")
+                        .absolute()
+                        .inset_0()
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.ai_host_picker_open = false;
+                                this.ai_show_config = false;
+                                cx.notify();
+                            }),
+                        )
+                        .on_mouse_down(
+                            gpui::MouseButton::Right,
+                            cx.listener(|this, _, _, cx| {
+                                this.ai_host_picker_open = false;
+                                this.ai_show_config = false;
+                                cx.notify();
+                            }),
+                        ),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(48.0))
+                        .left_0()
+                        .right_0()
+                        .flex()
+                        .justify_center()
+                        .px(spx(24.0))
+                        .child(
+                            div()
+                                .w_full()
+                                .max_w(spx(732.0))
+                                .rounded(spx(10.0))
+                                .shadow_lg()
+                                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .child(popover_body),
+                        ),
+                );
+        }
 
         div()
             .flex()
             .size_full()
             .overflow_hidden()
             .child(sidebar)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .h_full()
-                    .min_w_0()
-                    .bg(bg_primary())
-                    .overflow_hidden()
-                    .child(header)
-                    .children(host_picker_card)
-                    .children(config_card)
-                    .child(msg_area)
-                    .child(composer_footer),
-            )
+            .child(chat_col)
     }
 
     #[allow(clippy::too_many_lines)]
@@ -815,13 +1144,13 @@ impl LiteConnectGpuiApp {
             .id("ai-ws-back-connections")
             .flex()
             .items_center()
-            .gap(px(5.0))
-            .h(px(26.0))
-            .px(px(6.0))
-            .mb(px(8.0))
-            .rounded(px(6.0))
+            .gap(spx(5.0))
+            .h(spx(26.0))
+            .px(spx(6.0))
+            .mb(spx(8.0))
+            .rounded(spx(6.0))
             .cursor_pointer()
-            .text_size(px(12.5))
+            .text_size(spx(12.5))
             .text_color(text_secondary())
             .hover(|s| s.bg(gpui::Hsla::from(bg_hover()).alpha(0.55)).text_color(text_primary()))
             .on_click(cx.listener(|this, _, _, cx| {
@@ -832,7 +1161,7 @@ impl LiteConnectGpuiApp {
             .child(
                 svg()
                     .path("icons/chevron-left.svg")
-                    .size(px(12.5))
+                    .size(spx(12.5))
                     .text_color(text_secondary()),
             )
             .child("返回连接列表");
@@ -842,17 +1171,17 @@ impl LiteConnectGpuiApp {
             .flex()
             .items_center()
             .justify_center()
-            .gap(px(6.0))
-            .h(px(32.0))
+            .gap(spx(6.0))
+            .h(spx(32.0))
             .w_full()
-            .rounded(px(7.0))
+            .rounded(spx(7.0))
             .bg(bg_primary())
             .border_1()
             .border_color(border_subtle())
             .shadow_xs()
             .cursor_pointer()
             .hover(|s| s.bg(gpui::Hsla::from(bg_hover()).alpha(0.45)).border_color(border_color()))
-            .text_size(px(12.5))
+            .text_size(spx(12.5))
             .font_weight(gpui::FontWeight::MEDIUM)
             .text_color(text_primary())
             .on_click(cx.listener(|this, _, window, cx| {
@@ -861,7 +1190,7 @@ impl LiteConnectGpuiApp {
                 this.focus_input(InputId::AiPrompt, window, cx);
                 cx.notify();
             }))
-            .child(svg().path("icons/plus.svg").size(px(13.0)).text_color(icon_muted()))
+            .child(svg().path("icons/plus.svg").size(spx(13.0)).text_color(icon_muted()))
             .child("新建对话");
 
         // Currently active session card under "已打开会话"
@@ -884,11 +1213,11 @@ impl LiteConnectGpuiApp {
             div()
                 .flex()
                 .flex_col()
-                .gap(px(4.0))
+                .gap(spx(4.0))
                 .child(
                     div()
-                        .px(px(6.0))
-                        .text_size(px(11.0))
+                        .px(spx(6.0))
+                        .text_size(spx(11.0))
                         .text_color(gpui::Hsla::from(text_secondary()).alpha(0.85))
                         .child("已打开会话"),
                 )
@@ -898,10 +1227,10 @@ impl LiteConnectGpuiApp {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(px(6.0))
-                        .px(px(9.0))
-                        .py(px(7.0))
-                        .rounded(px(7.0))
+                        .gap(spx(6.0))
+                        .px(spx(9.0))
+                        .py(spx(7.0))
+                        .rounded(spx(7.0))
                         .bg(bg_primary())
                         .border_1()
                         .border_color(border_subtle())
@@ -917,11 +1246,11 @@ impl LiteConnectGpuiApp {
                                     div()
                                         .flex()
                                         .items_center()
-                                        .gap(px(5.0))
+                                        .gap(spx(5.0))
                                         .min_w_0()
                                         .child(
                                             div()
-                                                .size(px(6.0))
+                                                .size(spx(6.0))
                                                 .flex_shrink_0()
                                                 .rounded_full()
                                                 .bg(if live_any { success() } else { accent() }),
@@ -929,7 +1258,7 @@ impl LiteConnectGpuiApp {
                                         .child(
                                             div()
                                                 .truncate()
-                                                .text_size(px(12.0))
+                                                .text_size(spx(12.0))
                                                 .font_weight(gpui::FontWeight::MEDIUM)
                                                 .text_color(text_primary())
                                                 .child(title),
@@ -938,7 +1267,7 @@ impl LiteConnectGpuiApp {
                                 .child(
                                     div()
                                         .truncate()
-                                        .text_size(px(10.5))
+                                        .text_size(spx(10.5))
                                         .text_color(text_secondary())
                                         .child(t.host_label.clone()),
                                 ),
@@ -953,12 +1282,12 @@ impl LiteConnectGpuiApp {
             .flex()
             .items_center()
             .justify_between()
-            .px(px(6.0))
-            .pt(px(10.0))
-            .pb(px(4.0))
+            .px(spx(6.0))
+            .pt(spx(10.0))
+            .pb(spx(4.0))
             .child(
                 div()
-                    .text_size(px(11.0))
+                    .text_size(spx(11.0))
                     .text_color(gpui::Hsla::from(text_secondary()).alpha(0.85))
                     .child(if self.ai_show_archived {
                         format!("已归档 {archived_count}")
@@ -970,11 +1299,11 @@ impl LiteConnectGpuiApp {
                 div()
                     .id("ai-ws-toggle-archived")
                     .cursor_pointer()
-                    .px(px(4.0))
+                    .px(spx(4.0))
                     .py(px(1.0))
-                    .rounded(px(4.0))
+                    .rounded(spx(4.0))
                     .hover(|s| s.bg(bg_hover()).text_color(text_primary()))
-                    .text_size(px(11.0))
+                    .text_size(spx(11.0))
                     .text_color(if self.ai_show_archived {
                         accent()
                     } else {
@@ -1008,8 +1337,8 @@ impl LiteConnectGpuiApp {
             .w_full()
             .h_full()
             .gap(px(2.0))
-            .pb(px(8.0))
-            .pr(px(8.0))
+            .pb(spx(8.0))
+            .pr(spx(8.0))
             .overflow_y_scroll();
 
         let mut last_date_label = String::new();
@@ -1024,10 +1353,10 @@ impl LiteConnectGpuiApp {
             if day_label != last_date_label {
                 thread_rows = thread_rows.child(
                     div()
-                        .px(px(8.0))
-                        .pt(px(if shown == 1 { 2.0 } else { 8.0 }))
+                        .px(spx(8.0))
+                        .pt(spx(if shown == 1 { 2.0 } else { 8.0 }))
                         .pb(px(2.0))
-                        .text_size(px(10.5))
+                        .text_size(spx(10.5))
                         .text_color(gpui::Hsla::from(text_secondary()).alpha(0.75))
                         .child(day_label.clone()),
                 );
@@ -1038,9 +1367,9 @@ impl LiteConnectGpuiApp {
         if shown == 0 {
             thread_rows = thread_rows.child(
                 div()
-                    .px(px(8.0))
-                    .py(px(16.0))
-                    .text_size(px(11.5))
+                    .px(spx(8.0))
+                    .py(spx(16.0))
+                    .text_size(spx(11.5))
                     .text_color(text_secondary())
                     .child(if self.ai_show_archived {
                         "暂无已归档对话"
@@ -1054,22 +1383,22 @@ impl LiteConnectGpuiApp {
                 .flex()
                 .items_center()
                 .justify_center()
-                .gap(px(6.0))
-                .pt(px(6.0))
+                .gap(spx(6.0))
+                .pt(spx(6.0))
                 .pb(px(2.0));
             if remaining > 0 {
                 pager = pager.child(
                     div()
                         .id("ai-ws-threads-more")
-                        .px(px(10.0))
-                        .py(px(4.0))
-                        .rounded(px(6.0))
+                        .px(spx(10.0))
+                        .py(spx(4.0))
+                        .rounded(spx(6.0))
                         .bg(bg_primary())
                         .border_1()
                         .border_color(border_subtle())
                         .cursor_pointer()
                         .hover(|s| s.bg(bg_hover()).border_color(border_color()))
-                        .text_size(px(11.0))
+                        .text_size(spx(11.0))
                         .text_color(text_secondary())
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.ai_history_limit += 20;
@@ -1082,12 +1411,12 @@ impl LiteConnectGpuiApp {
                 pager = pager.child(
                     div()
                         .id("ai-ws-threads-collapse")
-                        .px(px(8.0))
-                        .py(px(4.0))
-                        .rounded(px(6.0))
+                        .px(spx(8.0))
+                        .py(spx(4.0))
+                        .rounded(spx(6.0))
                         .cursor_pointer()
                         .hover(|s| s.bg(bg_hover()).text_color(text_primary()))
-                        .text_size(px(11.0))
+                        .text_size(spx(11.0))
                         .text_color(text_secondary())
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.ai_history_limit = 20;
@@ -1104,7 +1433,7 @@ impl LiteConnectGpuiApp {
             .relative()
             .flex()
             .flex_1()
-            .min_h(px(80.0))
+            .min_h(spx(80.0))
             .w_full()
             .child(thread_rows)
             .child(crate::ui::vertical_scrollbar(
@@ -1114,8 +1443,8 @@ impl LiteConnectGpuiApp {
 
         let manage_models_footer = div()
             .flex_shrink_0()
-            .pt(px(8.0))
-            .mt(px(4.0))
+            .pt(spx(8.0))
+            .mt(spx(4.0))
             .border_t_1()
             .border_color(border_subtle())
             .child(
@@ -1123,13 +1452,13 @@ impl LiteConnectGpuiApp {
                     .id("ai-ws-manage-models")
                     .flex()
                     .items_center()
-                    .gap(px(7.0))
-                    .h(px(30.0))
-                    .px(px(8.0))
-                    .rounded(px(6.0))
+                    .gap(spx(7.0))
+                    .h(spx(30.0))
+                    .px(spx(8.0))
+                    .rounded(spx(6.0))
                     .cursor_pointer()
                     .hover(|s| s.bg(gpui::Hsla::from(bg_hover()).alpha(0.55)))
-                    .text_size(px(12.0))
+                    .text_size(spx(12.0))
                     .text_color(text_secondary())
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.ai_show_config = !this.ai_show_config;
@@ -1142,7 +1471,7 @@ impl LiteConnectGpuiApp {
                     .child(
                         svg()
                             .path("icons/settings.svg")
-                            .size(px(13.0))
+                            .size(spx(13.0))
                             .text_color(icon_muted()),
                     )
                     .child("管理模型"),
@@ -1151,16 +1480,16 @@ impl LiteConnectGpuiApp {
         div()
             .flex()
             .flex_col()
-            .w(px(244.0))
+            .w(spx(244.0))
             .flex_shrink_0()
             .h_full()
-            .p(px(10.0))
+            .p(spx(10.0))
             .bg(bg_panel())
             .border_r_1()
             .border_color(border_subtle())
             .child(back_link)
             .child(new_btn)
-            .child(div().my(px(10.0)).h(px(1.0)).w_full().bg(gpui::Hsla::from(border_subtle()).alpha(0.80)))
+            .child(div().my(spx(10.0)).h(px(1.0)).w_full().bg(gpui::Hsla::from(border_subtle()).alpha(0.80)))
             .children(active_card)
             .child(hist_header)
             .child(thread_rows)
@@ -1196,9 +1525,9 @@ impl LiteConnectGpuiApp {
             .flex()
             .flex_col()
             .gap(px(2.0))
-            .px(px(8.0))
-            .py(px(6.0))
-            .rounded(px(6.0))
+            .px(spx(8.0))
+            .py(spx(6.0))
+            .rounded(spx(6.0))
             .border_1()
             .cursor_pointer()
             .when(is_active, |d| {
@@ -1220,19 +1549,19 @@ impl LiteConnectGpuiApp {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(4.0))
+                    .gap(spx(4.0))
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(4.0))
+                            .gap(spx(4.0))
                             .flex_1()
                             .min_w_0()
                             .when(thread.pinned, |d| {
                                 d.child(
                                     svg()
                                         .path("icons/pin-fill.svg")
-                                        .size(px(9.5))
+                                        .size(spx(9.5))
                                         .flex_shrink_0()
                                         .text_color(accent()),
                                 )
@@ -1242,7 +1571,7 @@ impl LiteConnectGpuiApp {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(px(12.0))
+                                    .text_size(spx(12.0))
                                     .font_weight(if is_active {
                                         gpui::FontWeight::MEDIUM
                                     } else {
@@ -1317,12 +1646,12 @@ impl LiteConnectGpuiApp {
                                         .flex()
                                         .items_center()
                                         .justify_center()
-                                        .size(px(18.0))
-                                        .rounded(px(4.0))
+                                        .size(spx(18.0))
+                                        .rounded(spx(4.0))
                                         .cursor_pointer()
                                         .hover(|s| s.bg(bg_tertiary()))
                                         .tooltip(crate::ui::make_tooltip("删除对话"))
-                                        .text_size(px(11.5))
+                                        .text_size(spx(11.5))
                                         .text_color(text_secondary())
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             cx.stop_propagation();
@@ -1340,11 +1669,11 @@ impl LiteConnectGpuiApp {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(6.0))
+                    .gap(spx(6.0))
                     .child(
                         div()
                             .truncate()
-                            .text_size(px(10.5))
+                            .text_size(spx(10.5))
                             .text_color(gpui::Hsla::from(text_secondary()).alpha(0.80))
                             .child(thread.host_label.clone()),
                     )
@@ -1352,7 +1681,7 @@ impl LiteConnectGpuiApp {
                         d.child(
                             div()
                                 .flex_shrink_0()
-                                .text_size(px(10.0))
+                                .text_size(spx(10.0))
                                 .text_color(text_secondary())
                                 .child(format!("{multi_n} 台")),
                         )
@@ -1367,15 +1696,15 @@ impl LiteConnectGpuiApp {
             .flex()
             .items_center()
             .justify_between()
-            .pb(px(6.0))
+            .pb(spx(6.0))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(6.0))
+                    .gap(spx(6.0))
                     .child(
                         div()
-                            .text_size(px(11.0))
+                            .text_size(spx(11.0))
                             .text_color(gpui::Hsla::from(text_secondary()).alpha(0.85))
                             .child("关联主机"),
                     )
@@ -1386,13 +1715,13 @@ impl LiteConnectGpuiApp {
             .child(
                 div()
                     .id("ai-ws-pick-hosts")
-                    .px(px(7.0))
+                    .px(spx(7.0))
                     .py(px(2.0))
-                    .rounded(px(5.0))
+                    .rounded(spx(5.0))
                     .cursor_pointer()
                     .when(self.ai_host_picker_open, |d| d.bg(bg_active_pill()))
                     .hover(|s| s.bg(bg_hover()))
-                    .text_size(px(11.0))
+                    .text_size(spx(11.0))
                     .text_color(if self.ai_host_picker_open {
                         accent()
                     } else {
@@ -1415,10 +1744,10 @@ impl LiteConnectGpuiApp {
                 .flex()
                 .flex_col()
                 .gap(px(2.0))
-                .max_h(px(170.0))
-                .mb(px(8.0))
-                .p(px(4.0))
-                .rounded(px(7.0))
+                .max_h(spx(170.0))
+                .mb(spx(8.0))
+                .p(spx(4.0))
+                .rounded(spx(7.0))
                 .bg(bg_primary())
                 .border_1()
                 .border_color(border_subtle())
@@ -1427,8 +1756,8 @@ impl LiteConnectGpuiApp {
             if self.connections.is_empty() {
                 list = list.child(
                     div()
-                        .p(px(8.0))
-                        .text_size(px(11.5))
+                        .p(spx(8.0))
+                        .text_size(spx(11.5))
                         .text_color(text_secondary())
                         .child("暂无已保存主机"),
                 );
@@ -1441,10 +1770,10 @@ impl LiteConnectGpuiApp {
                             .id(("ai-ws-pick-conn", ci))
                             .flex()
                             .items_center()
-                            .gap(px(7.0))
-                            .px(px(6.0))
-                            .py(px(5.0))
-                            .rounded(px(5.0))
+                            .gap(spx(7.0))
+                            .px(spx(6.0))
+                            .py(spx(5.0))
+                            .rounded(spx(5.0))
                             .cursor_pointer()
                             .hover(|s| s.bg(bg_hover()))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1456,9 +1785,9 @@ impl LiteConnectGpuiApp {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .size(px(13.0))
+                                    .size(spx(13.0))
                                     .flex_shrink_0()
-                                    .rounded(px(3.0))
+                                    .rounded(spx(3.0))
                                     .border_1()
                                     .border_color(if checked { accent() } else { border_color() })
                                     .bg(if checked {
@@ -1470,7 +1799,7 @@ impl LiteConnectGpuiApp {
                                         d.child(
                                             svg()
                                                 .path("icons/check.svg")
-                                                .size(px(9.0))
+                                                .size(spx(9.0))
                                                 .text_color(accent_text()),
                                         )
                                     }),
@@ -1484,14 +1813,14 @@ impl LiteConnectGpuiApp {
                                     .child(
                                         div()
                                             .truncate()
-                                            .text_size(px(12.0))
+                                            .text_size(spx(12.0))
                                             .text_color(text_primary())
                                             .child(conn.profile.name.clone()),
                                     )
                                     .child(
                                         div()
                                             .truncate()
-                                            .text_size(px(10.5))
+                                            .text_size(spx(10.5))
                                             .text_color(text_secondary())
                                             .child(conn.profile.host.clone()),
                                     ),
@@ -1506,8 +1835,8 @@ impl LiteConnectGpuiApp {
             .id("ai-ws-attached-hosts")
             .flex()
             .flex_col()
-            .gap(px(4.0))
-            .max_h(px(190.0))
+            .gap(spx(4.0))
+            .max_h(spx(190.0))
             .overflow_y_scroll();
 
         let mut rendered_any = false;
@@ -1528,10 +1857,10 @@ impl LiteConnectGpuiApp {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(6.0))
-                    .px(px(8.0))
-                    .py(px(6.0))
-                    .rounded(px(6.0))
+                    .gap(spx(6.0))
+                    .px(spx(8.0))
+                    .py(spx(6.0))
+                    .rounded(spx(6.0))
                     .bg(bg_primary())
                     .border_1()
                     .border_color(border_subtle())
@@ -1545,14 +1874,14 @@ impl LiteConnectGpuiApp {
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(px(5.0))
+                                    .gap(spx(5.0))
                                     .when(is_live, |d| {
-                                        d.child(div().size(px(6.0)).rounded_full().bg(success()))
+                                        d.child(div().size(spx(6.0)).rounded_full().bg(success()))
                                     })
                                     .child(
                                         div()
                                             .truncate()
-                                            .text_size(px(12.0))
+                                            .text_size(spx(12.0))
                                             .font_weight(gpui::FontWeight::MEDIUM)
                                             .text_color(text_primary())
                                             .child(conn.profile.name.clone()),
@@ -1561,7 +1890,7 @@ impl LiteConnectGpuiApp {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(10.5))
+                                    .text_size(spx(10.5))
                                     .text_color(text_secondary())
                                     .child(format!(
                                         "{}@{}:{}",
@@ -1616,9 +1945,9 @@ impl LiteConnectGpuiApp {
         if !rendered_any && !self.ai_host_picker_open {
             attached = attached.child(
                 div()
-                    .px(px(4.0))
-                    .py(px(6.0))
-                    .text_size(px(11.5))
+                    .px(spx(4.0))
+                    .py(spx(6.0))
+                    .text_size(spx(11.5))
                     .text_color(text_secondary())
                     .child("未关联主机（通用对话模式）"),
             );
@@ -1678,10 +2007,10 @@ impl LiteConnectGpuiApp {
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(12.0))
-            .h(px(44.0))
+            .gap(spx(12.0))
+            .h(spx(44.0))
             .flex_shrink_0()
-            .px(px(20.0))
+            .px(spx(20.0))
             .bg(bg_secondary())
             .border_b_1()
             .border_color(border_subtle())
@@ -1689,13 +2018,13 @@ impl LiteConnectGpuiApp {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(10.0))
+                    .gap(spx(10.0))
                     .min_w_0()
                     .child(
                         div()
                             .truncate()
-                            .max_w(px(360.0))
-                            .text_size(px(14.0))
+                            .max_w(spx(360.0))
+                            .text_size(spx(14.0))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(text_primary())
                             .child(title),
@@ -1705,10 +2034,10 @@ impl LiteConnectGpuiApp {
                             .id("ai-ws-header-hosts-pill")
                             .flex()
                             .items_center()
-                            .gap(px(4.0))
-                            .h(px(24.0))
-                            .px(px(8.0))
-                            .rounded(px(6.0))
+                            .gap(spx(4.0))
+                            .h(spx(24.0))
+                            .px(spx(8.0))
+                            .rounded(spx(6.0))
                             .bg(if self.ai_host_picker_open {
                                 bg_active_pill()
                             } else {
@@ -1718,7 +2047,7 @@ impl LiteConnectGpuiApp {
                             .border_color(border_subtle())
                             .cursor_pointer()
                             .hover(|s| s.bg(bg_hover()))
-                            .text_size(px(11.0))
+                            .text_size(spx(11.0))
                             .text_color(if live_hosts > 0 && live_hosts == total_hosts {
                                 success()
                             } else {
@@ -1736,7 +2065,7 @@ impl LiteConnectGpuiApp {
                             .child(
                                 svg()
                                     .path("icons/chevron-down.svg")
-                                    .size(px(10.0))
+                                    .size(spx(10.0))
                                     .text_color(text_secondary()),
                             ),
                     ),
@@ -1745,7 +2074,7 @@ impl LiteConnectGpuiApp {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(4.0))
+                    .gap(spx(4.0))
                     .flex_shrink_0()
                     .when_some(first_host_id, |d, hid| {
                         d.child(
@@ -1753,17 +2082,17 @@ impl LiteConnectGpuiApp {
                                 .id("ai-ws-open-term")
                                 .flex()
                                 .items_center()
-                                .gap(px(5.0))
-                                .h(px(28.0))
-                                .px(px(10.0))
-                                .rounded(px(7.0))
+                                .gap(spx(5.0))
+                                .h(spx(28.0))
+                                .px(spx(10.0))
+                                .rounded(spx(7.0))
                                 .bg(bg_primary())
                                 .border_1()
                                 .border_color(border_subtle())
                                 .cursor_pointer()
                                 .hover(|s| s.bg(bg_hover()).border_color(border_color()))
                                 .tooltip(crate::ui::make_tooltip("打开关联主机终端"))
-                                .text_size(px(12.0))
+                                .text_size(spx(12.0))
                                 .text_color(text_primary())
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.open_host_terminal_from_ai(&hid);
@@ -1772,7 +2101,7 @@ impl LiteConnectGpuiApp {
                                 .child(
                                     svg()
                                         .path("icons/terminal.svg")
-                                        .size(px(13.0))
+                                        .size(spx(13.0))
                                         .text_color(icon_muted()),
                                 )
                                 .child("显示终端"),
@@ -1790,6 +2119,7 @@ impl LiteConnectGpuiApp {
                         .tooltip(crate::ui::make_tooltip("清空当前对话"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.ai_messages.clear();
+                            this.sync_ai_lists_reset(false);
                             this.ai_confirm_exec_key = None;
                             this.persist_ai_history();
                             "已清空当前对话".clone_into(&mut this.status_line);
@@ -1824,28 +2154,34 @@ impl LiteConnectGpuiApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         if msg.role == AiRole::User {
+            let user_key = ai_sel_key(idx as u64, 0, 1);
             return div()
                 .flex()
                 .justify_end()
                 .w_full()
                 .child(
                     div()
-                        .max_w(px(if compact { 290.0 } else { 560.0 }))
-                        .px(px(14.0))
-                        .py(px(9.0))
-                        .rounded(px(14.0))
+                        .max_w(spx(if compact { 280.0 } else { 540.0 }))
+                        .px(spx(11.0))
+                        .py(spx(6.5))
+                        .rounded(spx(12.0))
                         .bg(bg_tertiary())
                         .border_1()
                         .border_color(border_subtle())
-                        .text_size(px(13.0))
-                        .line_height(px(20.0))
+                        .text_size(spx(if compact { 12.5 } else { 13.0 }))
+                        .line_height(spx(if compact { 18.5 } else { 19.5 }))
                         .text_color(text_primary())
-                        .child(msg.content.clone()),
+                        .child(self.render_selectable_styled_text(
+                            user_key,
+                            SharedString::from(msg.content.clone()),
+                            Vec::new(),
+                            cx,
+                        )),
                 )
                 .into_any_element();
         }
 
-        let mut col = div().flex().flex_col().w_full().gap(px(8.0));
+        let mut col = div().flex().flex_col().w_full().gap(spx(6.0));
 
         // Use recorded timeline segments; fall back to reasoning → tool runs → content for legacy messages.
         let fallback_segments: Vec<AiChatSegment>;
@@ -1876,7 +2212,7 @@ impl LiteConnectGpuiApp {
                         col = col.child(self.render_rich_md_blocks(
                             idx * 1000 + i,
                             text,
-                            13.5,
+                            if compact { 12.5 } else { 13.0 },
                             cx,
                         ));
                     }
@@ -1908,7 +2244,7 @@ impl LiteConnectGpuiApp {
                                 rendered_any = true;
                                 let seg_idx = start + offset;
                                 let expanded = msg.expanded_segments.contains(&seg_idx);
-                                col = col.child(Self::render_standalone_reasoning_segment(
+                                col = col.child(self.render_standalone_reasoning_segment(
                                     idx,
                                     seg_idx,
                                     text,
@@ -1920,7 +2256,7 @@ impl LiteConnectGpuiApp {
                     } else {
                         rendered_any = true;
                         let expanded = msg.expanded_segments.contains(&start);
-                        col = col.child(Self::render_process_group_segment(
+                        col = col.child(self.render_process_group_segment(
                             idx,
                             start,
                             span,
@@ -1938,7 +2274,7 @@ impl LiteConnectGpuiApp {
         if !rendered_any && msg.streaming {
             col = col.child(
                 div()
-                    .text_size(px(13.0))
+                    .text_size(spx(13.0))
                     .text_color(text_secondary())
                     .child("正在生成…"),
             );
@@ -1952,20 +2288,21 @@ impl LiteConnectGpuiApp {
     }
 
     fn render_standalone_reasoning_segment(
+        &self,
         msg_idx: usize,
         seg_idx: usize,
         text: &str,
         expanded: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let mut r_block = div().flex().flex_col().gap(px(4.0)).child(
+        let mut r_block = div().flex().flex_col().gap(spx(4.0)).child(
             div()
                 .id(SharedString::from(format!("ai-ws-reason-{msg_idx}-{seg_idx}")))
                 .flex()
                 .items_center()
-                .gap(px(5.0))
+                .gap(spx(5.0))
                 .cursor_pointer()
-                .text_size(px(12.0))
+                .text_size(spx(12.0))
                 .text_color(text_secondary())
                 .hover(|s| s.text_color(text_primary()))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -1974,6 +2311,7 @@ impl LiteConnectGpuiApp {
                     {
                         m.expanded_segments.insert(seg_idx);
                     }
+                    this.sync_ai_lists_remeasure(msg_idx);
                     cx.notify();
                 }))
                 .child(
@@ -1983,20 +2321,27 @@ impl LiteConnectGpuiApp {
                         } else {
                             "icons/chevron-right.svg"
                         })
-                        .size(px(11.0))
+                        .size(spx(11.0))
                         .text_color(text_secondary()),
                 )
                 .child("深度思考"),
         );
         if expanded {
+            let reason_key = ai_sel_key(msg_idx as u64, seg_idx as u64, 2);
             r_block = r_block.child(
                 div()
-                    .pl(px(12.0))
+                    .pl(spx(10.0))
                     .border_l_2()
                     .border_color(border_subtle())
-                    .text_size(px(12.0))
+                    .text_size(spx(11.5))
+                    .line_height(spx(17.5))
                     .text_color(text_secondary())
-                    .child(text.to_owned()),
+                    .child(self.render_selectable_styled_text(
+                        reason_key,
+                        SharedString::from(text.to_owned()),
+                        Vec::new(),
+                        cx,
+                    )),
             );
         }
         r_block
@@ -2004,6 +2349,7 @@ impl LiteConnectGpuiApp {
 
     #[allow(clippy::too_many_lines)]
     fn render_process_group_segment(
+        &self,
         msg_idx: usize,
         group_key: usize,
         span: &[AiChatSegment],
@@ -2030,14 +2376,14 @@ impl LiteConnectGpuiApp {
             format!("处理了 {} 步", span_runs.len())
         };
 
-        let mut group = div().flex().flex_col().gap(px(4.0)).child(
+        let mut group = div().flex().flex_col().gap(spx(4.0)).child(
             div()
                 .id(SharedString::from(format!("ai-ws-proc-{msg_idx}-{group_key}")))
                 .flex()
                 .items_center()
-                .gap(px(5.0))
+                .gap(spx(5.0))
                 .cursor_pointer()
-                .text_size(px(12.0))
+                .text_size(spx(12.0))
                 .text_color(if running.is_some() {
                     accent()
                 } else if err_cnt > 0 {
@@ -2052,6 +2398,7 @@ impl LiteConnectGpuiApp {
                     {
                         m.expanded_segments.insert(group_key);
                     }
+                    this.sync_ai_lists_remeasure(msg_idx);
                     cx.notify();
                 }))
                 .child(
@@ -2061,14 +2408,14 @@ impl LiteConnectGpuiApp {
                         } else {
                             "icons/chevron-right.svg"
                         })
-                        .size(px(11.0))
+                        .size(spx(11.0))
                         .text_color(text_secondary()),
                 )
                 .child(summary_label),
         );
 
         if expanded {
-            let mut steps = div().flex().flex_col().gap(px(4.0)).pl(px(10.0));
+            let mut steps = div().flex().flex_col().gap(spx(4.0)).pl(spx(10.0));
             for (offset, seg) in span.iter().enumerate() {
                 let step_key = group_key + offset;
                 let step_open = expanded_steps.contains(&step_key);
@@ -2080,20 +2427,20 @@ impl LiteConnectGpuiApp {
                             let compact = text.split_whitespace().collect::<Vec<_>>().join(" ");
                             truncate_chars_simple(&compact, 80)
                         };
-                        let mut r_step = div().flex().flex_col().gap(px(3.0)).child(
+                        let mut r_step = div().flex().flex_col().gap(spx(3.0)).child(
                             div()
                                 .id(SharedString::from(format!(
                                     "ai-proc-reason-{msg_idx}-{step_key}"
                                 )))
                                 .flex()
                                 .items_center()
-                                .gap(px(5.0))
+                                .gap(spx(5.0))
                                 .min_w_0()
-                                .px(px(6.0))
-                                .py(px(3.0))
-                                .rounded(px(5.0))
+                                .px(spx(6.0))
+                                .py(spx(3.0))
+                                .rounded(spx(5.0))
                                 .cursor_pointer()
-                                .text_size(px(11.5))
+                                .text_size(spx(11.5))
                                 .text_color(text_secondary())
                                 .hover(|s| s.bg(bg_hover()).text_color(text_primary()))
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -2102,6 +2449,7 @@ impl LiteConnectGpuiApp {
                                     {
                                         m.expanded_steps.insert(step_key);
                                     }
+                                    this.sync_ai_lists_remeasure(msg_idx);
                                     cx.notify();
                                 }))
                                 .child(
@@ -2111,7 +2459,7 @@ impl LiteConnectGpuiApp {
                                         } else {
                                             "icons/chevron-right.svg"
                                         })
-                                        .size(px(10.5))
+                                        .size(spx(10.5))
                                         .flex_shrink_0()
                                         .text_color(text_secondary()),
                                 )
@@ -2127,22 +2475,29 @@ impl LiteConnectGpuiApp {
                                             .flex_1()
                                             .min_w_0()
                                             .truncate()
-                                            .text_size(px(11.0))
+                                            .text_size(spx(11.0))
                                             .text_color(text_secondary())
                                             .child(preview),
                                     )
                                 }),
                         );
                         if step_open {
+                            let step_reason_key = ai_sel_key(msg_idx as u64, step_key as u64, 3);
                             r_step = r_step.child(
                                 div()
-                                    .ml(px(10.0))
-                                    .pl(px(10.0))
+                                    .ml(spx(10.0))
+                                    .pl(spx(10.0))
                                     .border_l_2()
                                     .border_color(border_subtle())
-                                    .text_size(px(12.0))
+                                    .text_size(spx(11.5))
+                                    .line_height(spx(17.5))
                                     .text_color(text_secondary())
-                                    .child(text.clone()),
+                                    .child(self.render_selectable_styled_text(
+                                        step_reason_key,
+                                        SharedString::from(text.clone()),
+                                        Vec::new(),
+                                        cx,
+                                    )),
                             );
                         }
                         steps = steps.child(r_step);
@@ -2162,18 +2517,18 @@ impl LiteConnectGpuiApp {
                                 AiToolRunStatus::Done => (success(), "完成"),
                                 AiToolRunStatus::Error => (danger(), "失败"),
                             };
-                            let mut t_step = div().flex().flex_col().gap(px(3.0)).child(
+                            let mut t_step = div().flex().flex_col().gap(spx(3.0)).child(
                                 div()
                                     .id(SharedString::from(format!(
                                         "ai-tool-step-{msg_idx}-{step_key}"
                                     )))
                                     .flex()
                                     .items_center()
-                                    .gap(px(6.0))
+                                    .gap(spx(6.0))
                                     .min_w_0()
-                                    .px(px(6.0))
-                                    .py(px(3.0))
-                                    .rounded(px(5.0))
+                                    .px(spx(6.0))
+                                    .py(spx(3.0))
+                                    .rounded(spx(5.0))
                                     .cursor_pointer()
                                     .hover(|s| s.bg(bg_hover()))
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -2182,6 +2537,7 @@ impl LiteConnectGpuiApp {
                                         {
                                             m.expanded_steps.insert(step_key);
                                         }
+                                        this.sync_ai_lists_remeasure(msg_idx);
                                         cx.notify();
                                     }))
                                     .child(
@@ -2191,13 +2547,13 @@ impl LiteConnectGpuiApp {
                                             } else {
                                                 "icons/chevron-right.svg"
                                             })
-                                            .size(px(10.5))
+                                            .size(spx(10.5))
                                             .flex_shrink_0()
                                             .text_color(text_secondary()),
                                     )
                                     .child(
                                         div()
-                                            .size(px(6.0))
+                                            .size(spx(6.0))
                                             .flex_shrink_0()
                                             .rounded_full()
                                             .bg(dot_color),
@@ -2213,7 +2569,7 @@ impl LiteConnectGpuiApp {
                                     .child(
                                         div()
                                             .flex_shrink_0()
-                                            .text_size(px(11.5))
+                                            .text_size(spx(11.5))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(text_primary())
                                             .child(action_label),
@@ -2225,7 +2581,7 @@ impl LiteConnectGpuiApp {
                                                 .min_w_0()
                                                 .truncate()
                                                 .font_family(metrics::mono_font())
-                                                .text_size(px(10.5))
+                                                .text_size(spx(10.5))
                                                 .text_color(text_secondary())
                                                 .child(hint_preview),
                                         )
@@ -2236,7 +2592,7 @@ impl LiteConnectGpuiApp {
                                     .child(
                                         div()
                                             .flex_shrink_0()
-                                            .text_size(px(10.5))
+                                            .text_size(spx(10.5))
                                             .text_color(dot_color)
                                             .child(status_label),
                                     ),
@@ -2244,12 +2600,12 @@ impl LiteConnectGpuiApp {
                             if step_open && (!hint.is_empty() || !out_preview.is_empty()) {
                                 t_step = t_step.child(
                                     div()
-                                        .ml(px(10.0))
+                                        .ml(spx(10.0))
                                         .flex()
                                         .flex_col()
-                                        .gap(px(4.0))
-                                        .p(px(8.0))
-                                        .rounded(px(6.0))
+                                        .gap(spx(4.0))
+                                        .p(spx(8.0))
+                                        .rounded(spx(6.0))
                                         .bg(bg_panel())
                                         .border_1()
                                         .border_color(border_subtle())
@@ -2257,7 +2613,7 @@ impl LiteConnectGpuiApp {
                                             d.child(
                                                 div()
                                                     .font_family(metrics::mono_font())
-                                                    .text_size(px(10.5))
+                                                    .text_size(spx(10.5))
                                                     .text_color(text_secondary())
                                                     .child(hint),
                                             )
@@ -2266,7 +2622,7 @@ impl LiteConnectGpuiApp {
                                             d.child(
                                                 div()
                                                     .font_family(metrics::mono_font())
-                                                    .text_size(px(10.5))
+                                                    .text_size(spx(10.5))
                                                     .text_color(if run.is_error {
                                                         danger()
                                                     } else {
@@ -2289,6 +2645,20 @@ impl LiteConnectGpuiApp {
         group
     }
 
+    fn format_compact_tokens(n: u64) -> String {
+        if n < 1_000 {
+            n.to_string()
+        } else if n < 10_000 {
+            let s = format!("{:.1}", (n as f64) / 1000.0);
+            format!("{}k", s.trim_end_matches(".0"))
+        } else if n < 1_000_000 {
+            format!("{}k", n / 1_000)
+        } else {
+            let s = format!("{:.1}", (n as f64) / 1_000_000.0);
+            format!("{}M", s.trim_end_matches(".0"))
+        }
+    }
+
     fn render_ai_ws_message_footer(
         &self,
         idx: usize,
@@ -2297,33 +2667,123 @@ impl LiteConnectGpuiApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let copy_text = msg.content.clone();
-        let usage_label = msg.usage.as_ref().and_then(|u| {
-            let total = u.total_tokens?;
-            if total == 0 {
-                return None;
-            }
-            Some(if let Some(p) = u.input_tokens {
-                if let Some(c) = u.output_tokens {
-                    format!("用量 {total} tok（{p} / {c}）")
-                } else {
-                    format!("用量 {total} tok")
-                }
-            } else {
-                format!("用量 {total} tok")
-            })
-        });
+        let usage_opt = msg
+            .usage
+            .as_ref()
+            .and_then(|u| u.total_tokens.filter(|&t| t > 0).map(|t| (t, u.input_tokens, u.output_tokens)));
+        let popover_open = self.ai_usage_popover_msg == Some(idx);
 
         div()
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(8.0))
+            .gap(spx(8.0))
             .pt(px(2.0))
             .child(
                 div()
-                    .text_size(px(11.0))
-                    .text_color(gpui::Hsla::from(text_secondary()).alpha(0.75))
-                    .when_some(usage_label, gpui::ParentElement::child),
+                    .relative()
+                    .when_some(usage_opt, |d, (total, input_opt, output_opt)| {
+                        let compact = format!("用量 {} tok", Self::format_compact_tokens(total));
+                        d.child(
+                            div()
+                                .id(("ai-msg-usage-btn", idx))
+                                .flex()
+                                .items_center()
+                                .gap(spx(4.5))
+                                .px(spx(5.0))
+                                .py(px(2.0))
+                                .rounded(spx(4.0))
+                                .cursor_pointer()
+                                .when(popover_open, |b| b.bg(bg_active_pill()))
+                                .hover(|s| s.bg(bg_hover()).text_color(text_primary()))
+                                .text_size(spx(10.5))
+                                .text_color(gpui::Hsla::from(text_secondary()).alpha(0.85))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if this.ai_usage_popover_msg == Some(idx) {
+                                        this.ai_usage_popover_msg = None;
+                                    } else {
+                                        this.ai_usage_popover_msg = Some(idx);
+                                    }
+                                    cx.notify();
+                                }))
+                                .child(
+                                    svg()
+                                        .path("icons/database.svg")
+                                        .size(spx(11.5))
+                                        .text_color(gpui::Hsla::from(text_secondary()).alpha(0.8)),
+                                )
+                                .child(compact),
+                        )
+                        .when(popover_open, |wrap| {
+                            wrap.child(gpui::deferred(
+                                div()
+                                    .id(("ai-msg-usage-popover", idx))
+                                    .absolute()
+                                    .left_0()
+                                    .bottom(px(26.0))
+                                    .w(spx(220.0))
+                                    .p(spx(10.0))
+                                    .rounded(spx(8.0))
+                                    .bg(bg_panel())
+                                    .border_1()
+                                    .border_color(border_color())
+                                    .shadow_lg()
+                                    .occlude()
+                                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .flex()
+                                    .flex_col()
+                                    .gap(spx(5.0))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .pb(spx(4.0))
+                                            .border_b_1()
+                                            .border_color(border_subtle())
+                                            .text_size(spx(11.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(text_primary())
+                                            .child("用量详情")
+                                            .child(format!("{total} tok")),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .justify_between()
+                                            .text_size(spx(11.0))
+                                            .text_color(text_secondary())
+                                            .child("输入 Token")
+                                            .child(
+                                                div()
+                                                    .text_color(text_primary())
+                                                    .child(input_opt.map_or_else(
+                                                        || "未报告".to_owned(),
+                                                        |v| format!("{v} tok"),
+                                                    )),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .justify_between()
+                                            .text_size(spx(11.0))
+                                            .text_color(text_secondary())
+                                            .child("输出 Token")
+                                            .child(
+                                                div()
+                                                    .text_color(text_primary())
+                                                    .child(output_opt.map_or_else(
+                                                        || "未报告".to_owned(),
+                                                        |v| format!("{v} tok"),
+                                                    )),
+                                            ),
+                                    ),
+                            ))
+                        })
+                    }),
             )
             .child(
                 div()
@@ -2376,12 +2836,124 @@ impl LiteConnectGpuiApp {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if idx < this.ai_messages.len() {
                                 this.ai_messages.remove(idx);
+                                this.sync_ai_lists_splice(idx..idx + 1, 0, false);
                                 this.persist_ai_history();
                             }
                             cx.notify();
                         })),
                     ),
             )
+    }
+
+    fn render_selectable_styled_text(
+        &self,
+        block_key: u64,
+        text: SharedString,
+        base_highlights: Vec<(Range<usize>, HighlightStyle)>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let sel_range = self
+            .ai_text_selection
+            .as_ref()
+            .filter(|s| s.block_key == block_key)
+            .and_then(crate::app::AiTextSelection::range);
+        let sel_bg = gpui::Hsla::from(accent()).alpha(0.28);
+        let merged = merge_selection_highlight(base_highlights, sel_range, sel_bg);
+        let styled = StyledText::new(text.clone()).with_highlights(merged);
+        let layout_down = styled.layout().clone();
+        let layout_move = styled.layout().clone();
+        let text_down = text.clone();
+        let text_move = text;
+
+        div()
+            .id(("ai-sel-txt", block_key))
+            .w_full()
+            .cursor_text()
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    let raw_ix = match layout_down.index_for_position(ev.position) {
+                        Ok(i) | Err(i) => i,
+                    };
+                    let ix = clamp_char_boundary(&text_down, raw_ix);
+                    let (anchor, head, dragging) = if ev.click_count >= 3 {
+                        (0, text_down.len(), false)
+                    } else if ev.click_count == 2 {
+                        let r = word_bounds_at(&text_down, ix);
+                        (r.start, r.end, false)
+                    } else {
+                        (ix, ix, true)
+                    };
+                    this.ai_text_selection = Some(crate::app::AiTextSelection {
+                        block_key,
+                        text: text_down.clone(),
+                        anchor,
+                        head,
+                        dragging,
+                    });
+                    this.blur_inputs(window, cx);
+                    this.focus_handle.focus(window, cx);
+                    cx.notify();
+                }),
+            )
+            .on_mouse_move(cx.listener(move |this, ev: &gpui::MouseMoveEvent, _, cx| {
+                let Some(sel) = this.ai_text_selection.as_mut() else {
+                    return;
+                };
+                if sel.block_key != block_key || !sel.dragging {
+                    return;
+                }
+                if !ev.dragging() {
+                    sel.dragging = false;
+                    return;
+                }
+                let raw_ix = match layout_move.index_for_position(ev.position) {
+                    Ok(i) | Err(i) => i,
+                };
+                let ix = clamp_char_boundary(&text_move, raw_ix);
+                if sel.head != ix {
+                    sel.head = ix;
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                gpui::MouseButton::Left,
+                cx.listener(move |this, _, _, _| {
+                    if let Some(sel) = this.ai_text_selection.as_mut()
+                        && sel.block_key == block_key
+                    {
+                        sel.dragging = false;
+                    }
+                }),
+            )
+            .on_mouse_up_out(
+                gpui::MouseButton::Left,
+                cx.listener(move |this, _, _, _| {
+                    if let Some(sel) = this.ai_text_selection.as_mut()
+                        && sel.block_key == block_key
+                    {
+                        sel.dragging = false;
+                    }
+                }),
+            )
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(move |this, _, _, cx| {
+                    if let Some(sel_text) = this
+                        .ai_text_selection
+                        .as_ref()
+                        .filter(|s| s.block_key == block_key)
+                        .and_then(crate::app::AiTextSelection::selected_text)
+                    {
+                        cx.write_to_clipboard(ClipboardItem::new_string(sel_text.to_owned()));
+                        "已复制选中文本".clone_into(&mut this.status_line);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }),
+            )
+            .child(styled)
     }
 
     #[allow(clippy::too_many_lines)]
@@ -2392,40 +2964,47 @@ impl LiteConnectGpuiApp {
         base_size: f32,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let mut col = div().flex().flex_col().w_full().gap(px(6.0));
+        let mut col = div().flex().flex_col().w_full().gap(spx(4.5));
         let mut code_idx = 0usize;
-        let line_h = px(base_size * 1.6);
+        let line_h = px(base_size * 1.56);
 
-        for block in parse_rich_markdown(content) {
+        let cached = cached_rich_markdown(content);
+        for (block_i, block) in cached.iter().enumerate() {
             match block {
-                RichMdBlock::Heading { level, text } => {
+                CachedRichMdBlock::Heading { level, inline } => {
                     let sz = match level {
-                        1 => base_size + 3.5,
-                        2 => base_size + 2.0,
-                        3 => base_size + 1.0,
+                        1 => base_size + 1.5,
+                        2 => base_size + 1.0,
                         _ => base_size,
                     };
+                    let key = ai_sel_key(msg_idx as u64, block_i as u64, 10);
                     col = col.child(
                         div()
                             .w_full()
-                            .pt(px(6.0))
-                            .text_size(px(sz))
+                            .pt(spx(4.0))
+                            .text_size(spx(sz))
+                            .line_height(spx(sz * 1.4))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(text_primary())
-                            .child(render_inline_md(&text)),
+                            .child(self.render_selectable_styled_text(
+                                key,
+                                inline.plain.clone(),
+                                inline_md_highlights(inline),
+                                cx,
+                            )),
                     );
                 }
-                RichMdBlock::Code { lang, code } => {
-                    col = col.child(self.render_ai_code_block(msg_idx, code_idx, &lang, &code, cx));
+                CachedRichMdBlock::Code { lang, code } => {
+                    col = col.child(self.render_ai_code_block(msg_idx, code_idx, lang, code, cx));
                     code_idx += 1;
                 }
-                RichMdBlock::Table { headers, rows } => {
+                CachedRichMdBlock::Table { headers, rows } => {
                     let mut table = div()
                         .flex()
                         .flex_col()
                         .w_full()
-                        .my(px(4.0))
-                        .rounded(px(7.0))
+                        .my(spx(4.0))
+                        .rounded(spx(7.0))
                         .border_1()
                         .border_color(border_subtle())
                         .overflow_hidden();
@@ -2435,92 +3014,126 @@ impl LiteConnectGpuiApp {
                         .bg(bg_panel())
                         .border_b_1()
                         .border_color(border_subtle());
-                    for cell in &headers {
+                    for (ci, cell) in headers.iter().enumerate() {
+                        let key = ai_sel_key(msg_idx as u64, block_i as u64, 1000 + ci as u64);
                         head_row = head_row.child(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .px(px(10.0))
-                                .py(px(6.0))
-                                .text_size(px(base_size - 1.0))
+                                .px(spx(8.0))
+                                .py(spx(4.5))
+                                .text_size(spx(base_size - 1.0))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(text_primary())
-                                .child(render_inline_md(cell)),
+                                .child(self.render_selectable_styled_text(
+                                    key,
+                                    cell.plain.clone(),
+                                    inline_md_highlights(cell),
+                                    cx,
+                                )),
                         );
                     }
                     table = table.child(head_row);
                     let row_count = rows.len();
-                    for (ri, row) in rows.into_iter().enumerate() {
+                    for (ri, row) in rows.iter().enumerate() {
                         let mut r_div = div().flex().w_full().when(ri + 1 < row_count, |d| {
                             d.border_b_1().border_color(border_subtle())
                         });
-                        for cell in &row {
+                        for (ci, cell) in row.iter().enumerate() {
+                            let key = ai_sel_key(
+                                msg_idx as u64,
+                                block_i as u64,
+                                2000 + (ri as u64) * 64 + ci as u64,
+                            );
                             r_div = r_div.child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .px(px(10.0))
-                                    .py(px(5.5))
-                                    .text_size(px(base_size - 1.0))
+                                    .px(spx(8.0))
+                                    .py(spx(4.5))
+                                    .text_size(spx(base_size - 1.0))
                                     .text_color(text_primary())
-                                    .child(render_inline_md(cell)),
+                                    .child(self.render_selectable_styled_text(
+                                        key,
+                                        cell.plain.clone(),
+                                        inline_md_highlights(cell),
+                                        cx,
+                                    )),
                             );
                         }
                         table = table.child(r_div);
                     }
                     col = col.child(table);
                 }
-                RichMdBlock::ListItem { marker, text } => {
+                CachedRichMdBlock::ListItem { marker, inline } => {
+                    let key = ai_sel_key(msg_idx as u64, block_i as u64, 11);
                     col = col.child(
                         div()
                             .flex()
                             .items_start()
-                            .gap(px(7.0))
-                            .pl(px(6.0))
+                            .gap(spx(6.0))
+                            .pl(spx(4.0))
                             .w_full()
-                            .text_size(px(base_size))
+                            .text_size(spx(base_size))
                             .line_height(line_h)
                             .child(
                                 div()
                                     .flex_shrink_0()
-                                    .min_w(px(12.0))
+                                    .min_w(spx(12.0))
                                     .text_color(text_secondary())
-                                    .child(marker),
+                                    .child(marker.clone()),
                             )
                             .child(
                                 div()
                                     .flex_1()
                                     .min_w_0()
                                     .text_color(text_primary())
-                                    .child(render_inline_md(&text)),
+                                    .child(self.render_selectable_styled_text(
+                                        key,
+                                        inline.plain.clone(),
+                                        inline_md_highlights(inline),
+                                        cx,
+                                    )),
                             ),
                     );
                 }
-                RichMdBlock::Blockquote(text) => {
+                CachedRichMdBlock::Blockquote(inline) => {
+                    let key = ai_sel_key(msg_idx as u64, block_i as u64, 12);
                     col = col.child(
                         div()
                             .w_full()
-                            .pl(px(11.0))
+                            .pl(spx(10.0))
                             .py(px(2.0))
                             .border_l_2()
                             .border_color(border_color())
-                            .text_size(px(base_size - 0.5))
+                            .text_size(spx(base_size - 0.5))
                             .line_height(line_h)
                             .text_color(text_secondary())
-                            .child(render_inline_md(&text)),
+                            .child(self.render_selectable_styled_text(
+                                key,
+                                inline.plain.clone(),
+                                inline_md_highlights(inline),
+                                cx,
+                            )),
                     );
                 }
-                RichMdBlock::Rule => {
-                    col = col.child(div().my(px(4.0)).h(px(1.0)).w_full().bg(border_subtle()));
+                CachedRichMdBlock::Rule => {
+                    col = col.child(div().my(spx(4.0)).h(px(1.0)).w_full().bg(border_subtle()));
                 }
-                RichMdBlock::Paragraph(text) => {
+                CachedRichMdBlock::Paragraph(inline) => {
+                    let key = ai_sel_key(msg_idx as u64, block_i as u64, 13);
                     col = col.child(
                         div()
                             .w_full()
-                            .text_size(px(base_size))
+                            .text_size(spx(base_size))
                             .line_height(line_h)
                             .text_color(text_primary())
-                            .child(render_inline_md(&text)),
+                            .child(self.render_selectable_styled_text(
+                                key,
+                                inline.plain.clone(),
+                                inline_md_highlights(inline),
+                                cx,
+                            )),
                     );
                 }
             }
@@ -2549,11 +3162,11 @@ impl LiteConnectGpuiApp {
             .relative()
             .flex()
             .flex_col()
-            .gap(px(6.0))
+            .gap(spx(5.0))
             .w_full()
-            .px(px(14.0))
-            .py(px(10.0))
-            .rounded(px(14.0))
+            .px(spx(12.0))
+            .py(spx(8.0))
+            .rounded(spx(12.0))
             .bg(bg_primary())
             .border_1()
             .border_color(border_color())
@@ -2568,19 +3181,19 @@ impl LiteConnectGpuiApp {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(10.0))
+                                .gap(spx(10.0))
                                 .child(
                                     div()
                                         .id("ai-ws-kb-open")
                                         .flex()
                                         .items_center()
-                                        .gap(px(6.0))
-                                        .px(px(4.0))
+                                        .gap(spx(6.0))
+                                        .px(spx(4.0))
                                         .py(px(2.0))
-                                        .rounded(px(5.0))
+                                        .rounded(spx(5.0))
                                         .cursor_pointer()
                                         .hover(|s| s.bg(bg_hover()).text_color(text_primary()))
-                                        .text_size(px(11.5))
+                                        .text_size(spx(11.5))
                                         .text_color(text_secondary())
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.open_ai_knowledge_modal(cx);
@@ -2597,60 +3210,36 @@ impl LiteConnectGpuiApp {
                                     div()
                                         .flex()
                                         .items_center()
-                                        .gap(px(6.0))
+                                        .gap(spx(6.0))
                                         .child(
                                             div()
-                                                .text_size(px(11.5))
+                                                .text_size(spx(11.5))
                                                 .text_color(text_secondary())
                                                 .child("AI 使用"),
                                         )
-                                        .child(
-                                            div()
-                                                .id("ai-ws-kb-mode")
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(6.0))
-                                                .h(px(24.0))
-                                                .px(px(8.0))
-                                                .rounded(px(6.0))
-                                                .bg(bg_tertiary())
-                                                .border_1()
-                                                .border_color(border_color())
-                                                .cursor_pointer()
-                                                .hover(|s| s.bg(bg_hover()))
-                                                .tooltip(crate::ui::make_tooltip(
-                                                    "切换知识库 AI 使用模式：关闭 / 只读 / 读写",
-                                                ))
-                                                .text_size(px(11.0))
-                                                .text_color(match kb_mode {
-                                                    AiKnowledgeMode::Off => text_secondary(),
-                                                    AiKnowledgeMode::Read => text_primary(),
-                                                    AiKnowledgeMode::ReadWrite => accent(),
-                                                })
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.cycle_ai_knowledge_mode();
-                                                    cx.notify();
-                                                }))
-                                                .child(kb_mode.label())
-                                                .child(
-                                                    svg()
-                                                        .path("icons/chevron-down.svg")
-                                                        .size(px(10.0))
-                                                        .text_color(icon_muted()),
-                                                ),
-                                        ),
+                                        .child(Self::render_ai_knowledge_mode_dropdown(
+                                            if compact {
+                                                "ai-drawer-kb-mode"
+                                            } else {
+                                                "ai-ws-kb-mode"
+                                            },
+                                            kb_mode,
+                                            crate::ui::DropdownPlacement::TopLeft,
+                                            false,
+                                            cx,
+                                        )),
                                 ),
                         )
                         .when(can_distill, |r| {
                             r.child(
                                 div()
                                     .id("ai-ws-kb-distill")
-                                    .px(px(6.0))
+                                    .px(spx(6.0))
                                     .py(px(2.0))
-                                    .rounded(px(5.0))
+                                    .rounded(spx(5.0))
                                     .cursor_pointer()
                                     .hover(|s| s.bg(bg_hover()).text_color(text_primary()))
-                                    .text_size(px(11.5))
+                                    .text_size(spx(11.5))
                                     .text_color(text_secondary())
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.distill_ai_conversation_knowledge();
@@ -2667,15 +3256,15 @@ impl LiteConnectGpuiApp {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(8.0))
-                    .pt(px(8.0))
+                    .gap(spx(8.0))
+                    .pt(spx(8.0))
                     .border_t_1()
                     .border_color(border_subtle())
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(12.0))
+                            .gap(spx(12.0))
                             .child(self.render_ai_model_badge(compact, cx))
                             .when(!compact && ctx_used > 0, |d| {
                                 let meter_color = if ctx_pct >= 90.0 {
@@ -2690,8 +3279,8 @@ impl LiteConnectGpuiApp {
                                         .id("ai-ws-ctx-meter")
                                         .flex()
                                         .items_center()
-                                        .gap(px(5.0))
-                                        .text_size(px(11.5))
+                                        .gap(spx(5.0))
+                                        .text_size(spx(11.5))
                                         .text_color(meter_color)
                                         .tooltip(crate::ui::make_tooltip(format!(
                                             "约 {ctx_used} / {ctx_window} tokens"
@@ -2701,65 +3290,13 @@ impl LiteConnectGpuiApp {
                                                 .path(SharedString::from(format!(
                                                     "icons/ctx-ring/{ctx_ring_pct}.svg"
                                                 )))
-                                                .size(px(14.0))
+                                                .size(spx(14.0))
                                                 .text_color(meter_color),
                                         )
                                         .child(format!("上下文 {ctx_pct:.1}%")),
                                 )
                             })
-                            .child(
-                                div()
-                                    .id("ai-ws-perm-toggle")
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(4.5))
-                                    .px(px(6.0))
-                                    .py(px(3.0))
-                                    .rounded(px(6.0))
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(bg_hover()))
-                                    .tooltip(crate::ui::make_tooltip("切换工具权限：自动执行 / 只读"))
-                                    .text_size(px(11.5))
-                                    .text_color(
-                                        if self.ai_tool_permission == AiToolPermission::ReadOnly {
-                                            accent()
-                                        } else {
-                                            text_secondary()
-                                        },
-                                    )
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.ai_tool_permission = match this.ai_tool_permission {
-                                            AiToolPermission::AutoExec => AiToolPermission::ReadOnly,
-                                            AiToolPermission::ReadOnly => AiToolPermission::AutoExec,
-                                        };
-                                        cx.notify();
-                                    }))
-                                    .child(
-                                        svg()
-                                            .path("icons/shield.svg")
-                                            .size(px(12.5))
-                                            .text_color(
-                                                if self.ai_tool_permission
-                                                    == AiToolPermission::ReadOnly
-                                                {
-                                                    accent()
-                                                } else {
-                                                    icon_muted()
-                                                },
-                                            ),
-                                    )
-                                    .child(if self.ai_tool_permission == AiToolPermission::AutoExec {
-                                        if compact { "自动" } else { "自动执行" }
-                                    } else {
-                                        "只读"
-                                    })
-                                    .child(
-                                        svg()
-                                            .path("icons/chevron-down.svg")
-                                            .size(px(10.0))
-                                            .text_color(icon_muted()),
-                                    ),
-                            ),
+                            .child(self.render_ai_tool_permission_dropdown(compact, cx)),
                     )
                     .child(
                         div()
@@ -2767,7 +3304,7 @@ impl LiteConnectGpuiApp {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .size(px(34.0))
+                            .size(spx(34.0))
                             .rounded_full()
                             .bg(if is_streaming {
                                 bg_active_pill()
@@ -2802,7 +3339,7 @@ impl LiteConnectGpuiApp {
                                     } else {
                                         "icons/send.svg"
                                     })
-                                    .size(px(15.0))
+                                    .size(spx(15.0))
                                     .text_color(if is_streaming {
                                         danger()
                                     } else if has_prompt {
@@ -2828,14 +3365,136 @@ impl LiteConnectGpuiApp {
             })
     }
 
+    fn render_ai_knowledge_mode_dropdown(
+        id: &'static str,
+        current: AiKnowledgeMode,
+        placement: crate::ui::DropdownPlacement,
+        include_prefix: bool,
+        cx: &mut Context<Self>,
+    ) -> crate::ui::Dropdown {
+        let trigger_label: SharedString = if include_prefix {
+            format!("AI 使用: {}", current.label()).into()
+        } else {
+            current.label().into()
+        };
+        let label_fg = match current {
+            AiKnowledgeMode::Off => text_secondary(),
+            AiKnowledgeMode::Read => text_primary(),
+            AiKnowledgeMode::ReadWrite => accent(),
+        };
+
+        let modes = [
+            (
+                AiKnowledgeMode::Off,
+                "不再自动附加知识，AI 不能检索、读取或更新文档",
+                None,
+            ),
+            (
+                AiKnowledgeMode::Read,
+                "AI 可按需检索和读取已有知识，不能修改文档",
+                None,
+            ),
+            (
+                AiKnowledgeMode::ReadWrite,
+                "AI 可检索已有知识，并可保存或更新知识文档（只读权限下仍禁写）",
+                Some(accent()),
+            ),
+        ];
+
+        let mut dropdown = crate::ui::Dropdown::new(id, trigger_label)
+            .style(crate::ui::DropdownTriggerStyle::Compact)
+            .placement(placement)
+            .label_color(label_fg)
+            .tooltip("选择知识库 AI 使用模式")
+            .menu_width(260.0)
+            .menu_title("知识库 AI 使用模式");
+
+        for (mode, desc, tint) in modes {
+            let mut opt = crate::ui::DropdownOption::new(mode.label())
+                .description(desc)
+                .selected(current == mode)
+                .on_select(cx.listener(move |this, _, _, cx| {
+                    this.set_ai_knowledge_mode(mode);
+                    cx.notify();
+                }));
+            if let Some(color) = tint {
+                opt = opt.accent_color(color);
+            }
+            dropdown = dropdown.option(opt);
+        }
+
+        dropdown
+    }
+
+    fn render_ai_tool_permission_dropdown(
+        &self,
+        compact: bool,
+        cx: &mut Context<Self>,
+    ) -> crate::ui::Dropdown {
+        let current = self.ai_tool_permission;
+        let trigger_label = match current {
+            AiToolPermission::AutoExec => {
+                if compact {
+                    "自动"
+                } else {
+                    "自动执行"
+                }
+            }
+            AiToolPermission::ReadOnly => "只读",
+        };
+        let is_readonly = current == AiToolPermission::ReadOnly;
+
+        crate::ui::Dropdown::new(
+            if compact {
+                "ai-drawer-perm-select"
+            } else {
+                "ai-ws-perm-select"
+            },
+            trigger_label,
+        )
+        .style(crate::ui::DropdownTriggerStyle::Ghost)
+        .placement(crate::ui::DropdownPlacement::TopLeft)
+        .icon("icons/shield.svg")
+        .icon_color(if is_readonly { accent() } else { icon_muted() })
+        .label_color(if is_readonly {
+            accent()
+        } else {
+            text_secondary()
+        })
+        .tooltip("选择 AI 工具执行权限")
+        .menu_width(256.0)
+        .menu_title("AI 工具权限")
+        .option(
+            crate::ui::DropdownOption::new("自动执行")
+                .description("允许 AI 自动执行运维与查询工具，明确高危操作仍会拦截或确认")
+                .selected(current == AiToolPermission::AutoExec)
+                .on_select(cx.listener(|this, _, _, cx| {
+                    this.ai_tool_permission = AiToolPermission::AutoExec;
+                    cx.notify();
+                })),
+        )
+        .option(
+            crate::ui::DropdownOption::new("只读")
+                .description("AI 只能查看和分析，不能执行任何修改类操作")
+                .accent_color(accent())
+                .selected(current == AiToolPermission::ReadOnly)
+                .on_select(cx.listener(|this, _, _, cx| {
+                    this.ai_tool_permission = AiToolPermission::ReadOnly;
+                    cx.notify();
+                })),
+        )
+    }
+
     fn render_ai_scroll_to_bottom(
         &self,
         id: &'static str,
+        list_state: gpui::ListState,
         cx: &mut Context<Self>,
     ) -> Option<gpui::Stateful<gpui::Div>> {
-        let max_y = f32::from(self.ai_messages_scroll.max_offset().y);
-        let cur_y = (-f32::from(self.ai_messages_scroll.offset().y)).max(0.0);
-        if max_y <= 24.0 || max_y - cur_y <= 80.0 {
+        let _ = self;
+        let max_y = f32::from(list_state.max_offset_for_scrollbar().y);
+        let cur_y = (-f32::from(list_state.scroll_px_offset_for_scrollbar().y)).max(0.0);
+        if max_y <= 24.0 || max_y - cur_y <= 80.0 || list_state.is_following_tail() {
             return None;
         }
         Some(
@@ -2846,28 +3505,27 @@ impl LiteConnectGpuiApp {
                 .right(px(20.0))
                 .flex()
                 .items_center()
-                .gap(px(4.0))
-                .px(px(10.0))
-                .h(px(28.0))
+                .gap(spx(4.0))
+                .px(spx(10.0))
+                .h(spx(28.0))
                 .rounded_full()
                 .bg(bg_primary())
                 .border_1()
                 .border_color(border_color())
                 .shadow_md()
                 .cursor_pointer()
-                .text_size(px(11.5))
+                .text_size(spx(11.5))
                 .text_color(text_secondary())
                 .hover(|s| s.bg(bg_hover()).text_color(text_primary()))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let target_max = f32::from(this.ai_messages_scroll.max_offset().y).max(0.0);
-                    this.ai_messages_scroll
-                        .set_offset(gpui::Point::new(px(0.0), px(-target_max)));
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    list_state.set_follow_mode(gpui::FollowMode::Tail);
+                    list_state.scroll_to_end();
                     cx.notify();
                 }))
                 .child(
                     svg()
                         .path("icons/chevron-down.svg")
-                        .size(px(12.0))
+                        .size(spx(12.0))
                         .text_color(text_secondary()),
                 )
                 .child("回到底部"),
@@ -2886,7 +3544,7 @@ impl LiteConnectGpuiApp {
         let always = self.ai_knowledge_always_include;
         let has_selected = selected_id.is_some();
 
-        let mut host_tabs = div().flex().flex_wrap().gap(px(4.0));
+        let mut host_tabs = div().flex().flex_wrap().gap(spx(4.0));
         for (hi, cid) in host_ids.iter().enumerate() {
             let label = self
                 .connections
@@ -2898,11 +3556,11 @@ impl LiteConnectGpuiApp {
             host_tabs = host_tabs.child(
                 div()
                     .id(("kb-host-tab", hi))
-                    .px(px(8.0))
-                    .py(px(3.0))
-                    .rounded(px(4.0))
+                    .px(spx(8.0))
+                    .py(spx(3.0))
+                    .rounded(spx(4.0))
                     .cursor_pointer()
-                    .text_size(px(11.0))
+                    .text_size(spx(11.0))
                     .when(is_cur, |d| {
                         d.bg(bg_active_pill())
                             .text_color(text_primary())
@@ -2928,14 +3586,14 @@ impl LiteConnectGpuiApp {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .gap(px(4.0))
+            .gap(spx(4.0))
             .overflow_y_scroll();
 
         if self.ai_knowledge_docs.is_empty() {
             doc_list = doc_list.child(
                 div()
-                    .py(px(24.0))
-                    .text_size(px(11.5))
+                    .py(spx(24.0))
+                    .text_size(spx(11.5))
                     .text_color(text_secondary())
                     .child("暂无知识文档，点击上方新建或用「提炼对话知识」自动生成。"),
             );
@@ -2948,20 +3606,13 @@ impl LiteConnectGpuiApp {
                         .id(("kb-doc-row", di))
                         .flex()
                         .flex_col()
-                        .gap(px(2.0))
-                        .px(px(9.0))
-                        .py(px(7.0))
-                        .rounded(px(6.0))
+                        .gap(spx(3.0))
+                        .px(spx(9.0))
+                        .py(spx(7.5))
+                        .rounded(spx(6.0))
                         .cursor_pointer()
-                        .when(is_sel, |d| {
-                            d.bg(bg_active_pill()).border_1().border_color(accent())
-                        })
-                        .when(!is_sel, |d| {
-                            d.bg(bg_panel())
-                                .border_1()
-                                .border_color(border_subtle())
-                                .hover(|s| s.bg(bg_hover()))
-                        })
+                        .when(is_sel, |d| d.bg(bg_active_pill()))
+                        .when(!is_sel, |d| d.hover(|s| s.bg(bg_hover())))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.select_ai_knowledge_doc(&doc_id, cx);
                             cx.notify();
@@ -2971,22 +3622,24 @@ impl LiteConnectGpuiApp {
                                 .flex()
                                 .items_center()
                                 .justify_between()
-                                .gap(px(4.0))
+                                .gap(spx(4.0))
                                 .child(
                                     div()
-                                        .text_size(px(12.0))
+                                        .text_size(spx(12.0))
+                                        .when(is_sel, |d| d.font_weight(FontWeight::MEDIUM))
                                         .text_color(text_primary())
                                         .truncate()
                                         .child(doc.title.clone()),
-                                )
-                                .when(doc.always_include, |d| {
-                                    d.child(badge_pill("常驻", accent()))
-                                }),
+                                ),
                         )
                         .child(
                             div()
-                                .text_size(px(10.5))
+                                .flex()
+                                .items_center()
+                                .gap(spx(6.0))
+                                .text_size(spx(10.5))
                                 .text_color(text_secondary())
+                                .child(if doc.always_include { "常驻" } else { "按需" })
                                 .child(format!(
                                     "rev {} · {} 字",
                                     doc.revision,
@@ -2997,13 +3650,22 @@ impl LiteConnectGpuiApp {
             }
         }
 
+        let selected_doc_pair = selected_id.and_then(|id| {
+            self.ai_knowledge_docs
+                .iter()
+                .enumerate()
+                .find(|(_, d)| d.id == id)
+        });
+        let editing = self.ai_knowledge_editing || selected_doc_pair.is_none();
+        let history_open = self.ai_knowledge_history_open;
+
         let card = div()
             .id("ai-knowledge-modal-card")
             .flex()
             .flex_col()
-            .w(px(860.0))
-            .h(px(560.0))
-            .rounded(px(12.0))
+            .w(spx(940.0))
+            .h(spx(620.0))
+            .rounded(spx(12.0))
             .bg(bg_primary())
             .border_1()
             .border_color(border_color())
@@ -3015,23 +3677,30 @@ impl LiteConnectGpuiApp {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .px(px(16.0))
-                    .h(px(46.0))
+                    .px(spx(16.0))
+                    .h(spx(48.0))
                     .flex_shrink_0()
-                    .bg(bg_panel())
+                    .rounded_t(spx(11.0))
+                    .bg(bg_primary())
                     .border_b_1()
                     .border_color(border_subtle())
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(10.0))
+                            .gap(spx(10.0))
                             .child(
                                 div()
-                                    .text_size(px(14.0))
-                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_size(spx(14.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(text_primary())
                                     .child("服务器知识库"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(spx(11.0))
+                                    .text_color(text_secondary())
+                                    .child("仅存本机"),
                             )
                             .child(host_tabs),
                     )
@@ -3039,26 +3708,31 @@ impl LiteConnectGpuiApp {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(8.0))
+                            .gap(spx(6.0))
+                            .child(Self::render_ai_knowledge_mode_dropdown(
+                                "kb-modal-mode-select",
+                                mode,
+                                crate::ui::DropdownPlacement::BottomRight,
+                                true,
+                                cx,
+                            ))
                             .child(
-                                div()
-                                    .id("kb-modal-mode-toggle")
-                                    .px(px(8.0))
-                                    .py(px(3.0))
-                                    .rounded(px(5.0))
-                                    .bg(bg_tertiary())
-                                    .cursor_pointer()
-                                    .text_size(px(11.5))
-                                    .text_color(match mode {
-                                        AiKnowledgeMode::Off => text_secondary(),
-                                        AiKnowledgeMode::Read => text_primary(),
-                                        AiKnowledgeMode::ReadWrite => accent(),
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.cycle_ai_knowledge_mode();
-                                        cx.notify();
-                                    }))
-                                    .child(format!("AI 使用: {}", mode.label())),
+                                icon_btn(
+                                    "kb-modal-refresh",
+                                    "icons/refresh.svg",
+                                    26.0,
+                                    13.0,
+                                    false,
+                                    icon_muted(),
+                                )
+                                .tooltip(crate::ui::make_tooltip("刷新"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.refresh_ai_knowledge();
+                                    if let Some(id) = this.ai_knowledge_selected_id.clone() {
+                                        this.select_ai_knowledge_doc(&id, cx);
+                                    }
+                                    cx.notify();
+                                })),
                             )
                             .child(
                                 icon_btn(
@@ -3083,37 +3757,113 @@ impl LiteConnectGpuiApp {
                     .flex()
                     .flex_1()
                     .min_h_0()
+                    .min_w_0()
+                    .overflow_hidden()
                     .child(
                         div()
                             .flex()
                             .flex_col()
-                            .w(px(240.0))
+                            .w(spx(224.0))
                             .flex_shrink_0()
-                            .p(px(12.0))
-                            .gap(px(8.0))
-                            .bg(bg_secondary())
+                            .p(spx(12.0))
+                            .gap(spx(8.0))
+                            .rounded_bl(px(11.0))
+                            .bg(bg_primary())
                             .border_r_1()
                             .border_color(border_subtle())
                             .child(
                                 div()
-                                    .id("kb-new-doc")
                                     .flex()
                                     .items_center()
-                                    .justify_center()
-                                    .h(px(30.0))
-                                    .rounded(px(6.0))
-                                    .bg(bg_tertiary())
-                                    .border_1()
-                                    .border_color(border_color())
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(bg_hover()))
-                                    .text_size(px(12.0))
-                                    .text_color(text_primary())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.new_ai_knowledge_doc(cx);
-                                        cx.notify();
-                                    }))
-                                    .child("+ 新建文档"),
+                                    .gap(spx(6.0))
+                                    .child(
+                                        div()
+                                            .id("kb-new-doc")
+                                            .flex_1()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .h(spx(28.0))
+                                            .rounded(spx(6.0))
+                                            .bg(bg_tertiary())
+                                            .border_1()
+                                            .border_color(border_color())
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(bg_hover()))
+                                            .text_size(spx(11.5))
+                                            .text_color(text_primary())
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.new_ai_knowledge_doc(cx);
+                                                this.focus_input(InputId::KnowledgeTitle, window, cx);
+                                                cx.notify();
+                                            }))
+                                            .child("+ 新建"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("kb-import-doc")
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .px(spx(10.0))
+                                            .h(spx(28.0))
+                                            .rounded(spx(6.0))
+                                            .bg(bg_tertiary())
+                                            .border_1()
+                                            .border_color(border_color())
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(bg_hover()))
+                                            .text_size(spx(11.5))
+                                            .text_color(text_primary())
+                                            .on_click(cx.listener(|_, _, _, cx| {
+                                                let rx = cx.prompt_for_paths(
+                                                    gpui::PathPromptOptions {
+                                                        files: true,
+                                                        directories: false,
+                                                        multiple: false,
+                                                        prompt: Some(
+                                                            "选择要导入的 Markdown/文本文件".into(),
+                                                        ),
+                                                    },
+                                                );
+                                                cx.spawn(async move |entity, cx| {
+                                                    if let Ok(Ok(Some(mut paths))) = rx.await
+                                                        && let Some(path) = paths.pop()
+                                                        && let Ok(content) =
+                                                            std::fs::read_to_string(&path)
+                                                    {
+                                                        let file_name = path
+                                                            .file_name()
+                                                            .and_then(|n| n.to_str())
+                                                            .unwrap_or("导入文档.md")
+                                                            .to_owned();
+                                                        let _ = entity.update(cx, |app, cx| {
+                                                            app.new_ai_knowledge_doc(cx);
+                                                            app.ai_knowledge_title_draft =
+                                                                file_name.clone();
+                                                            app.ai_knowledge_content_draft =
+                                                                content.clone();
+                                                            app.set_input_value(
+                                                                InputId::KnowledgeTitle,
+                                                                &file_name,
+                                                                cx,
+                                                            );
+                                                            app.set_input_value(
+                                                                InputId::KnowledgeContent,
+                                                                &content,
+                                                                cx,
+                                                            );
+                                                            app.status_line = format!(
+                                                                "已导入 {file_name}，点击保存生效"
+                                                            );
+                                                            cx.notify();
+                                                        });
+                                                    }
+                                                })
+                                                .detach();
+                                            }))
+                                            .child("导入"),
+                                    ),
                             )
                             .child(
                                 div()
@@ -3129,102 +3879,421 @@ impl LiteConnectGpuiApp {
                                     )),
                             ),
                     )
-                    .child(
-                        div()
+                    .child({
+                        let mut main_col = div()
                             .flex()
                             .flex_col()
                             .flex_1()
                             .min_w_0()
-                            .p(px(14.0))
-                            .gap(px(10.0))
-                            .child(self.input_view(InputId::KnowledgeTitle))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(px(8.0))
-                                    .child(
-                                        div()
-                                            .id("kb-always-include")
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(6.0))
-                                            .px(px(8.0))
-                                            .py(px(3.0))
-                                            .rounded(px(4.0))
-                                            .cursor_pointer()
-                                            .bg(if always {
-                                                bg_active_pill()
-                                            } else {
-                                                bg_tertiary()
-                                            })
-                                            .text_size(px(11.5))
-                                            .text_color(if always {
-                                                accent()
-                                            } else {
-                                                text_secondary()
-                                            })
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.ai_knowledge_always_include =
-                                                    !this.ai_knowledge_always_include;
-                                                cx.notify();
-                                            }))
-                                            .child(if always {
-                                                "始终注入上下文: 开"
-                                            } else {
-                                                "始终注入上下文: 关"
-                                            }),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(6.0))
-                                            .when(has_selected, |d| {
-                                                d.child(
+                            .rounded_br(px(11.0))
+                            .overflow_hidden()
+                            .p(spx(14.0))
+                            .gap(spx(10.0));
+
+                        if !editing
+                            && let Some((doc_idx, doc)) = selected_doc_pair
+                        {
+                            let export_title = doc.title.clone();
+                            let export_content = doc.content.clone();
+                            let history_len = doc.history.len();
+                            let history_entries = doc.history.clone();
+
+                            main_col = main_col
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(spx(8.0))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(spx(6.0))
+                                                .child(
+                                                    pill_btn("kb-edit-doc", "编辑", false)
+                                                        .px(spx(10.0))
+                                                        .py(spx(4.0))
+                                                        .text_size(spx(11.5))
+                                                        .on_click(cx.listener(
+                                                            |this, _, window, cx| {
+                                                                this.ai_knowledge_editing = true;
+                                                                this.focus_input(
+                                                                    InputId::KnowledgeContent,
+                                                                    window,
+                                                                    cx,
+                                                                );
+                                                                cx.notify();
+                                                            },
+                                                        )),
+                                                )
+                                                .child(
+                                                    pill_btn("kb-export-doc", "导出", false)
+                                                        .px(spx(10.0))
+                                                        .py(spx(4.0))
+                                                        .text_size(spx(11.5))
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                let safe_name: String = export_title
+                                                                    .chars()
+                                                                    .map(|c| {
+                                                                        if matches!(
+                                                                            c,
+                                                                            '<' | '>'
+                                                                                | ':'
+                                                                                | '"'
+                                                                                | '/'
+                                                                                | '\\'
+                                                                                | '|'
+                                                                                | '?'
+                                                                                | '*'
+                                                                        ) {
+                                                                            '_'
+                                                                        } else {
+                                                                            c
+                                                                        }
+                                                                    })
+                                                                    .collect();
+                                                                let file_name = if safe_name
+                                                                    .ends_with(".md")
+                                                                {
+                                                                    safe_name
+                                                                } else {
+                                                                    format!("{safe_name}.md")
+                                                                };
+                                                                let dir = dirs::download_dir()
+                                                                    .unwrap_or_else(|| {
+                                                                        std::path::PathBuf::from(
+                                                                            ".",
+                                                                        )
+                                                                    });
+                                                                let dest = dir.join(&file_name);
+                                                                match std::fs::write(
+                                                                    &dest,
+                                                                    &export_content,
+                                                                ) {
+                                                                    Ok(()) => {
+                                                                        this.status_line = format!(
+                                                                            "已导出知识文档到 {}",
+                                                                            dest.display()
+                                                                        );
+                                                                    }
+                                                                    Err(err) => {
+                                                                        this.status_line = format!(
+                                                                            "导出失败：{err}"
+                                                                        );
+                                                                    }
+                                                                }
+                                                                cx.notify();
+                                                            },
+                                                        )),
+                                                )
+                                                .child(
                                                     div()
                                                         .id("kb-delete-doc")
-                                                        .px(px(10.0))
-                                                        .py(px(4.0))
-                                                        .rounded(px(5.0))
+                                                        .px(spx(10.0))
+                                                        .py(spx(4.0))
+                                                        .rounded(spx(5.0))
                                                         .bg(bg_tertiary())
                                                         .cursor_pointer()
-                                                        .text_size(px(11.5))
+                                                        .text_size(spx(11.5))
                                                         .text_color(danger())
                                                         .hover(|s| s.bg(bg_hover()))
                                                         .on_click(cx.listener(|this, _, _, cx| {
                                                             this.delete_ai_knowledge_doc(cx);
                                                         }))
                                                         .child("删除"),
-                                                )
-                                            })
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(spx(11.0))
+                                                .text_color(text_secondary())
+                                                .child(format!(
+                                                    "{} · rev {} · {} 字",
+                                                    if doc.always_include {
+                                                        "常驻注入"
+                                                    } else {
+                                                        "按需检索"
+                                                    },
+                                                    doc.revision,
+                                                    doc.content.chars().count()
+                                                )),
+                                        ),
+                                )
+                                .child({
+                                    let mut preview = div()
+                                        .id("kb-preview-scroll")
+                                        .track_scroll(&self.ai_knowledge_preview_scroll)
+                                        .flex()
+                                        .flex_col()
+                                        .flex_1()
+                                        .min_h_0()
+                                        .min_w_0()
+                                        .pr(spx(10.0))
+                                        .gap(spx(10.0))
+                                        .overflow_y_scroll()
+                                        .child(
+                                            div()
+                                                .text_size(spx(15.5))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(text_primary())
+                                                .child(doc.title.clone()),
+                                        )
+                                        .child(if doc.content.trim().is_empty() {
+                                            div()
+                                                .text_size(spx(12.5))
+                                                .text_color(text_secondary())
+                                                .child("文档内容为空，点击「编辑」开始编写。")
+                                                .into_any_element()
+                                        } else {
+                                            self.render_rich_md_blocks(
+                                                900_000 + doc_idx,
+                                                &doc.content,
+                                                13.0,
+                                                cx,
+                                            )
+                                            .into_any_element()
+                                        });
+
+                                    if history_len > 0 {
+                                        let mut hist_box = div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(spx(6.0))
+                                            .mt(spx(8.0))
+                                            .pt(spx(8.0))
+                                            .border_t_1()
+                                            .border_color(border_subtle())
                                             .child(
                                                 div()
-                                                    .id("kb-save-doc")
-                                                    .px(px(14.0))
-                                                    .py(px(4.0))
-                                                    .rounded(px(5.0))
-                                                    .bg(accent())
+                                                    .id("kb-history-toggle")
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(spx(5.0))
                                                     .cursor_pointer()
-                                                    .text_size(px(11.5))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(accent_text())
-                                                    .hover(|s| s.opacity(0.9))
+                                                    .text_size(spx(11.5))
+                                                    .text_color(text_secondary())
+                                                    .hover(|s| s.text_color(text_primary()))
                                                     .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.save_ai_knowledge_doc(cx);
+                                                        this.ai_knowledge_history_open =
+                                                            !this.ai_knowledge_history_open;
+                                                        cx.notify();
                                                     }))
-                                                    .child("保存"),
-                                            ),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_h_0()
-                                    .child(self.input_view(InputId::KnowledgeContent)),
-                            ),
-                    ),
+                                                    .child(
+                                                        svg()
+                                                            .path(if history_open {
+                                                                "icons/chevron-down.svg"
+                                                            } else {
+                                                                "icons/chevron-right.svg"
+                                                            })
+                                                            .size(spx(11.0))
+                                                            .text_color(text_secondary()),
+                                                    )
+                                                    .child(format!("历史版本（{history_len}）")),
+                                            );
+                                        if history_open {
+                                            for (hi, h) in history_entries.iter().rev().enumerate()
+                                            {
+                                                let rev = h.revision;
+                                                let snippet =
+                                                    truncate_chars_simple(h.content.trim(), 140);
+                                                hist_box = hist_box.child(
+                                                    div()
+                                                        .flex()
+                                                        .flex_col()
+                                                        .gap(spx(4.0))
+                                                        .p(spx(8.0))
+                                                        .rounded(spx(6.0))
+                                                        .bg(bg_secondary())
+                                                        .border_1()
+                                                        .border_color(border_subtle())
+                                                        .child(
+                                                            div()
+                                                                .flex()
+                                                                .items_center()
+                                                                .justify_between()
+                                                                .child(
+                                                                    div()
+                                                                        .text_size(spx(11.0))
+                                                                        .font_weight(
+                                                                            FontWeight::MEDIUM,
+                                                                        )
+                                                                        .text_color(text_primary())
+                                                                        .child(format!(
+                                                                            "rev {rev} · {} 字",
+                                                                            h.content
+                                                                                .chars()
+                                                                                .count()
+                                                                        )),
+                                                                )
+                                                                .child(
+                                                                    pill_btn(
+                                                                        SharedString::from(format!(
+                                                                            "kb-restore-{hi}"
+                                                                        )),
+                                                                        "恢复",
+                                                                        false,
+                                                                    )
+                                                                    .px(spx(7.0))
+                                                                    .py(px(2.0))
+                                                                    .text_size(spx(10.5))
+                                                                    .on_click(cx.listener(
+                                                                        move |this, _, _, cx| {
+                                                                            this.restore_ai_knowledge_revision(
+                                                                                rev,
+                                                                                cx,
+                                                                            );
+                                                                        },
+                                                                    )),
+                                                                ),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .font_family(metrics::mono_font())
+                                                                .text_size(spx(11.0))
+                                                                .text_color(text_secondary())
+                                                                .child(snippet),
+                                                        ),
+                                                );
+                                            }
+                                        }
+                                        preview = preview.child(hist_box);
+                                    }
+
+                                    div()
+                                        .relative()
+                                        .flex()
+                                        .flex_col()
+                                        .flex_1()
+                                        .min_h_0()
+                                        .min_w_0()
+                                        .child(preview)
+                                        .child(crate::ui::vertical_scrollbar(
+                                            "kb-preview-sb",
+                                            self.ai_knowledge_preview_scroll.clone(),
+                                        ))
+                                });
+                        } else {
+                            main_col = main_col
+                                .child(self.input_view(InputId::KnowledgeTitle))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(spx(8.0))
+                                        .child(
+                                            div()
+                                                .id("kb-always-include")
+                                                .flex()
+                                                .items_center()
+                                                .gap(spx(6.0))
+                                                .px(spx(8.0))
+                                                .py(spx(3.0))
+                                                .rounded(spx(4.0))
+                                                .cursor_pointer()
+                                                .bg(if always {
+                                                    bg_active_pill()
+                                                } else {
+                                                    bg_tertiary()
+                                                })
+                                                .text_size(spx(11.5))
+                                                .text_color(if always {
+                                                    accent()
+                                                } else {
+                                                    text_secondary()
+                                                })
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.ai_knowledge_always_include =
+                                                        !this.ai_knowledge_always_include;
+                                                    cx.notify();
+                                                }))
+                                                .child(if always {
+                                                    "始终注入上下文: 开"
+                                                } else {
+                                                    "始终注入上下文: 关"
+                                                }),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(spx(6.0))
+                                                .when(has_selected, |d| {
+                                                    d.child(
+                                                        pill_btn("kb-cancel-edit", "取消", false)
+                                                            .px(spx(10.0))
+                                                            .py(spx(4.0))
+                                                            .text_size(spx(11.5))
+                                                            .on_click(cx.listener(
+                                                                |this, _, _, cx| {
+                                                                    if let Some(id) = this
+                                                                        .ai_knowledge_selected_id
+                                                                        .clone()
+                                                                    {
+                                                                        this.select_ai_knowledge_doc(
+                                                                            &id,
+                                                                            cx,
+                                                                        );
+                                                                    } else {
+                                                                        this.ai_knowledge_editing =
+                                                                            false;
+                                                                    }
+                                                                    cx.notify();
+                                                                },
+                                                            )),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .id("kb-delete-doc")
+                                                            .px(spx(10.0))
+                                                            .py(spx(4.0))
+                                                            .rounded(spx(5.0))
+                                                            .bg(bg_tertiary())
+                                                            .cursor_pointer()
+                                                            .text_size(spx(11.5))
+                                                            .text_color(danger())
+                                                            .hover(|s| s.bg(bg_hover()))
+                                                            .on_click(cx.listener(
+                                                                |this, _, _, cx| {
+                                                                    this.delete_ai_knowledge_doc(
+                                                                        cx,
+                                                                    );
+                                                                },
+                                                            ))
+                                                            .child("删除"),
+                                                    )
+                                                })
+                                                .child(
+                                                    div()
+                                                        .id("kb-save-doc")
+                                                        .px(spx(14.0))
+                                                        .py(spx(4.0))
+                                                        .rounded(spx(5.0))
+                                                        .bg(accent())
+                                                        .cursor_pointer()
+                                                        .text_size(spx(11.5))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(accent_text())
+                                                        .hover(|s| s.opacity(0.9))
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.save_ai_knowledge_doc(cx);
+                                                        }))
+                                                        .child("保存"),
+                                                ),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_h_0()
+                                        .min_w_0()
+                                        .child(self.input_view(InputId::KnowledgeContent)),
+                                );
+                        }
+                        main_col
+                    }),
             );
 
         crate::ui::modal_backdrop("ai-knowledge-modal-backdrop").child(card)
@@ -3242,18 +4311,18 @@ impl LiteConnectGpuiApp {
             format!("已关联 {host_count} 台主机，提问时会自动携带服务器信息上下文。")
         };
 
-        let mut grid = div().flex().flex_wrap().gap(px(8.0)).pt(px(14.0));
+        let mut grid = div().flex().flex_wrap().gap(spx(8.0)).pt(spx(14.0));
         for (idx, &(icon, label, prompt)) in QUICK_PROMPTS.iter().enumerate() {
             grid = grid.child(
                 div()
                     .id(("ai-ws-quick-prompt", idx))
                     .flex()
                     .items_center()
-                    .gap(px(9.0))
-                    .w(px(360.0))
-                    .px(px(12.0))
-                    .py(px(11.0))
-                    .rounded(px(8.0))
+                    .gap(spx(9.0))
+                    .w(spx(360.0))
+                    .px(spx(12.0))
+                    .py(spx(11.0))
+                    .rounded(spx(8.0))
                     .bg(bg_panel())
                     .border_1()
                     .border_color(border_subtle())
@@ -3264,11 +4333,11 @@ impl LiteConnectGpuiApp {
                         this.send_quick_ai_prompt(prompt);
                         cx.notify();
                     }))
-                    .child(svg().path(icon).size(px(15.0)).text_color(accent()))
+                    .child(svg().path(icon).size(spx(15.0)).text_color(accent()))
                     .child(
                         div()
                             .flex_1()
-                            .text_size(px(12.5))
+                            .text_size(spx(12.5))
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(text_primary())
                             .child(label),
@@ -3276,7 +4345,7 @@ impl LiteConnectGpuiApp {
                     .child(
                         svg()
                             .path("icons/chevron-right.svg")
-                            .size(px(11.0))
+                            .size(spx(11.0))
                             .text_color(icon_muted()),
                     ),
             );
@@ -3285,22 +4354,63 @@ impl LiteConnectGpuiApp {
         div()
             .flex()
             .flex_col()
-            .gap(px(6.0))
-            .pt(px(48.0))
+            .gap(spx(6.0))
+            .pt(spx(48.0))
             .child(
                 div()
-                    .text_size(px(20.0))
+                    .text_size(spx(20.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(text_primary())
                     .child("AI 会话工作台"),
             )
             .child(
                 div()
-                    .text_size(px(13.0))
+                    .text_size(spx(13.0))
                     .text_color(text_secondary())
                     .child(subtitle),
             )
             .child(grid)
+    }
+
+    fn visible_bg_jobs(&self) -> Vec<&lc_mcp::McpJobSummary> {
+        let target_cids = self.current_ai_host_ids();
+        let active_sid = self
+            .active_session_idx
+            .and_then(|i| self.sessions.get(i))
+            .map(|s| s.session_id.as_str());
+        let mut jobs: Vec<&lc_mcp::McpJobSummary> = self
+            .ai_bg_jobs
+            .iter()
+            .filter(|j| {
+                if let Some(cid) = j.connection_id.as_deref()
+                    && !target_cids.is_empty()
+                {
+                    return target_cids.iter().any(|id| id == cid);
+                }
+                if let Some(sid) = active_sid
+                    && j.session_id == sid
+                {
+                    return true;
+                }
+                j.ai_scope_id.as_deref() == Some(self.ai_active_scope_id.as_str())
+                    || target_cids.is_empty()
+            })
+            .collect();
+        let mut active_count = 0usize;
+        let mut finished_count = 0usize;
+        jobs.retain(|j| {
+            if j.status.is_active() {
+                active_count += 1;
+                true
+            } else if finished_count < 6 {
+                finished_count += 1;
+                true
+            } else {
+                false
+            }
+        });
+        let _ = active_count;
+        jobs
     }
 
     #[allow(clippy::too_many_lines)]
@@ -3310,37 +4420,72 @@ impl LiteConnectGpuiApp {
         bottom_px: f32,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        let is_running = self.ai_active_request_id.is_some();
-        let mut runs: Vec<&AiToolRunItem> = self
-            .ai_messages
-            .iter()
-            .rev()
-            .flat_map(|m| m.tool_runs.iter().rev())
-            .collect();
-        if !is_running && runs.is_empty() {
+        let jobs = self.visible_bg_jobs();
+        if jobs.is_empty() {
             return None;
         }
-        // Keep running tasks at the top, followed by most recent finished tasks.
-        runs.sort_by_key(|r| i32::from(r.status != AiToolRunStatus::Running));
-        runs.truncate(8);
 
-        let running_count = self.ai_running_task_count();
-        let has_error = runs.iter().any(|r| r.is_error);
+        let running_count = jobs
+            .iter()
+            .filter(|j| j.status == lc_mcp::McpJobStatus::Running)
+            .count();
+        let scheduled_count = jobs
+            .iter()
+            .filter(|j| j.status == lc_mcp::McpJobStatus::Scheduled)
+            .count();
+        let has_error = jobs.iter().any(|j| {
+            matches!(
+                j.status,
+                lc_mcp::McpJobStatus::Failed | lc_mcp::McpJobStatus::Timeout
+            )
+        });
+        let is_running = running_count > 0;
+        let is_scheduled_only = !is_running && scheduled_count > 0;
+        let is_dragging = self.ai_task_float_drag.is_some_and(|d| d.active);
+        let tucked_edge = if is_dragging {
+            None
+        } else {
+            self.ai_task_float_tucked
+        };
 
-        let mut container = div()
-            .absolute()
-            .right(px(16.0))
-            .bottom(px(bottom_px))
-            .flex()
-            .flex_col()
-            .items_end()
-            .gap(px(8.0))
-            .occlude()
-            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
-            });
+        let bounds_cell = std::rc::Rc::clone(&self.ai_task_float_bounds);
+        let measured = self.ai_task_float_bounds.get();
+        let cw = f32::from(measured.size.width);
+        let ch = f32::from(measured.size.height);
+        let has_bounds = cw >= 80.0 && ch >= 80.0;
 
-        if self.ai_task_panel_open {
+        let trigger_size = if tucked_edge.is_some() { 28.0_f32 } else { 38.0_f32 };
+        let pad_x = 12.0_f32;
+        let pad_top = 10.0_f32;
+        let (left_px, top_px) = if let Some(drag) = self.ai_task_float_drag.filter(|d| d.active) {
+            (drag.current_left, drag.current_top)
+        } else if has_bounds {
+            let min_x = pad_x;
+            let max_x = (cw - pad_x - trigger_size).max(min_x);
+            let min_y = pad_top;
+            let max_y = (ch - bottom_px - trigger_size).max(min_y);
+            let x = min_x + (max_x - min_x) * self.ai_task_float_x_ratio.clamp(0.0, 1.0);
+            let y = min_y + (max_y - min_y) * self.ai_task_float_y_ratio.clamp(0.0, 1.0);
+            match tucked_edge {
+                Some(crate::app::AiTaskFloatEdge::Left) => (-8.0, y),
+                Some(crate::app::AiTaskFloatEdge::Right) => (cw - trigger_size + 8.0, y),
+                Some(crate::app::AiTaskFloatEdge::Top) => (x, -8.0),
+                Some(crate::app::AiTaskFloatEdge::Bottom) => (x, ch - trigger_size + 8.0),
+                None => (x, y),
+            }
+        } else {
+            (0.0, 0.0)
+        };
+
+        let now_ms = i64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis(),
+        )
+        .unwrap_or(0);
+
+        let popover_el = self.ai_task_panel_open.then(|| {
             let mut body = div()
                 .id(SharedString::from(format!("{id_prefix}-body")))
                 .flex()
@@ -3348,215 +4493,397 @@ impl LiteConnectGpuiApp {
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
-                .p(px(8.0))
-                .gap(px(6.0));
+                .p(spx(8.0))
+                .gap(spx(6.0));
 
-            if is_running && runs.is_empty() {
+            for (idx, job) in jobs.iter().enumerate() {
+                let job_id = job.job_id.clone();
+                let job_id_stop = job.job_id.clone();
+                let is_expanded = self.ai_task_expanded_jobs.contains(&job.job_id);
+                let (dot_color, status_label) = match job.status {
+                    lc_mcp::McpJobStatus::Running => (accent(), "运行中"),
+                    lc_mcp::McpJobStatus::Scheduled => (text_secondary(), "待执行"),
+                    lc_mcp::McpJobStatus::Completed => (success(), "已完成"),
+                    lc_mcp::McpJobStatus::Failed => (danger(), "失败"),
+                    lc_mcp::McpJobStatus::Timeout => (danger(), "超时"),
+                    lc_mcp::McpJobStatus::Cancelled => (text_secondary(), "已取消"),
+                };
+                let timing_text = if job.status == lc_mcp::McpJobStatus::Scheduled {
+                    let rem_secs = job
+                        .due_at
+                        .map_or(0, |d| (d.saturating_sub(now_ms) + 999) / 1000)
+                        .max(0);
+                    format_duration_short(rem_secs, true)
+                } else {
+                    let end = job.finished_at.unwrap_or(now_ms);
+                    let elapsed = (end.saturating_sub(job.started_at) / 1000).max(0);
+                    format_duration_short(elapsed, false)
+                };
+                let cmd_line = job.command.split_whitespace().collect::<Vec<_>>().join(" ");
+                let detail = is_expanded
+                    .then(|| self.ai_task_job_details.get(&job.job_id))
+                    .flatten();
+
                 body = body.child(
                     div()
+                        .id(SharedString::from(format!("{id_prefix}-row-{idx}")))
                         .flex()
-                        .items_center()
-                        .gap(px(8.0))
-                        .px(px(8.0))
-                        .py(px(8.0))
-                        .rounded(px(6.0))
+                        .flex_col()
+                        .gap(spx(4.0))
+                        .p(spx(8.0))
+                        .rounded(spx(6.0))
                         .bg(bg_panel())
                         .border_1()
                         .border_color(border_subtle())
-                        .child(div().size(px(6.0)).rounded_full().bg(accent()))
                         .child(
                             div()
-                                .text_size(px(11.5))
-                                .text_color(text_primary())
-                                .child("AI 正在生成响应…"),
-                        ),
-                );
-            } else {
-                for (r_idx, run) in runs.iter().enumerate() {
-                    let (action_label, hint) = format_tool_run_display(run);
-                    let hint_line = hint.split_whitespace().collect::<Vec<_>>().join(" ");
-                    let (dot_color, status_label) = match run.status {
-                        AiToolRunStatus::Running => (accent(), "执行中"),
-                        AiToolRunStatus::Done => (success(), "完成"),
-                        AiToolRunStatus::Error => (danger(), "失败"),
-                    };
-                    body = body.child(
-                        div()
-                            .id(SharedString::from(format!("{id_prefix}-row-{r_idx}")))
-                            .flex()
-                            .flex_col()
-                            .gap(px(3.0))
-                            .p(px(8.0))
-                            .rounded(px(6.0))
-                            .bg(bg_panel())
-                            .border_1()
-                            .border_color(border_subtle())
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .min_w_0()
-                                    .child(
-                                        div()
-                                            .size(px(6.0))
-                                            .flex_shrink_0()
-                                            .rounded_full()
-                                            .bg(dot_color),
-                                    )
-                                    .when(!run.host_label.is_empty(), |d| {
-                                        d.child(
-                                            div().flex_shrink_0().child(badge_pill(
-                                                run.host_label.clone(),
-                                                text_secondary(),
-                                            )),
-                                        )
-                                    })
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_size(px(11.5))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(text_primary())
-                                            .child(action_label),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .text_size(px(10.5))
-                                            .text_color(dot_color)
-                                            .child(status_label),
-                                    ),
-                            )
-                            .when(!hint_line.is_empty(), |d| {
-                                d.child(
+                                .id(SharedString::from(format!("{id_prefix}-head-{idx}")))
+                                .flex()
+                                .items_center()
+                                .gap(spx(6.0))
+                                .min_w_0()
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if !this.ai_task_expanded_jobs.remove(&job_id) {
+                                        this.ai_task_expanded_jobs.insert(job_id.clone());
+                                        if let Some(d) = this.backend.get_bg_job_detail(&job_id) {
+                                            this.ai_task_job_details.insert(job_id.clone(), d);
+                                        }
+                                    }
+                                    cx.notify();
+                                }))
+                                .child(
                                     div()
-                                        .w_full()
+                                        .size(spx(6.0))
+                                        .flex_shrink_0()
+                                        .rounded_full()
+                                        .bg(dot_color),
+                                )
+                                .when_some(
+                                    job.connection_name
+                                        .as_deref()
+                                        .filter(|s| !s.is_empty()),
+                                    |d, host| {
+                                        d.child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .child(badge_pill(host.to_owned(), text_secondary())),
+                                        )
+                                    },
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
                                         .truncate()
                                         .font_family(metrics::mono_font())
-                                        .text_size(px(10.5))
-                                        .text_color(text_secondary())
-                                        .child(hint_line),
+                                        .text_size(spx(11.0))
+                                        .text_color(text_primary())
+                                        .child(cmd_line),
                                 )
-                            }),
-                    );
-                }
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_size(spx(10.5))
+                                        .text_color(dot_color)
+                                        .child(status_label),
+                                )
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_size(spx(10.0))
+                                        .text_color(text_secondary())
+                                        .child(timing_text),
+                                )
+                                .when(job.status.is_active(), |d| {
+                                    d.child(
+                                        div()
+                                            .id(SharedString::from(format!("{id_prefix}-stop-{idx}")))
+                                            .px(spx(5.0))
+                                            .py(px(1.5))
+                                            .rounded(spx(4.0))
+                                            .border_1()
+                                            .border_color(danger())
+                                            .cursor_pointer()
+                                            .text_size(spx(10.0))
+                                            .text_color(danger())
+                                            .hover(|s| s.bg(bg_hover()))
+                                            .on_mouse_down(
+                                                gpui::MouseButton::Left,
+                                                |_, _, cx| cx.stop_propagation(),
+                                            )
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let _ = this.backend.cancel_bg_job(&job_id_stop);
+                                                cx.notify();
+                                            }))
+                                            .child(if job.status == lc_mcp::McpJobStatus::Scheduled {
+                                                "取消"
+                                            } else {
+                                                "停止"
+                                            }),
+                                    )
+                                }),
+                        )
+                        .when_some(
+                            job.note.as_deref().filter(|s| !s.is_empty()),
+                            |d, note| {
+                                d.child(
+                                    div()
+                                        .text_size(spx(10.5))
+                                        .text_color(text_secondary())
+                                        .truncate()
+                                        .child(note.to_owned()),
+                                )
+                            },
+                        )
+                        .when_some(detail, |d, det| {
+                            let stdout_preview = truncate_chars_simple(det.stdout.trim(), 1200);
+                            let stderr_preview = truncate_chars_simple(det.stderr.trim(), 600);
+                            d.child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(spx(4.0))
+                                    .pt(spx(4.0))
+                                    .border_t_1()
+                                    .border_color(border_subtle())
+                                    .child(
+                                        div()
+                                            .font_family(metrics::mono_font())
+                                            .text_size(spx(10.5))
+                                            .text_color(text_primary())
+                                            .p(spx(6.0))
+                                            .rounded(spx(4.0))
+                                            .bg(bg_primary())
+                                            .child(det.summary.command.clone()),
+                                    )
+                                    .when_some(det.summary.error.as_ref(), |el, err| {
+                                        el.child(
+                                            div()
+                                                .text_size(spx(10.5))
+                                                .text_color(danger())
+                                                .child(err.clone()),
+                                        )
+                                    })
+                                    .when(!stdout_preview.is_empty(), |el| {
+                                        el.child(
+                                            div()
+                                                .font_family(metrics::mono_font())
+                                                .text_size(spx(10.5))
+                                                .text_color(text_secondary())
+                                                .p(spx(6.0))
+                                                .rounded(spx(4.0))
+                                                .bg(bg_primary())
+                                                .child(stdout_preview),
+                                        )
+                                    })
+                                    .when(!stderr_preview.is_empty(), |el| {
+                                        el.child(
+                                            div()
+                                                .font_family(metrics::mono_font())
+                                                .text_size(spx(10.5))
+                                                .text_color(danger())
+                                                .p(spx(6.0))
+                                                .rounded(spx(4.0))
+                                                .bg(bg_primary())
+                                                .child(stderr_preview),
+                                        )
+                                    })
+                                    .when(
+                                        !det.summary.status.is_active()
+                                            && det.stdout.trim().is_empty()
+                                            && det.stderr.trim().is_empty()
+                                            && det.summary.error.is_none(),
+                                        |el| {
+                                            el.child(
+                                                div()
+                                                    .text_size(spx(10.5))
+                                                    .text_color(text_secondary())
+                                                    .child("(无输出)"),
+                                            )
+                                        },
+                                    ),
+                            )
+                        }),
+                );
             }
 
-            let popover = div()
+            let pop_w = if has_bounds {
+                340.0_f32.min((cw - 24.0).max(240.0))
+            } else {
+                340.0
+            };
+            let mut pop = div()
+                .absolute()
                 .flex()
                 .flex_col()
-                .w(px(320.0))
-                .max_h(px(320.0))
-                .rounded(px(10.0))
+                .w(px(pop_w))
+                .max_h(spx(340.0))
+                .rounded(spx(10.0))
                 .bg(bg_secondary())
                 .border_1()
                 .border_color(border_color())
                 .shadow_lg()
                 .overflow_hidden()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .px(px(10.0))
-                        .py(px(8.0))
-                        .border_b_1()
-                        .border_color(border_subtle())
-                        .flex_shrink_0()
-                        .child(
-                            svg()
-                                .path("icons/background-tasks.svg")
-                                .size(px(13.0))
-                                .text_color(if is_running { accent() } else { icon_muted() }),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(text_primary())
-                                .child("后台任务"),
-                        )
-                        .when(running_count > 0, |d| {
-                            d.child(badge_pill(format!("{running_count} 运行中"), accent()))
-                        })
-                        .child(div().flex_1())
-                        .when(is_running, |d| {
-                            d.child(
-                                div()
-                                    .id(SharedString::from(format!("{id_prefix}-stop")))
-                                    .px(px(7.0))
-                                    .py(px(2.0))
-                                    .rounded(px(4.0))
-                                    .border_1()
-                                    .border_color(danger())
-                                    .cursor_pointer()
-                                    .text_size(px(10.5))
-                                    .text_color(danger())
-                                    .hover(|s| s.bg(bg_hover()))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.abort_active_ai_request();
-                                        cx.notify();
-                                    }))
-                                    .child("停止"),
-                            )
-                        })
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("{id_prefix}-close")))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .size(px(20.0))
-                                .rounded(px(4.0))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(bg_hover()))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.ai_task_panel_open = false;
-                                    cx.notify();
-                                }))
-                                .child(
-                                    svg()
-                                        .path("icons/close.svg")
-                                        .size(px(11.0))
-                                        .text_color(text_secondary()),
-                                ),
-                        ),
-                )
-                .child(body);
+                .occlude()
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                });
 
-            container = container.child(popover);
-        }
+            if has_bounds {
+                let align_right = left_px + trigger_size * 0.5 > cw * 0.5;
+                let pop_left = if align_right {
+                    (left_px + trigger_size - pop_w).clamp(12.0, (cw - pop_w - 12.0).max(12.0))
+                } else {
+                    left_px.clamp(12.0, (cw - pop_w - 12.0).max(12.0))
+                };
+                let open_above = top_px + trigger_size >= ch - top_px;
+                pop = pop.left(px(pop_left));
+                if open_above {
+                    pop = pop.bottom(px((ch - top_px + 8.0).max(12.0)));
+                } else {
+                    pop = pop.top(px((top_px + trigger_size + 8.0).min((ch - 120.0).max(12.0))));
+                }
+            } else {
+                pop = pop.right(px(16.0)).bottom(px(bottom_px + 46.0));
+            }
 
-        let trigger = div()
+            pop.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(spx(6.0))
+                    .px(spx(10.0))
+                    .py(spx(8.0))
+                    .border_b_1()
+                    .border_color(border_subtle())
+                    .flex_shrink_0()
+                    .child(
+                        svg()
+                            .path("icons/background-tasks.svg")
+                            .size(spx(13.0))
+                            .text_color(if is_running { accent() } else { icon_muted() }),
+                    )
+                    .child(
+                        div()
+                            .text_size(spx(12.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(text_primary())
+                            .child("后台任务"),
+                    )
+                    .when(running_count > 0, |d| {
+                        d.child(badge_pill(format!("{running_count} 运行中"), accent()))
+                    })
+                    .when(scheduled_count > 0, |d| {
+                        d.child(badge_pill(
+                            format!("{scheduled_count} 待执行"),
+                            text_secondary(),
+                        ))
+                    })
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("{id_prefix}-close")))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(spx(20.0))
+                            .rounded(spx(4.0))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(bg_hover()))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.ai_task_panel_open = false;
+                                cx.notify();
+                            }))
+                            .child(
+                                svg()
+                                    .path("icons/close.svg")
+                                    .size(spx(11.0))
+                                    .text_color(text_secondary()),
+                            ),
+                    ),
+            )
+            .child(body)
+        });
+
+        let badge_count = if running_count > 0 {
+            running_count
+        } else {
+            scheduled_count
+        };
+        let drag_start_left = left_px.max(0.0);
+        let drag_start_top = top_px.max(0.0);
+        let mut trigger = div()
             .id(SharedString::from(format!("{id_prefix}-trigger")))
-            .relative()
+            .absolute()
             .flex()
             .items_center()
-            .gap(px(5.0))
-            .h(px(34.0))
-            .px(px(10.0))
+            .justify_center()
+            .size(spx(trigger_size))
             .rounded_full()
             .bg(bg_secondary())
             .border_1()
             .border_color(if is_running {
                 accent()
+            } else if has_error {
+                danger()
             } else {
                 border_color()
             })
             .shadow_md()
-            .cursor_pointer()
+            .occlude()
+            .cursor(if is_dragging {
+                gpui::CursorStyle::ClosedHand
+            } else {
+                gpui::CursorStyle::OpenHand
+            })
             .hover(|s| s.bg(bg_hover()))
+            .tooltip(make_tooltip(if tucked_edge.is_some() {
+                "后台任务（点击展开，按住拖动可移动位置）"
+            } else {
+                "后台任务（点击查看详情，按住拖动可移动或贴边收起）"
+            }))
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    let cur_bounds = this.ai_task_float_bounds.get();
+                    let w = f32::from(cur_bounds.size.width);
+                    let h = f32::from(cur_bounds.size.height);
+                    let start_l = if w >= 80.0 {
+                        drag_start_left.clamp(0.0, (w - 38.0).max(0.0))
+                    } else {
+                        0.0
+                    };
+                    let start_t = if h >= 80.0 {
+                        drag_start_top.clamp(0.0, (h - 38.0).max(0.0))
+                    } else {
+                        0.0
+                    };
+                    this.ai_task_float_drag = Some(crate::app::AiTaskFloatDrag {
+                        start_mouse: ev.position,
+                        start_left: start_l,
+                        start_top: start_t,
+                        current_left: start_l,
+                        current_top: start_t,
+                        active: false,
+                    });
+                }),
+            )
             .on_click(cx.listener(|this, _, _, cx| {
+                if std::mem::take(&mut this.suppress_next_task_click) {
+                    return;
+                }
+                if this.ai_task_float_tucked.is_some() {
+                    this.ai_task_float_tucked = None;
+                }
                 this.ai_task_panel_open = !this.ai_task_panel_open;
                 cx.notify();
             }))
             .child(
                 svg()
                     .path("icons/background-tasks.svg")
-                    .size(px(15.0))
+                    .size(spx(if tucked_edge.is_some() { 13.0 } else { 16.0 }))
                     .text_color(if is_running {
                         accent()
                     } else if has_error {
@@ -3565,141 +4892,224 @@ impl LiteConnectGpuiApp {
                         text_secondary()
                     }),
             )
-            .when(running_count > 0, |d| {
+            .when(badge_count > 0, |d| {
                 d.child(
                     div()
-                        .min_w(px(16.0))
-                        .h(px(16.0))
-                        .px(px(4.0))
+                        .absolute()
+                        .top(px(-4.0))
+                        .right(px(-4.0))
+                        .min_w(spx(16.0))
+                        .h(spx(16.0))
+                        .px(spx(3.0))
                         .rounded_full()
-                        .bg(accent())
+                        .bg(if is_scheduled_only {
+                            bg_tertiary()
+                        } else {
+                            accent()
+                        })
+                        .border_1()
+                        .border_color(bg_secondary())
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_size(px(10.0))
+                        .text_size(spx(9.5))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(accent_text())
-                        .child(if running_count > 99 {
+                        .text_color(if is_scheduled_only {
+                            text_secondary()
+                        } else {
+                            accent_text()
+                        })
+                        .child(if badge_count > 99 {
                             "99+".to_owned()
                         } else {
-                            running_count.to_string()
+                            badge_count.to_string()
                         }),
+                )
+            })
+            .when(has_error && !is_running, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .bottom(px(0.0))
+                        .left(px(0.0))
+                        .size(spx(8.0))
+                        .rounded_full()
+                        .bg(danger())
+                        .border_1()
+                        .border_color(bg_secondary()),
                 )
             });
 
-        Some(container.child(trigger).into_any_element())
+        if has_bounds {
+            trigger = trigger.left(px(left_px)).top(px(top_px));
+        } else {
+            trigger = trigger.right(px(16.0)).bottom(px(bottom_px));
+        }
+
+        let bounds_probe = gpui::canvas(
+            move |bounds, _, _| {
+                if f32::from(bounds.size.width) > 0.0 && f32::from(bounds.size.height) > 0.0 {
+                    bounds_cell.set(bounds);
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0();
+
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .child(bounds_probe)
+                .children(popover_el)
+                .child(trigger)
+                .into_any_element(),
+        )
     }
 
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn render_ai_drawer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let header = self.render_ai_header(cx);
-        let threads_card = self.ai_show_threads.then(|| {
-            div()
-                .px(px(12.0))
-                .pt(px(8.0))
-                .child(self.render_ai_threads_panel(cx))
-                .into_any_element()
-        });
-        let config_card = self.ai_show_config.then(|| {
-            div()
-                .px(px(12.0))
-                .pt(px(8.0))
-                .child(self.render_ai_config_panel(cx))
-                .into_any_element()
-        });
+        let threads_card = self
+            .ai_show_threads
+            .then(|| self.render_ai_threads_panel(cx).into_any_element());
+        let config_card = self
+            .ai_show_config
+            .then(|| self.render_ai_config_panel(cx).into_any_element());
 
         let total_msgs = self.ai_messages.len();
-        let start_idx = total_msgs.saturating_sub(self.ai_messages_limit);
-
-        let mut inner = div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .px(px(14.0))
-            .py(px(12.0))
-            .gap(px(14.0));
-
-        if total_msgs == 0 {
-            inner = inner.child(Self::render_ai_empty_state(cx));
-        } else {
-            if start_idx > 0 {
-                inner = inner.child(
-                    div()
-                        .flex()
-                        .justify_center()
-                        .child(
-                            div()
-                                .id("ai-drawer-load-more-msgs")
-                                .px(px(10.0))
-                                .py(px(4.0))
-                                .rounded_full()
-                                .bg(bg_panel())
-                                .border_1()
-                                .border_color(border_subtle())
-                                .cursor_pointer()
-                                .hover(|s| s.bg(bg_hover()).border_color(border_color()))
-                                .text_size(px(11.0))
-                                .text_color(text_secondary())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.ai_messages_limit += 30;
-                                    cx.notify();
-                                }))
-                                .child(format!("加载更早的 {start_idx} 条消息")),
-                        ),
-                );
-            }
-            for (idx, msg) in self.ai_messages.iter().enumerate().skip(start_idx) {
-                let is_last = idx + 1 == total_msgs;
-                inner = inner.child(self.render_ai_ws_message(idx, msg, is_last, true, cx));
+        if self.ai_drawer_list.item_count() != total_msgs {
+            self.ai_drawer_list.reset(total_msgs);
+            if total_msgs > 0 {
+                self.ai_drawer_list.set_follow_mode(gpui::FollowMode::Tail);
+                self.ai_drawer_list.scroll_to_end();
             }
         }
 
-        let scroll_btn = self.render_ai_scroll_to_bottom("ai-drawer-scroll-bottom", cx);
+        let scroll_btn = self.render_ai_scroll_to_bottom(
+            "ai-drawer-scroll-bottom",
+            self.ai_drawer_list.clone(),
+            cx,
+        );
         let float_bottom = if scroll_btn.is_some() { 52.0 } else { 14.0 };
-        let msg_area = div()
-            .relative()
-            .flex()
+        let msg_area = if total_msgs == 0 {
+            div()
+                .relative()
+                .flex()
+                .flex_1()
+                .w_full()
+                .min_h_0()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .w_full()
+                        .h_full()
+                        .px(spx(14.0))
+                        .py(spx(12.0))
+                        .child(Self::render_ai_empty_state(cx)),
+                )
+                .when_some(
+                    self.render_ai_background_task_float("ai-drawer-task", float_bottom, cx),
+                    gpui::ParentElement::child,
+                )
+        } else {
+            let drawer_list = gpui::list(
+                self.ai_drawer_list.clone(),
+                cx.processor(|this, idx, _window, cx| {
+                    let Some(msg) = this.ai_messages.get(idx) else {
+                        return div().into_any_element();
+                    };
+                    let is_last = idx + 1 == this.ai_messages.len();
+                    div()
+                        .w_full()
+                        .px(spx(14.0))
+                        .when(idx == 0, |d| d.pt(spx(12.0)))
+                        .pb(spx(14.0))
+                        .child(this.render_ai_ws_message(idx, msg, is_last, true, cx))
+                        .into_any_element()
+                }),
+            )
             .flex_1()
             .w_full()
-            .min_h_0()
-            .child(
-                div()
-                    .id("ai-messages-scroll")
-                    .track_scroll(&self.ai_messages_scroll)
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .w_full()
-                    .h_full()
-                    .overflow_y_scroll()
-                    .child(inner),
-            )
-            .child(crate::ui::vertical_scrollbar(
-                "ai-drawer-messages-sb",
-                self.ai_messages_scroll.clone(),
-            ))
-            .when_some(scroll_btn, gpui::ParentElement::child)
-            .when_some(
-                self.render_ai_background_task_float("ai-drawer-task", float_bottom, cx),
-                gpui::ParentElement::child,
-            );
+            .h_full();
+            div()
+                .relative()
+                .flex()
+                .flex_1()
+                .w_full()
+                .min_h_0()
+                .child(drawer_list)
+                .child(crate::ui::list_vertical_scrollbar(
+                    "ai-drawer-messages-sb",
+                    self.ai_drawer_list.clone(),
+                ))
+                .when_some(scroll_btn, gpui::ParentElement::child)
+                .when_some(
+                    self.render_ai_background_task_float("ai-drawer-task", float_bottom, cx),
+                    gpui::ParentElement::child,
+                )
+        };
 
         let composer = div()
             .flex_shrink_0()
-            .px(px(12.0))
-            .pt(px(6.0))
-            .pb(px(12.0))
+            .px(spx(12.0))
+            .pt(spx(6.0))
+            .pb(spx(12.0))
             .child(self.render_ai_ws_composer(true, cx));
 
-        div()
+        let mut drawer = div()
+            .relative()
             .flex()
             .flex_col()
             .size_full()
             .bg(bg_primary())
             .child(header)
-            .children(threads_card)
-            .children(config_card)
             .child(msg_area)
-            .child(composer)
+            .child(composer);
+
+        if let Some(popover_body) = threads_card.or(config_card) {
+            drawer = drawer
+                .child(
+                    div()
+                        .id("ai-drawer-popover-backdrop")
+                        .absolute()
+                        .inset_0()
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.ai_show_threads = false;
+                                this.ai_show_config = false;
+                                cx.notify();
+                            }),
+                        )
+                        .on_mouse_down(
+                            gpui::MouseButton::Right,
+                            cx.listener(|this, _, _, cx| {
+                                this.ai_show_threads = false;
+                                this.ai_show_config = false;
+                                cx.notify();
+                            }),
+                        ),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(44.0))
+                        .left(px(10.0))
+                        .right(px(10.0))
+                        .rounded(spx(8.0))
+                        .shadow_lg()
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .child(popover_body),
+                );
+        }
+
+        drawer
     }
 
     fn render_ai_model_badge(
@@ -3717,11 +5127,11 @@ impl LiteConnectGpuiApp {
             .id("ai-model-badge")
             .flex()
             .items_center()
-            .gap(px(4.5))
-            .max_w(px(if compact { 126.0 } else { 190.0 }))
-            .px(px(6.0))
-            .py(px(3.0))
-            .rounded(px(6.0))
+            .gap(spx(4.5))
+            .max_w(spx(if compact { 126.0 } else { 190.0 }))
+            .px(spx(6.0))
+            .py(spx(3.0))
+            .rounded(spx(6.0))
             .when(self.ai_show_model_picker, |d| d.bg(bg_active_pill()))
             .hover(|s| s.bg(bg_hover()))
             .cursor_pointer()
@@ -3738,7 +5148,7 @@ impl LiteConnectGpuiApp {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .truncate()
-                    .text_size(px(12.0))
+                    .text_size(spx(12.0))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(if self.ai_show_model_picker {
                         accent()
@@ -3750,7 +5160,7 @@ impl LiteConnectGpuiApp {
             .child(
                 svg()
                     .path("icons/chevron-down.svg")
-                    .size(px(10.5))
+                    .size(spx(10.5))
                     .flex_shrink_0()
                     .text_color(if self.ai_show_model_picker {
                         accent()
@@ -3778,10 +5188,10 @@ impl LiteConnectGpuiApp {
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(8.0))
-            .h(px(44.0))
+            .gap(spx(8.0))
+            .h(spx(44.0))
             .flex_shrink_0()
-            .px(px(14.0))
+            .px(spx(14.0))
             .bg(bg_secondary())
             .border_b_1()
             .border_color(border_subtle())
@@ -3789,7 +5199,7 @@ impl LiteConnectGpuiApp {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(5.0))
+                    .gap(spx(5.0))
                     .flex_1()
                     .min_w_0()
                     .child(
@@ -3814,7 +5224,7 @@ impl LiteConnectGpuiApp {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(12.5))
+                            .text_size(spx(12.5))
                             .text_color(text_primary())
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(title),
@@ -3828,15 +5238,15 @@ impl LiteConnectGpuiApp {
         div()
             .flex()
             .items_center()
-            .gap(px(3.0))
+            .gap(spx(3.0))
             .child(
                 div()
                     .id("ai-new-thread")
                     .flex()
                     .items_center()
                     .justify_center()
-                    .size(px(24.0))
-                    .rounded(px(5.0))
+                    .size(spx(24.0))
+                    .rounded(spx(5.0))
                     .cursor_pointer()
                     .hover(|s| s.bg(bg_hover()))
                     .tooltip(crate::ui::make_tooltip("新对话"))
@@ -3849,7 +5259,7 @@ impl LiteConnectGpuiApp {
                     .child(
                         svg()
                             .path("icons/plus.svg")
-                            .size(px(15.0))
+                            .size(spx(15.0))
                             .text_color(icon_muted()),
                     ),
             )
@@ -3859,8 +5269,8 @@ impl LiteConnectGpuiApp {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .size(px(24.0))
-                    .rounded(px(5.0))
+                    .size(spx(24.0))
+                    .rounded(spx(5.0))
                     .cursor_pointer()
                     .hover(|s| s.bg(bg_hover()))
                     .tooltip(crate::ui::make_tooltip("历史对话"))
@@ -3873,7 +5283,7 @@ impl LiteConnectGpuiApp {
                         }
                         cx.notify();
                     }))
-                    .child(svg().path("icons/history.svg").size(px(14.0)).text_color(
+                    .child(svg().path("icons/history.svg").size(spx(14.0)).text_color(
                         if self.ai_show_threads {
                             accent()
                         } else {
@@ -3916,6 +5326,7 @@ impl LiteConnectGpuiApp {
                 .tooltip(crate::ui::make_tooltip("清空当前对话"))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.ai_messages.clear();
+                    this.sync_ai_lists_reset(false);
                     this.ai_confirm_exec_key = None;
                     this.persist_ai_history();
                     "已清空当前对话".clone_into(&mut this.status_line);
@@ -3962,10 +5373,10 @@ impl LiteConnectGpuiApp {
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(6.0))
-            .px(px(7.0))
-            .py(px(5.0))
-            .rounded(px(5.0))
+            .gap(spx(6.0))
+            .px(spx(7.0))
+            .py(spx(5.0))
+            .rounded(spx(5.0))
             .cursor_pointer()
             .bg(if is_active {
                 bg_active_pill()
@@ -3987,7 +5398,7 @@ impl LiteConnectGpuiApp {
                     .min_w_0()
                     .overflow_hidden()
                     .whitespace_nowrap()
-                    .text_size(px(11.0))
+                    .text_size(spx(11.0))
                     .text_color(if is_active {
                         text_primary()
                     } else {
@@ -4001,11 +5412,11 @@ impl LiteConnectGpuiApp {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .size(px(18.0))
-                    .rounded(px(4.0))
+                    .size(spx(18.0))
+                    .rounded(spx(4.0))
                     .cursor_pointer()
                     .hover(|s| s.bg(bg_tertiary()))
-                    .text_size(px(11.0))
+                    .text_size(spx(11.0))
                     .text_color(text_secondary())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
@@ -4022,15 +5433,15 @@ impl LiteConnectGpuiApp {
             .id("ai-threads-list")
             .flex()
             .flex_col()
-            .gap(px(3.0))
-            .max_h(px(180.0))
+            .gap(spx(3.0))
+            .max_h(spx(180.0))
             .overflow_y_scroll();
 
         if self.ai_threads.is_empty() {
             rows = rows.child(
                 div()
-                    .py(px(6.0))
-                    .text_size(px(11.0))
+                    .py(spx(6.0))
+                    .text_size(spx(11.0))
                     .text_color(text_secondary())
                     .child("暂无历史对话"),
             );
@@ -4045,11 +5456,10 @@ impl LiteConnectGpuiApp {
         div()
             .flex()
             .flex_col()
-            .gap(px(6.0))
-            .my(px(8.0))
-            .p(px(9.0))
-            .rounded(px(8.0))
-            .bg(bg_primary())
+            .gap(spx(6.0))
+            .p(spx(9.0))
+            .rounded(spx(8.0))
+            .bg(bg_panel())
             .border_1()
             .border_color(border_color())
             .child(
@@ -4059,15 +5469,15 @@ impl LiteConnectGpuiApp {
                     .justify_between()
                     .child(
                         div()
-                            .text_size(px(11.0))
+                            .text_size(spx(11.0))
                             .text_color(text_secondary())
                             .child("历史对话"),
                     )
                     .child(
                         pill_btn("ai-threads-new-btn", "+ 新建对话", false)
-                            .px(px(6.0))
+                            .px(spx(6.0))
                             .py(px(2.0))
-                            .text_size(px(10.5))
+                            .text_size(spx(10.5))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.new_ai_thread();
                                 this.ai_show_threads = false;
@@ -4097,9 +5507,9 @@ impl LiteConnectGpuiApp {
 
         let mut proto_section = div().flex().flex_col().child(
             div()
-                .px(px(12.0))
-                .py(px(4.0))
-                .text_size(px(10.5))
+                .px(spx(12.0))
+                .py(spx(4.0))
+                .text_size(spx(10.5))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(text_secondary())
                 .child("本会话接口"),
@@ -4112,9 +5522,9 @@ impl LiteConnectGpuiApp {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(8.0))
-                    .px(px(12.0))
-                    .py(px(6.0))
+                    .gap(spx(8.0))
+                    .px(spx(12.0))
+                    .py(spx(6.0))
                     .cursor_pointer()
                     .hover(|s| s.bg(bg_hover()))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -4134,7 +5544,7 @@ impl LiteConnectGpuiApp {
                     .child(
                         div()
                             .font_family(metrics::mono_font())
-                            .text_size(px(12.0))
+                            .text_size(spx(12.0))
                             .text_color(text_primary())
                             .child(label),
                     )
@@ -4142,7 +5552,7 @@ impl LiteConnectGpuiApp {
                         d.child(
                             svg()
                                 .path("icons/check.svg")
-                                .size(px(13.0))
+                                .size(spx(13.0))
                                 .flex_shrink_0()
                                 .text_color(text_primary()),
                         )
@@ -4168,16 +5578,16 @@ impl LiteConnectGpuiApp {
                 }
                 if !first_group {
                     models_scroll = models_scroll.child(
-                        div().h(px(1.0)).mx(px(8.0)).my(px(4.0)).bg(border_subtle()),
+                        div().h(px(1.0)).mx(spx(8.0)).my(spx(4.0)).bg(border_subtle()),
                     );
                 }
                 first_group = false;
                 models_scroll = models_scroll.child(
                     div()
-                        .px(px(12.0))
-                        .pt(px(4.0))
-                        .pb(px(3.0))
-                        .text_size(px(10.5))
+                        .px(spx(12.0))
+                        .pt(spx(4.0))
+                        .pb(spx(3.0))
+                        .text_size(spx(10.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(text_secondary())
                         .child(group.name.clone()),
@@ -4194,9 +5604,9 @@ impl LiteConnectGpuiApp {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .gap(px(8.0))
-                            .px(px(12.0))
-                            .py(px(6.0))
+                            .gap(spx(8.0))
+                            .px(spx(12.0))
+                            .py(spx(6.0))
                             .cursor_pointer()
                             .hover(|s| s.bg(bg_hover()))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -4230,7 +5640,7 @@ impl LiteConnectGpuiApp {
                                     .min_w_0()
                                     .truncate()
                                     .font_family(metrics::mono_font())
-                                    .text_size(px(12.0))
+                                    .text_size(spx(12.0))
                                     .text_color(text_primary())
                                     .child(model.clone()),
                             )
@@ -4238,7 +5648,7 @@ impl LiteConnectGpuiApp {
                                 d.child(
                                     svg()
                                         .path("icons/check.svg")
-                                        .size(px(13.0))
+                                        .size(spx(13.0))
                                         .flex_shrink_0()
                                         .text_color(text_primary()),
                                 )
@@ -4249,10 +5659,10 @@ impl LiteConnectGpuiApp {
         } else if !self.ai_discovered_models.is_empty() {
             models_scroll = models_scroll.child(
                 div()
-                    .px(px(12.0))
-                    .pt(px(4.0))
-                    .pb(px(3.0))
-                    .text_size(px(10.5))
+                    .px(spx(12.0))
+                    .pt(spx(4.0))
+                    .pb(spx(3.0))
+                    .text_size(spx(10.5))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(text_secondary())
                     .child("可用模型"),
@@ -4266,9 +5676,9 @@ impl LiteConnectGpuiApp {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(px(8.0))
-                        .px(px(12.0))
-                        .py(px(6.0))
+                        .gap(spx(8.0))
+                        .px(spx(12.0))
+                        .py(spx(6.0))
                         .cursor_pointer()
                         .hover(|s| s.bg(bg_hover()))
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -4293,7 +5703,7 @@ impl LiteConnectGpuiApp {
                                 .min_w_0()
                                 .truncate()
                                 .font_family(metrics::mono_font())
-                                .text_size(px(12.0))
+                                .text_size(spx(12.0))
                                 .text_color(text_primary())
                                 .child(model.clone()),
                         )
@@ -4301,7 +5711,7 @@ impl LiteConnectGpuiApp {
                             d.child(
                                 svg()
                                     .path("icons/check.svg")
-                                    .size(px(13.0))
+                                    .size(spx(13.0))
                                     .flex_shrink_0()
                                     .text_color(text_primary()),
                             )
@@ -4311,9 +5721,9 @@ impl LiteConnectGpuiApp {
         } else {
             models_scroll = models_scroll.child(
                 div()
-                    .px(px(12.0))
-                    .py(px(8.0))
-                    .text_size(px(11.0))
+                    .px(spx(12.0))
+                    .py(spx(8.0))
+                    .text_size(spx(11.0))
                     .text_color(text_secondary())
                     .child("暂无模型列表，点击下方拉取或设置"),
             );
@@ -4322,38 +5732,38 @@ impl LiteConnectGpuiApp {
         div()
             .flex()
             .flex_col()
-            .w(px(240.0))
-            .max_h(px(360.0))
-            .py(px(6.0))
-            .rounded(px(12.0))
+            .w(spx(240.0))
+            .max_h(spx(360.0))
+            .py(spx(6.0))
+            .rounded(spx(12.0))
             .bg(bg_primary())
             .border_1()
             .border_color(border_color())
             .shadow_lg()
             .overflow_hidden()
             .child(proto_section)
-            .child(div().h(px(1.0)).mx(px(8.0)).my(px(4.0)).bg(border_subtle()))
+            .child(div().h(px(1.0)).mx(spx(8.0)).my(spx(4.0)).bg(border_subtle()))
             .child(models_scroll)
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .px(px(10.0))
-                    .pt(px(6.0))
-                    .mt(px(4.0))
+                    .px(spx(10.0))
+                    .pt(spx(6.0))
+                    .mt(spx(4.0))
                     .border_t_1()
                     .border_color(border_subtle())
                     .flex_shrink_0()
                     .child(
                         div()
                             .id("ai-picker-refresh-models")
-                            .px(px(6.0))
-                            .py(px(3.0))
-                            .rounded(px(5.0))
+                            .px(spx(6.0))
+                            .py(spx(3.0))
+                            .rounded(spx(5.0))
                             .cursor_pointer()
                             .hover(|s| s.bg(bg_hover()).text_color(text_primary()))
-                            .text_size(px(11.0))
+                            .text_size(spx(11.0))
                             .text_color(text_secondary())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 "正在拉取模型列表…".clone_into(&mut this.status_line);
@@ -4365,12 +5775,12 @@ impl LiteConnectGpuiApp {
                     .child(
                         div()
                             .id("ai-picker-open-cfg")
-                            .px(px(6.0))
-                            .py(px(3.0))
-                            .rounded(px(5.0))
+                            .px(spx(6.0))
+                            .py(spx(3.0))
+                            .rounded(spx(5.0))
                             .cursor_pointer()
                             .hover(|s| s.bg(bg_hover()).text_color(text_primary()))
-                            .text_size(px(11.0))
+                            .text_size(spx(11.0))
                             .text_color(text_secondary())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.ai_show_model_picker = false;
@@ -4383,17 +5793,17 @@ impl LiteConnectGpuiApp {
     }
 
     fn render_ai_empty_state(cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let mut actions = div().flex().flex_col().gap(px(2.0)).pt(px(10.0));
+        let mut actions = div().flex().flex_col().gap(px(2.0)).pt(spx(10.0));
         for (idx, &(icon, label, prompt)) in QUICK_PROMPTS.iter().enumerate() {
             actions = actions.child(
                 div()
                     .id(("ai-quick-prompt", idx))
                     .flex()
                     .items_center()
-                    .gap(px(10.0))
-                    .px(px(9.0))
-                    .h(px(36.0))
-                    .rounded(px(metrics::RADIUS))
+                    .gap(spx(10.0))
+                    .px(spx(9.0))
+                    .h(spx(36.0))
+                    .rounded(spx(metrics::RADIUS))
                     .cursor_pointer()
                     .hover(|s| s.bg(bg_hover()))
                     .tooltip(crate::ui::make_tooltip(prompt))
@@ -4401,18 +5811,18 @@ impl LiteConnectGpuiApp {
                         this.send_quick_ai_prompt(prompt);
                         cx.notify();
                     }))
-                    .child(svg().path(icon).size(px(15.0)).text_color(accent()))
+                    .child(svg().path(icon).size(spx(15.0)).text_color(accent()))
                     .child(
                         div()
                             .flex_1()
-                            .text_size(px(metrics::BODY))
+                            .text_size(spx(metrics::BODY))
                             .text_color(text_primary())
                             .child(label),
                     )
                     .child(
                         svg()
                             .path("icons/chevron-right.svg")
-                            .size(px(11.0))
+                            .size(spx(11.0))
                             .text_color(icon_muted()),
                     ),
             );
@@ -4420,21 +5830,21 @@ impl LiteConnectGpuiApp {
         div()
             .flex()
             .flex_col()
-            .gap(px(6.0))
-            .pt(px(32.0))
-            .px(px(6.0))
+            .gap(spx(6.0))
+            .pt(spx(32.0))
+            .px(spx(6.0))
             .child(
                 div()
-                    .px(px(9.0))
-                    .text_size(px(17.0))
+                    .px(spx(9.0))
+                    .text_size(spx(17.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(text_primary())
                     .child("需要排查什么？"),
             )
             .child(
                 div()
-                    .px(px(9.0))
-                    .text_size(px(12.0))
+                    .px(spx(9.0))
+                    .text_size(spx(12.0))
                     .text_color(text_secondary())
                     .child("选择一项开始，或在下方输入问题。"),
             )
@@ -4457,19 +5867,19 @@ impl LiteConnectGpuiApp {
         div()
             .flex()
             .items_center()
-            .gap(px(4.0))
+            .gap(spx(4.0))
             .child(
                 div()
                     .id(SharedString::from(format!(
                         "ai-cb-copy-{msg_idx}-{block_idx}"
                     )))
-                    .px(px(5.0))
+                    .px(spx(5.0))
                     .py(px(1.5))
-                    .rounded(px(4.0))
+                    .rounded(spx(4.0))
                     .bg(bg_primary())
                     .hover(|s| s.bg(bg_hover()))
                     .cursor_pointer()
-                    .text_size(px(10.0))
+                    .text_size(spx(10.0))
                     .text_color(text_secondary())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(code_copy.clone()));
@@ -4484,13 +5894,13 @@ impl LiteConnectGpuiApp {
                     .id(SharedString::from(format!(
                         "ai-cb-insert-{msg_idx}-{block_idx}"
                     )))
-                    .px(px(5.0))
+                    .px(spx(5.0))
                     .py(px(1.5))
-                    .rounded(px(4.0))
+                    .rounded(spx(4.0))
                     .bg(bg_primary())
                     .hover(|s| s.bg(bg_hover()))
                     .cursor_pointer()
-                    .text_size(px(10.0))
+                    .text_size(spx(10.0))
                     .text_color(text_primary())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let trimmed = code_insert.trim_end_matches(['\r', '\n']);
@@ -4514,13 +5924,13 @@ impl LiteConnectGpuiApp {
                     .id(SharedString::from(format!(
                         "ai-cb-exec-{msg_idx}-{block_idx}"
                     )))
-                    .px(px(5.0))
+                    .px(spx(5.0))
                     .py(px(1.5))
-                    .rounded(px(4.0))
+                    .rounded(spx(4.0))
                     .bg(if confirming { danger() } else { accent() })
                     .hover(move |s| s.bg(if confirming { danger() } else { accent_hover() }))
                     .cursor_pointer()
-                    .text_size(px(10.0))
+                    .text_size(spx(10.0))
                     .text_color(accent_text())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if this.ai_confirm_exec_key.as_deref() == Some(block_key.as_str()) {
@@ -4566,7 +5976,7 @@ impl LiteConnectGpuiApp {
         div()
             .flex()
             .flex_col()
-            .rounded(px(8.0))
+            .rounded(spx(8.0))
             .bg(bg_secondary())
             .border_1()
             .border_color(border_subtle())
@@ -4576,16 +5986,16 @@ impl LiteConnectGpuiApp {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(6.0))
-                    .px(px(10.0))
-                    .py(px(5.0))
+                    .gap(spx(6.0))
+                    .px(spx(10.0))
+                    .py(spx(5.0))
                     .bg(bg_panel())
                     .border_b_1()
                     .border_color(border_subtle())
                     .child(
                         div()
                             .font_family(metrics::mono_font())
-                            .text_size(px(10.5))
+                            .text_size(spx(10.5))
                             .text_color(text_secondary())
                             .child(lang_label),
                     )
@@ -4593,18 +6003,23 @@ impl LiteConnectGpuiApp {
             )
             .child(
                 div()
-                    .px(px(12.0))
-                    .py(px(9.0))
+                    .px(spx(10.0))
+                    .py(spx(7.0))
                     .font_family(metrics::mono_font())
-                    .text_size(px(11.5))
-                    .line_height(px(18.0))
+                    .text_size(spx(11.5))
+                    .line_height(spx(17.5))
                     .text_color(text_primary())
-                    .child(code_display),
+                    .child(self.render_selectable_styled_text(
+                        ai_sel_key(msg_idx as u64, block_idx as u64, 99),
+                        SharedString::from(code_display),
+                        Vec::new(),
+                        cx,
+                    )),
             )
     }
 
     fn render_ai_config_panel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let mut proto_row = div().flex().gap(px(4.0));
+        let mut proto_row = div().flex().gap(spx(4.0));
         for (proto, label) in [
             (AiProtocol::OpenAiChat, "OpenAI"),
             (AiProtocol::OpenAiResponses, "Responses"),
@@ -4617,10 +6032,10 @@ impl LiteConnectGpuiApp {
                     label,
                     active,
                 )
-                .px(px(7.0))
-                .py(px(3.0))
-                .rounded(px(5.0))
-                .text_size(px(10.5))
+                .px(spx(7.0))
+                .py(spx(3.0))
+                .rounded(spx(5.0))
+                .text_size(spx(10.5))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.ai_profile.protocol = proto;
                     cx.notify();
@@ -4628,16 +6043,16 @@ impl LiteConnectGpuiApp {
             );
         }
 
-        let mut model_chips = div().flex().flex_wrap().gap(px(4.0));
+        let mut model_chips = div().flex().flex_wrap().gap(spx(4.0));
         for (i, m) in self.ai_discovered_models.iter().enumerate() {
             let model_id = m.clone();
             let active = self.ai_profile.model == *m;
             model_chips = model_chips.child(
                 chip_pill(("ai-model-chip", i), m.clone(), active)
-                    .px(px(6.0))
+                    .px(spx(6.0))
                     .py(px(2.0))
-                    .rounded(px(4.0))
-                    .text_size(px(10.0))
+                    .rounded(spx(4.0))
+                    .text_size(spx(10.0))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.ai_profile.model.clone_from(&model_id);
                         cx.notify();
@@ -4648,11 +6063,10 @@ impl LiteConnectGpuiApp {
         div()
             .flex()
             .flex_col()
-            .gap(px(6.0))
-            .my(px(8.0))
-            .p(px(9.0))
-            .rounded(px(8.0))
-            .bg(bg_primary())
+            .gap(spx(6.0))
+            .p(spx(10.0))
+            .rounded(spx(8.0))
+            .bg(bg_panel())
             .border_1()
             .border_color(border_color())
             .child(proto_row)
@@ -4680,7 +6094,7 @@ impl LiteConnectGpuiApp {
             .child(
                 div()
                     .flex()
-                    .gap(px(5.0))
+                    .gap(spx(5.0))
                     .child(
                         pill_btn("ai-fetch-models", "拉取模型", false).on_click(cx.listener(
                             |this, _, _, cx| {
@@ -4729,12 +6143,12 @@ impl LiteConnectGpuiApp {
         div()
             .flex()
             .items_center()
-            .gap(px(6.0))
+            .gap(spx(6.0))
             .child(
                 div()
-                    .w(px(64.0))
+                    .w(spx(64.0))
                     .flex_shrink_0()
-                    .text_size(px(12.0))
+                    .text_size(spx(12.0))
                     .text_color(text_secondary())
                     .child("密钥"),
             )
@@ -4742,13 +6156,13 @@ impl LiteConnectGpuiApp {
             .child(
                 div()
                     .id("ai-toggle-key-reveal")
-                    .px(px(6.0))
-                    .py(px(3.0))
-                    .rounded(px(5.0))
+                    .px(spx(6.0))
+                    .py(spx(3.0))
+                    .rounded(spx(5.0))
                     .bg(bg_tertiary())
                     .hover(|s| s.bg(bg_hover()))
                     .cursor_pointer()
-                    .text_size(px(10.5))
+                    .text_size(spx(10.5))
                     .text_color(text_secondary())
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.ai_reveal_key = !this.ai_reveal_key;
@@ -5021,5 +6435,90 @@ mod tests {
         msg.expanded_steps.remove(&step_key);
         assert!(msg.expanded_segments.contains(&group_key));
         assert!(!msg.expanded_steps.contains(&step_key));
+    }
+
+    #[test]
+    fn cached_rich_markdown_reuses_parsed_arc_and_preserves_spans() {
+        use super::{CachedRichMdBlock, InlineSpanKind, cached_rich_markdown};
+        use std::sync::Arc;
+
+        let src = "## 标题 **加粗**\n\n段落含 `code` 与 [链接](https://example.com)\n\n```sql\nSELECT 1;\n```";
+        let first = cached_rich_markdown(src);
+        let second = cached_rich_markdown(src);
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(first.len(), 3);
+        assert!(matches!(
+            &first[0],
+            CachedRichMdBlock::Heading { level: 2, inline }
+            if inline.plain.as_ref() == "标题 加粗"
+                && inline.spans.iter().any(|(_, k)| *k == InlineSpanKind::Bold)
+        ));
+        assert!(matches!(
+            &first[1],
+            CachedRichMdBlock::Paragraph(inline)
+            if inline.spans.iter().any(|(_, k)| *k == InlineSpanKind::Code)
+                && inline.spans.iter().any(|(_, k)| *k == InlineSpanKind::Link)
+        ));
+        assert!(matches!(
+            &first[2],
+            CachedRichMdBlock::Code { lang, code }
+            if lang == "sql" && code == "SELECT 1;"
+        ));
+    }
+
+    #[test]
+    fn merges_selection_highlight_without_overlaps() {
+        use super::merge_selection_highlight;
+        use gpui::{HighlightStyle, Hsla};
+
+        let sel_bg = Hsla::from(gpui::rgb(0x3366_ff));
+        let base_style = HighlightStyle {
+            font_weight: Some(gpui::FontWeight::SEMIBOLD),
+            ..Default::default()
+        };
+        let merged = merge_selection_highlight(
+            vec![(2..6, base_style), (8..12, base_style)],
+            Some(4..10),
+            sel_bg,
+        );
+        // Expected: [2..4 base], [4..6 base+sel], [6..8 sel], [8..10 base+sel], [10..12 base]
+        assert_eq!(merged.len(), 5);
+        assert_eq!(merged[0].0, 2..4);
+        assert!(merged[0].1.background_color.is_none());
+        assert_eq!(merged[1].0, 4..6);
+        assert_eq!(merged[1].1.background_color, Some(sel_bg));
+        assert_eq!(merged[1].1.font_weight, Some(gpui::FontWeight::SEMIBOLD));
+        assert_eq!(merged[2].0, 6..8);
+        assert_eq!(merged[2].1.background_color, Some(sel_bg));
+        assert_eq!(merged[3].0, 8..10);
+        assert_eq!(merged[3].1.background_color, Some(sel_bg));
+        assert_eq!(merged[4].0, 10..12);
+        assert!(merged[4].1.background_color.is_none());
+
+        // Selection completely before base span
+        let before = merge_selection_highlight(vec![(5..8, base_style)], Some(1..3), sel_bg);
+        assert_eq!(before.len(), 2);
+        assert_eq!(before[0].0, 1..3);
+        assert_eq!(before[1].0, 5..8);
+    }
+
+    #[test]
+    fn word_bounds_handles_ascii_and_unicode() {
+        use super::word_bounds_at;
+        let text = "hello world 你好";
+        assert_eq!(&text[word_bounds_at(text, 2)], "hello");
+        assert_eq!(&text[word_bounds_at(text, 7)], "world");
+        let zh_start = text.find('你').unwrap_or(0);
+        assert_eq!(&text[word_bounds_at(text, zh_start)], "你好");
+    }
+
+    #[test]
+    fn formats_compact_token_counts() {
+        use super::LiteConnectGpuiApp;
+        assert_eq!(LiteConnectGpuiApp::format_compact_tokens(512), "512");
+        assert_eq!(LiteConnectGpuiApp::format_compact_tokens(4401), "4.4k");
+        assert_eq!(LiteConnectGpuiApp::format_compact_tokens(2000), "2k");
+        assert_eq!(LiteConnectGpuiApp::format_compact_tokens(555_123), "555k");
+        assert_eq!(LiteConnectGpuiApp::format_compact_tokens(1_200_000), "1.2M");
     }
 }

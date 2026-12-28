@@ -14,12 +14,15 @@ dirs = { workspace = true }
 gpui = { workspace = true }
 gpui_platform = { workspace = true }
 lc-ai = { workspace = true }
+lc-backend = { workspace = true }
 lc-db = { workspace = true }
+lc-dnd = { workspace = true }
 lc-docker = { workspace = true }
 lc-mcp = { workspace = true }
 lc-protocol = { workspace = true }
 lc-ssh = { workspace = true }
 lc-store = { workspace = true }
+lc-ui = { workspace = true }
 serde_json = { workspace = true }
 sysinfo = { workspace = true }
 tokio = { workspace = true }

@@ -1,3 +1,4 @@
+use crate::ui::spx;
 use super::{
     DbCellContextMenu, DbConfirmDropModal, DbCreateDbModal, DbDangerousSqlModal, DbModalTab,
     DbNavContextMenu, DbTablePanel, DropTargetKind, engine_label, is_system_database,
@@ -35,10 +36,11 @@ impl LiteConnectGpuiApp {
             DbEngine::Oracle => rgb(0x00dc_2626),
         };
 
-        let mut eng_row = div().flex().gap(px(6.0));
+        let mut eng_row = div().flex().gap(spx(6.0));
         for (eng, label, port_str, user_str) in [
             (DbEngine::Mysql, "MySQL", "3306", "root"),
             (DbEngine::Postgres, "PostgreSQL", "5432", "postgres"),
+            (DbEngine::Oracle, "Oracle", "1521", "system"),
         ] {
             let active = m.engine == eng;
             eng_row = eng_row.child(
@@ -48,8 +50,8 @@ impl LiteConnectGpuiApp {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .h(px(30.0))
-                    .rounded(px(metrics::RADIUS))
+                    .h(spx(30.0))
+                    .rounded(spx(metrics::RADIUS))
                     .border_1()
                     .border_color(if active {
                         accent()
@@ -63,7 +65,7 @@ impl LiteConnectGpuiApp {
                     })
                     .when(!is_editing, |d| d.cursor_pointer().hover(|s| s.bg(bg_hover())))
                     .when(is_editing && !active, |d| d.opacity(0.45))
-                    .text_size(px(12.0))
+                    .text_size(spx(12.0))
                     .text_color(if active {
                         text_primary()
                     } else {
@@ -100,8 +102,8 @@ impl LiteConnectGpuiApp {
         let driver_bar = div()
             .flex()
             .items_center()
-            .gap(px(14.0))
-            .pb(px(10.0))
+            .gap(spx(14.0))
+            .pb(spx(10.0))
             .border_b_1()
             .border_color(border_subtle())
             .child(
@@ -110,22 +112,22 @@ impl LiteConnectGpuiApp {
                     .flex_col()
                     .items_center()
                     .justify_center()
-                    .gap(px(4.0))
-                    .size(px(60.0))
+                    .gap(spx(4.0))
+                    .size(spx(60.0))
                     .flex_shrink_0()
-                    .rounded(px(10.0))
+                    .rounded(spx(10.0))
                     .bg(gpui::Hsla::from(eng_color).alpha(0.10))
                     .border_1()
                     .border_color(gpui::Hsla::from(eng_color).alpha(0.32))
                     .child(
                         svg()
                             .path("icons/server.svg")
-                            .size(px(22.0))
+                            .size(spx(22.0))
                             .text_color(eng_color),
                     )
                     .child(
                         div()
-                            .text_size(px(10.5))
+                            .text_size(spx(10.5))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(eng_color)
                             .child(engine_label(m.engine)),
@@ -137,7 +139,7 @@ impl LiteConnectGpuiApp {
                     .flex_col()
                     .flex_1()
                     .min_w_0()
-                    .gap(px(6.0))
+                    .gap(spx(6.0))
                     .child(stacked_field("数据库类型", "", eng_row))
                     .child(stacked_field("连接名称", "", self.input_view(InputId::DbModalName))),
             );
@@ -145,7 +147,7 @@ impl LiteConnectGpuiApp {
         let mut tab_bar = div()
             .flex()
             .items_center()
-            .gap(px(4.0))
+            .gap(spx(4.0))
             .border_b_1()
             .border_color(border_subtle());
         for (idx, (tab, label)) in [
@@ -161,8 +163,8 @@ impl LiteConnectGpuiApp {
             tab_bar = tab_bar.child(
                 div()
                     .id(("db-modal-tab", idx))
-                    .px(px(12.0))
-                    .py(px(6.0))
+                    .px(spx(12.0))
+                    .py(spx(6.0))
                     .border_b_2()
                     .border_color(if active {
                         gpui::Hsla::from(accent())
@@ -170,7 +172,7 @@ impl LiteConnectGpuiApp {
                         gpui::transparent_black()
                     })
                     .cursor_pointer()
-                    .text_size(px(12.0))
+                    .text_size(spx(12.0))
                     .when(active, |d| d.font_weight(gpui::FontWeight::SEMIBOLD))
                     .text_color(if active {
                         text_primary()
@@ -196,13 +198,13 @@ impl LiteConnectGpuiApp {
         let test_banner = m.test_hint.as_ref().map(|(msg, ok)| {
             let color = if *ok { success() } else { danger() };
             div()
-                .px(px(10.0))
-                .py(px(7.0))
-                .rounded(px(6.0))
+                .px(spx(10.0))
+                .py(spx(7.0))
+                .rounded(spx(6.0))
                 .bg(gpui::Hsla::from(color).alpha(0.10))
                 .border_1()
                 .border_color(gpui::Hsla::from(color).alpha(0.32))
-                .text_size(px(11.5))
+                .text_size(spx(11.5))
                 .text_color(color)
                 .child(msg.clone())
         });
@@ -222,8 +224,8 @@ impl LiteConnectGpuiApp {
                     .id("db-modal-body-scroll")
                     .flex()
                     .flex_col()
-                    .max_h(px(490.0))
-                    .gap(px(8.0))
+                    .max_h(spx(490.0))
+                    .gap(spx(8.0))
                     .overflow_y_scroll()
                     .child(panel_body),
             )
@@ -240,22 +242,27 @@ impl LiteConnectGpuiApp {
         } else {
             ""
         };
+        let db_opt_label = match m.engine {
+            DbEngine::Oracle => "服务名 / 描述符",
+            DbEngine::Mysql | DbEngine::Postgres => "数据库",
+        };
         let db_opt_hint = match m.engine {
             DbEngine::Postgres => "可选，默认 postgres",
-            _ => "可选",
+            DbEngine::Oracle => "可选，Service Name 或 Easy Connect",
+            DbEngine::Mysql => "可选",
         };
         let url_preview = self.db_modal_url_preview();
 
         div()
             .flex()
             .flex_col()
-            .gap(px(8.0))
+            .gap(spx(8.0))
             .child(
                 modal_section("服务器")
                     .child(
                         div()
                             .flex()
-                            .gap(px(10.0))
+                            .gap(spx(10.0))
                             .child(
                                 div()
                                     .flex_1()
@@ -268,7 +275,7 @@ impl LiteConnectGpuiApp {
                             )
                             .child(
                                 div()
-                                    .w(px(110.0))
+                                    .w(spx(110.0))
                                     .flex_shrink_0()
                                     .child(stacked_field(
                                         "端口",
@@ -278,7 +285,7 @@ impl LiteConnectGpuiApp {
                             ),
                     )
                     .child(stacked_field(
-                        "数据库",
+                        db_opt_label,
                         db_opt_hint,
                         self.input_view(InputId::DbModalDatabase),
                     ))
@@ -301,7 +308,7 @@ impl LiteConnectGpuiApp {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(6.0))
+                            .gap(spx(6.0))
                             .child(
                                 div()
                                     .flex_1()
@@ -314,16 +321,16 @@ impl LiteConnectGpuiApp {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .h(px(metrics::CONTROL))
-                                    .px(px(12.0))
+                                    .h(spx(metrics::CONTROL))
+                                    .px(spx(12.0))
                                     .flex_shrink_0()
-                                    .rounded(px(metrics::RADIUS))
+                                    .rounded(spx(metrics::RADIUS))
                                     .bg(bg_primary())
                                     .border_1()
                                     .border_color(border_subtle())
                                     .hover(|s| s.bg(bg_hover()))
                                     .cursor_pointer()
-                                    .text_size(px(12.0))
+                                    .text_size(spx(12.0))
                                     .text_color(text_primary())
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.db_ui.modal.show_password =
@@ -356,17 +363,17 @@ impl LiteConnectGpuiApp {
             self.db_ui.modal.port.trim().to_owned()
         };
 
-        let mut list = div().flex().flex_col().gap(px(5.0));
+        let mut list = div().flex().flex_col().gap(spx(5.0));
         let is_direct = selected_id.is_none();
         list = list.child(
             div()
                 .id("db-ssh-opt-direct")
                 .flex()
                 .items_center()
-                .gap(px(8.0))
-                .px(px(10.0))
-                .py(px(8.0))
-                .rounded(px(6.0))
+                .gap(spx(8.0))
+                .px(spx(10.0))
+                .py(spx(8.0))
+                .rounded(spx(6.0))
                 .bg(if is_direct {
                     bg_active_pill()
                 } else {
@@ -387,7 +394,7 @@ impl LiteConnectGpuiApp {
                 .child(radio_dot(is_direct))
                 .child(
                     div()
-                        .text_size(px(12.0))
+                        .text_size(spx(12.0))
                         .text_color(text_primary())
                         .child("不使用 SSH 隧道（直连）"),
                 ),
@@ -412,10 +419,10 @@ impl LiteConnectGpuiApp {
                     .id(("db-ssh-opt", i))
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
-                    .px(px(10.0))
-                    .py(px(8.0))
-                    .rounded(px(6.0))
+                    .gap(spx(8.0))
+                    .px(spx(10.0))
+                    .py(spx(8.0))
+                    .rounded(spx(6.0))
                     .bg(if active {
                         bg_active_pill()
                     } else {
@@ -435,7 +442,7 @@ impl LiteConnectGpuiApp {
                             .flex_1()
                             .truncate()
                             .font_family(metrics::mono_font())
-                            .text_size(px(11.5))
+                            .text_size(spx(11.5))
                             .text_color(text_primary())
                             .child(summary),
                     ),
@@ -445,7 +452,7 @@ impl LiteConnectGpuiApp {
         modal_section("SSH 隧道")
             .child(
                 div()
-                    .text_size(px(11.5))
+                    .text_size(spx(11.5))
                     .text_color(text_secondary())
                     .child("通过已连接的 SSH 会话转发端口以访问内网数据库；使用前请先在 SSH 模块连接对应主机。"),
             )
@@ -453,7 +460,7 @@ impl LiteConnectGpuiApp {
             .when_some(selected_ssh_name, |d, name| {
                 d.child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(spx(11.5))
                         .text_color(success())
                         .child(format!("将经由 {name} 转发至 {host}:{port}")),
                 )
@@ -461,7 +468,7 @@ impl LiteConnectGpuiApp {
             .when(self.connections.is_empty(), |d| {
                 d.child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(spx(11.5))
                         .text_color(text_secondary())
                         .child("当前尚无已保存的 SSH 主机连接。"),
                 )
@@ -475,9 +482,9 @@ impl LiteConnectGpuiApp {
                 .id("db-ssl-toggle")
                 .flex()
                 .items_start()
-                .gap(px(10.0))
-                .p(px(10.0))
-                .rounded(px(6.0))
+                .gap(spx(10.0))
+                .p(spx(10.0))
+                .rounded(spx(6.0))
                 .bg(bg_primary())
                 .border_1()
                 .border_color(if enabled { accent() } else { border_subtle() })
@@ -493,9 +500,9 @@ impl LiteConnectGpuiApp {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .size(px(15.0))
+                        .size(spx(15.0))
                         .flex_shrink_0()
-                        .rounded(px(4.0))
+                        .rounded(spx(4.0))
                         .bg(if enabled {
                             gpui::Hsla::from(accent())
                         } else {
@@ -507,7 +514,7 @@ impl LiteConnectGpuiApp {
                             d.child(
                                 svg()
                                     .path("icons/check.svg")
-                                    .size(px(11.0))
+                                    .size(spx(11.0))
                                     .text_color(accent_text()),
                             )
                         }),
@@ -516,17 +523,17 @@ impl LiteConnectGpuiApp {
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(3.0))
+                        .gap(spx(3.0))
                         .child(
                             div()
-                                .text_size(px(12.0))
+                                .text_size(spx(12.0))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(text_primary())
                                 .child("启用 SSL/TLS 加密连接"),
                         )
                         .child(
                             div()
-                                .text_size(px(11.5))
+                                .text_size(spx(11.5))
                                 .text_color(text_secondary())
                                 .child("启用后强制使用 SSL（Required）；关闭时保持默认偏好（Preferred），服务端支持则自动协商加密。"),
                         ),
@@ -541,12 +548,12 @@ impl LiteConnectGpuiApp {
         div()
             .flex()
             .flex_col()
-            .gap(px(12.0))
+            .gap(spx(12.0))
             .child(
                 modal_section("从连接 URL 导入")
                     .child(
                         div()
-                            .text_size(px(11.5))
+                            .text_size(spx(11.5))
                             .text_color(text_secondary())
                             .child("粘贴 mysql:// 或 postgres:// 连接串，自动解析并填入主机、端口、账号、库名与 SSL 配置。"),
                     )
@@ -555,7 +562,7 @@ impl LiteConnectGpuiApp {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(8.0))
+                            .gap(spx(8.0))
                             .child(
                                 Button::new("db-url-import-btn", "解析并填入")
                                     .variant(ButtonVariant::Secondary)
@@ -566,7 +573,7 @@ impl LiteConnectGpuiApp {
                             .when_some(hint, |d, (msg, ok)| {
                                 d.child(
                                     div()
-                                        .text_size(px(11.5))
+                                        .text_size(spx(11.5))
                                         .text_color(if ok { success() } else { danger() })
                                         .child(msg),
                                 )
@@ -627,14 +634,17 @@ impl LiteConnectGpuiApp {
             return;
         }
         let Some((scheme, rest)) = raw.split_once("://") else {
-            self.db_ui.modal.url_import_hint =
-                Some(("URL 格式无效，需要包含 mysql:// 或 postgres://".to_owned(), false));
+            self.db_ui.modal.url_import_hint = Some((
+                "URL 格式无效，需要包含 mysql://、postgres:// 或 oracle://".to_owned(),
+                false,
+            ));
             cx.notify();
             return;
         };
         let engine = match scheme.to_ascii_lowercase().as_str() {
             "mysql" | "mariadb" => DbEngine::Mysql,
             "postgres" | "postgresql" | "pg" => DbEngine::Postgres,
+            "oracle" | "oracledb" => DbEngine::Oracle,
             _ => {
                 self.db_ui.modal.url_import_hint =
                     Some((format!("暂不支持的协议：{scheme}"), false));
@@ -718,7 +728,7 @@ impl LiteConnectGpuiApp {
             .child(
                 div()
                     .flex()
-                    .gap(px(metrics::GAP))
+                    .gap(spx(metrics::GAP))
                     .child(
                         Button::new("db-modal-cancel", "取消")
                             .variant(ButtonVariant::Ghost)
@@ -760,7 +770,7 @@ impl LiteConnectGpuiApp {
                 modal_footer().child(div()).child(
                     div()
                         .flex()
-                        .gap(px(8.0))
+                        .gap(spx(8.0))
                         .child(
                             Button::new("db-cdb-cancel", "取消")
                                 .variant(ButtonVariant::Ghost)
@@ -804,19 +814,19 @@ impl LiteConnectGpuiApp {
             )
             .child(
                 div()
-                    .text_size(px(12.5))
+                    .text_size(spx(12.5))
                     .text_color(danger())
                     .child("检测到 DROP / TRUNCATE / ALTER 或无 WHERE 的 DELETE/UPDATE 语句，是否继续执行？"),
             )
             .child(
                 div()
-                    .p(px(8.0))
-                    .rounded(px(6.0))
+                    .p(spx(8.0))
+                    .rounded(spx(6.0))
                     .bg(bg_primary())
                     .border_1()
                     .border_color(border_subtle())
                     .font_family(metrics::mono_font())
-                    .text_size(px(11.5))
+                    .text_size(spx(11.5))
                     .text_color(text_primary())
                     .child(sql_preview),
             )
@@ -824,7 +834,7 @@ impl LiteConnectGpuiApp {
                 modal_footer().child(div()).child(
                     div()
                         .flex()
-                        .gap(px(8.0))
+                        .gap(spx(8.0))
                         .child(
                             Button::new("db-danger-cancel", "取消")
                                 .variant(ButtonVariant::Ghost)
@@ -869,7 +879,7 @@ impl LiteConnectGpuiApp {
             )
             .child(
                 div()
-                    .text_size(px(12.5))
+                    .text_size(spx(12.5))
                     .text_color(danger())
                     .child(m.detail.clone()),
             )
@@ -877,7 +887,7 @@ impl LiteConnectGpuiApp {
                 modal_footer().child(div()).child(
                     div()
                         .flex()
-                        .gap(px(8.0))
+                        .gap(spx(8.0))
                         .child(
                             Button::new("db-drop-cancel", "取消")
                                 .variant(ButtonVariant::Ghost)
@@ -1256,15 +1266,28 @@ impl LiteConnectGpuiApp {
             } => {
                 let engine = self.db_ui.dialect_of(connection_id);
                 let qualified = qualify_table(engine, database, &table.name);
-                let sel_sql = format!("SELECT * FROM {qualified} LIMIT 100;");
+                let sel_sql = match engine {
+                    DbEngine::Oracle => {
+                        format!("SELECT * FROM {qualified} FETCH FIRST 100 ROWS ONLY;")
+                    }
+                    DbEngine::Mysql | DbEngine::Postgres => {
+                        format!("SELECT * FROM {qualified} LIMIT 100;")
+                    }
+                };
                 let cnt_sql = format!("SELECT COUNT(*) AS total FROM {qualified};");
                 let desc_sql = match engine {
                     DbEngine::Mysql => format!("DESCRIBE {qualified};"),
-                    DbEngine::Postgres | DbEngine::Oracle => {
+                    DbEngine::Postgres => {
                         let (s, t) = split_pg_table(&table.name);
                         let qs = lc_db::sql_util::quote_sql_literal_for(engine, s);
                         let qt = lc_db::sql_util::quote_sql_literal_for(engine, t);
                         format!("SELECT column_name, data_type, is_nullable FROM information_schema.columns WHERE table_schema = {qs} AND table_name = {qt};")
+                    }
+                    DbEngine::Oracle => {
+                        let (s, t) = lc_db::sql_util::split_oracle_table(database, &table.name);
+                        let qs = lc_db::sql_util::quote_sql_literal_for(engine, s);
+                        let qt = lc_db::sql_util::quote_sql_literal_for(engine, t);
+                        format!("SELECT column_name, data_type, nullable FROM all_tab_columns WHERE owner = {qs} AND table_name = {qt} ORDER BY column_id;")
                     }
                 };
                 let cid_d = connection_id.clone();
@@ -1609,9 +1632,13 @@ fn apply_quick_filter(app: &mut LiteConnectGpuiApp, tab_id: &str, filter: DbColu
 fn qualify_table(engine: DbEngine, database: &str, table: &str) -> String {
     match engine {
         DbEngine::Mysql => format!("{}.{}", quote_mysql_ident(database), quote_mysql_ident(table)),
-        DbEngine::Postgres | DbEngine::Oracle => {
+        DbEngine::Postgres => {
             let (schema, tbl) = split_pg_table(table);
             format!("{}.{}", quote_pg_ident(schema), quote_pg_ident(tbl))
+        }
+        DbEngine::Oracle => {
+            let (owner, tbl) = lc_db::sql_util::split_oracle_table(database, table);
+            format!("{}.{}", lc_db::sql_util::quote_oracle_ident(owner), lc_db::sql_util::quote_oracle_ident(tbl))
         }
     }
 }
@@ -1624,22 +1651,22 @@ fn stacked_field(
     div()
         .flex()
         .flex_col()
-        .gap(px(3.0))
+        .gap(spx(3.0))
         .child(
             div()
                 .flex()
                 .items_center()
-                .gap(px(6.0))
+                .gap(spx(6.0))
                 .child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(spx(11.5))
                         .text_color(text_secondary())
                         .child(label),
                 )
                 .when(!hint.is_empty(), |d| {
                     d.child(
                         div()
-                            .text_size(px(10.5))
+                            .text_size(spx(10.5))
                             .text_color(icon_muted())
                             .child(hint),
                     )
@@ -1652,15 +1679,15 @@ fn modal_section(title: &'static str) -> gpui::Div {
     div()
         .flex()
         .flex_col()
-        .gap(px(8.0))
-        .p(px(10.0))
-        .rounded(px(8.0))
+        .gap(spx(8.0))
+        .p(spx(10.0))
+        .rounded(spx(8.0))
         .bg(bg_panel())
         .border_1()
         .border_color(border_subtle())
         .child(
             div()
-                .text_size(px(11.5))
+                .text_size(spx(11.5))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
                 .text_color(text_primary())
                 .child(title),
@@ -1671,17 +1698,17 @@ fn url_preview_box(url: String) -> gpui::Div {
     div()
         .flex()
         .items_center()
-        .gap(px(8.0))
-        .px(px(12.0))
-        .py(px(6.0))
-        .rounded(px(7.0))
+        .gap(spx(8.0))
+        .px(spx(12.0))
+        .py(spx(6.0))
+        .rounded(spx(7.0))
         .bg(bg_panel())
         .border_1()
         .border_color(border_subtle())
         .child(
             div()
                 .flex_shrink_0()
-                .text_size(px(10.5))
+                .text_size(spx(10.5))
                 .font_weight(gpui::FontWeight::BOLD)
                 .text_color(text_secondary())
                 .child("URL"),
@@ -1691,7 +1718,7 @@ fn url_preview_box(url: String) -> gpui::Div {
                 .flex_1()
                 .truncate()
                 .font_family(metrics::mono_font())
-                .text_size(px(11.5))
+                .text_size(spx(11.5))
                 .text_color(text_primary())
                 .child(url),
         )
@@ -1702,13 +1729,13 @@ fn radio_dot(selected: bool) -> gpui::Div {
         .flex()
         .items_center()
         .justify_center()
-        .size(px(14.0))
+        .size(spx(14.0))
         .flex_shrink_0()
-        .rounded(px(99.0))
+        .rounded(spx(99.0))
         .border_1()
         .border_color(if selected { accent() } else { border_color() })
         .when(selected, |d| {
-            d.child(div().size(px(7.0)).rounded(px(99.0)).bg(accent()))
+            d.child(div().size(spx(7.0)).rounded(spx(99.0)).bg(accent()))
         })
 }
 

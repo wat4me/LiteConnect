@@ -5,7 +5,7 @@ use crate::types::{
     DbEngine, DbErrorPayload, DbIndexInfo, DbQueryOptions, DbQueryReply, DbSessionInfo,
     DbTableBrowseResult, DbTableInfo, DbTestConnectionResult,
 };
-use crate::{mysql, postgres};
+use crate::{mysql, oracle, postgres};
 use lc_protocol::{LcError, LcResult, SessionId};
 use lc_ssh::SessionRegistry;
 use serde_json::Value;
@@ -24,6 +24,7 @@ use uuid::Uuid;
 enum TxConn {
     Mysql(PoolConnection<MySql>),
     Postgres(PoolConnection<Postgres>),
+    Oracle(Arc<Mutex<oracledb::Connection>>),
 }
 
 enum EnginePool {
@@ -32,6 +33,7 @@ enum EnginePool {
         default_pool: PgPool,
         db_pools: AsyncMutex<HashMap<String, PgPool>>,
     },
+    Oracle(Arc<oracledb::Pool>),
 }
 
 struct DbSessionRecord {
@@ -41,7 +43,7 @@ struct DbSessionRecord {
     tunnel: Option<SshDbTunnel>,
 }
 
-/// Manages active `MySQL` and `PostgreSQL` sessions, optional SSH tunnels, and in-flight query cancellation.
+/// Manages active `MySQL`, `PostgreSQL`, and `Oracle` sessions, optional SSH tunnels, and in-flight query cancellation.
 #[derive(Clone)]
 pub struct DatabaseManager {
     ssh: SessionRegistry,
@@ -71,16 +73,6 @@ impl DatabaseManager {
         cfg: &DbConnectionConfig,
         ssh_session_id: Option<SessionId>,
     ) -> DbTestConnectionResult {
-        if cfg.engine == DbEngine::Oracle {
-            return DbTestConnectionResult {
-                ok: false,
-                latency_ms: None,
-                server_version: None,
-                error: Some("Oracle driver is not supported in pure-Rust mode yet".to_owned()),
-                via_tunnel: None,
-            };
-        }
-
         let started = Instant::now();
         let tunnel = match ssh_session_id {
             Some(sid) => {
@@ -123,7 +115,12 @@ impl DatabaseManager {
                         ver
                     })
             }
-            DbEngine::Oracle => Err(LcError::InvalidInput("Oracle unsupported".to_owned())),
+            DbEngine::Oracle => oracle::connect_pool(cfg, host_override)
+                .await
+                .map(|(pool, ver)| {
+                    drop(tokio::task::spawn_blocking(move || drop(pool)));
+                    ver
+                }),
         };
 
         let via_tunnel = tunnel.is_some();
@@ -152,12 +149,6 @@ impl DatabaseManager {
         cfg: DbConnectionConfig,
         ssh_session_id: Option<SessionId>,
     ) -> LcResult<DbSessionInfo> {
-        if cfg.engine == DbEngine::Oracle {
-            return Err(LcError::InvalidInput(
-                "Oracle driver is not supported in pure-Rust mode yet".to_owned(),
-            ));
-        }
-
         let tunnel = match ssh_session_id {
             Some(sid) => Some(
                 SshDbTunnel::start(
@@ -188,9 +179,8 @@ impl DatabaseManager {
                 )
             }
             DbEngine::Oracle => {
-                return Err(LcError::InvalidInput(
-                    "Oracle driver is not supported in pure-Rust mode yet".to_owned(),
-                ));
+                let (p, v) = oracle::connect_pool(&cfg, host_override).await?;
+                (EnginePool::Oracle(p), v)
             }
         };
 
@@ -232,7 +222,7 @@ impl DatabaseManager {
             .and_then(|mut map| map.remove(session_id));
         self.rollback_txs_for_session(session_id).await;
         if let Some(record) = removed {
-            close_session_record(&record).await;
+            close_session_record(record).await;
         }
     }
 
@@ -252,7 +242,7 @@ impl DatabaseManager {
             .unwrap_or_default();
         for record in to_close {
             self.rollback_txs_for_session(&record.info.session_id).await;
-            close_session_record(&record).await;
+            close_session_record(record).await;
         }
     }
 
@@ -311,6 +301,15 @@ impl DatabaseManager {
                     .map_err(|e| LcError::Storage(e.to_string()))?;
                 TxConn::Postgres(conn)
             }
+            EnginePool::Oracle(pool) => {
+                let pool = Arc::clone(pool);
+                let db = database.map(str::to_owned);
+                let conn = oracle::run_blocking(move || {
+                    oracle::acquire_script_conn(&pool, db.as_deref())
+                })
+                .await?;
+                TxConn::Oracle(Arc::new(Mutex::new(conn)))
+            }
         };
         let old = self.tx_conns.lock().await.insert(
             tx_id.to_owned(),
@@ -341,6 +340,16 @@ impl DatabaseManager {
                     .await
                     .map_err(|e| LcError::Storage(e.to_string()))?;
             }
+            TxConn::Oracle(conn) => {
+                let conn = Arc::clone(conn);
+                oracle::run_blocking(move || {
+                    let guard = conn.lock().map_err(|_| {
+                        LcError::Internal("oracle connection mutex poisoned".to_owned())
+                    })?;
+                    guard.commit().map_err(|e| LcError::Storage(e.to_string()))
+                })
+                .await?;
+            }
         }
         Ok(())
     }
@@ -363,6 +372,18 @@ impl DatabaseManager {
                     .execute(&mut **conn)
                     .await
                     .map_err(|e| LcError::Storage(e.to_string()))?;
+            }
+            TxConn::Oracle(conn) => {
+                let conn = Arc::clone(conn);
+                oracle::run_blocking(move || {
+                    let guard = conn.lock().map_err(|_| {
+                        LcError::Internal("oracle connection mutex poisoned".to_owned())
+                    })?;
+                    guard
+                        .rollback()
+                        .map_err(|e| LcError::Storage(e.to_string()))
+                })
+                .await?;
             }
         }
         Ok(())
@@ -430,6 +451,7 @@ impl DatabaseManager {
             EnginePool::Postgres { default_pool, .. } => {
                 postgres::list_databases(default_pool).await
             }
+            EnginePool::Oracle(pool) => oracle::list_databases(pool, &record.config.username).await,
         }
     }
 
@@ -450,6 +472,15 @@ impl DatabaseManager {
                 let pool = Self::pg_pool_for_db(&record, database).await?;
                 postgres::list_table_infos(&pool).await
             }
+            EnginePool::Oracle(pool) => {
+                let owner = database
+                    .filter(|s| !s.trim().is_empty())
+                    .map_or_else(
+                        || record.config.username.trim().to_ascii_uppercase(),
+                        str::to_owned,
+                    );
+                oracle::list_table_infos(pool, &owner).await
+            }
         }
     }
 
@@ -466,6 +497,7 @@ impl DatabaseManager {
                 let pool = Self::pg_pool_for_db(&record, Some(database)).await?;
                 postgres::get_table_columns(&pool, table).await
             }
+            EnginePool::Oracle(pool) => oracle::get_table_columns(pool, database, table).await,
         }
     }
 
@@ -482,6 +514,7 @@ impl DatabaseManager {
                 let pool = Self::pg_pool_for_db(&record, Some(database)).await?;
                 postgres::get_table_indexes(&pool, table).await
             }
+            EnginePool::Oracle(pool) => oracle::get_table_indexes(pool, database, table).await,
         }
     }
 
@@ -498,6 +531,7 @@ impl DatabaseManager {
                 let pool = Self::pg_pool_for_db(&record, Some(database)).await?;
                 postgres::get_create_table(&pool, table).await
             }
+            EnginePool::Oracle(pool) => oracle::get_create_table(pool, database, table).await,
         }
     }
 
@@ -518,6 +552,9 @@ impl DatabaseManager {
             EnginePool::Postgres { .. } => {
                 let pool = Self::pg_pool_for_db(&record, Some(database)).await?;
                 postgres::browse_table(&pool, table, page, page_size, options).await
+            }
+            EnginePool::Oracle(pool) => {
+                oracle::browse_table(pool, database, table, page, page_size, options).await
             }
         }
     }
@@ -568,6 +605,9 @@ impl DatabaseManager {
                     TxConn::Postgres(conn) => {
                         postgres::execute_query_on_conn(conn, sql, options).await
                     }
+                    TxConn::Oracle(conn) => {
+                        oracle::execute_query_on_conn(Arc::clone(conn), sql, options, false).await
+                    }
                 };
             }
             match &record.pool {
@@ -576,6 +616,7 @@ impl DatabaseManager {
                     let pool = Self::pg_pool_for_db(&record, options.database.as_deref()).await?;
                     postgres::execute_query(&pool, sql, options).await
                 }
+                EnginePool::Oracle(pool) => oracle::execute_query(pool, sql, options).await,
             }
         };
 
@@ -641,6 +682,7 @@ impl DatabaseManager {
             EnginePool::Postgres { default_pool, .. } => {
                 postgres::create_database(default_pool, name).await
             }
+            EnginePool::Oracle(_) => Err(oracle::create_database_unsupported()),
         }
     }
 
@@ -681,6 +723,7 @@ impl DatabaseManager {
                     }
                 }
             }
+            EnginePool::Oracle(pool) => oracle::drop_object(pool, target).await,
         };
 
         match res {
@@ -706,6 +749,7 @@ impl DatabaseManager {
                 let pool = Self::pg_pool_for_db(&record, Some(database)).await?;
                 postgres::insert_row(&pool, table, values).await
             }
+            EnginePool::Oracle(pool) => oracle::insert_row(pool, database, table, values).await,
         }
     }
 
@@ -726,6 +770,9 @@ impl DatabaseManager {
                 let pool = Self::pg_pool_for_db(&record, Some(database)).await?;
                 postgres::update_row(&pool, table, pk_values, updates).await
             }
+            EnginePool::Oracle(pool) => {
+                oracle::update_row(pool, database, table, pk_values, updates).await
+            }
         }
     }
 
@@ -743,6 +790,7 @@ impl DatabaseManager {
                 let pool = Self::pg_pool_for_db(&record, Some(database)).await?;
                 postgres::delete_rows(&pool, table, pk_rows).await
             }
+            EnginePool::Oracle(pool) => oracle::delete_rows(pool, database, table, pk_rows).await,
         }
     }
 
@@ -809,6 +857,55 @@ impl DatabaseManager {
                     done += 1;
                     on_progress(done, line);
                 }
+            }
+            EnginePool::Oracle(pool) => {
+                let pool = Arc::clone(pool);
+                let db = database.map(str::to_owned);
+                let conn = oracle::run_blocking(move || {
+                    oracle::acquire_script_conn(&pool, db.as_deref())
+                })
+                .await?;
+                let conn = Arc::new(Mutex::new(conn));
+                for (line, raw_stmt) in stmts {
+                    if cancel.is_cancelled() {
+                        let c = Arc::clone(&conn);
+                        let _ = oracle::run_blocking(move || {
+                            if let Ok(guard) = c.lock() {
+                                let _ = guard.rollback();
+                            }
+                            Ok(())
+                        })
+                        .await;
+                        return Ok(None);
+                    }
+                    let stmt = oracle::strip_trailing_semicolon_for_oracle(&raw_stmt).to_owned();
+                    if stmt.is_empty() {
+                        continue;
+                    }
+                    let c = Arc::clone(&conn);
+                    let res = oracle::run_blocking(move || {
+                        let guard = c.lock().map_err(|_| {
+                            LcError::Internal("oracle connection mutex poisoned".to_owned())
+                        })?;
+                        if let Err(err) = guard.execute(&stmt, &[]) {
+                            let _ = guard.rollback();
+                            return Err(LcError::Storage(format!("第 {line} 行执行失败: {err}")));
+                        }
+                        Ok(())
+                    })
+                    .await;
+                    res?;
+                    done += 1;
+                    on_progress(done, line);
+                }
+                let c = Arc::clone(&conn);
+                oracle::run_blocking(move || {
+                    let guard = c.lock().map_err(|_| {
+                        LcError::Internal("oracle connection mutex poisoned".to_owned())
+                    })?;
+                    guard.commit().map_err(|e| LcError::Storage(e.to_string()))
+                })
+                .await?;
             }
         }
         Ok(Some(done))
@@ -885,7 +982,7 @@ impl DatabaseManager {
             .map(|mut map| map.drain().map(|(_, v)| v).collect())
             .unwrap_or_default();
         for record in records {
-            close_session_record(&record).await;
+            close_session_record(record).await;
         }
     }
 }
@@ -906,6 +1003,15 @@ async fn rollback_tx_conn(tx_conn: TxConn) {
         TxConn::Postgres(mut conn) => {
             let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
         }
+        TxConn::Oracle(conn) => {
+            let _ = oracle::run_blocking(move || {
+                if let Ok(guard) = conn.lock() {
+                    let _ = guard.rollback();
+                }
+                Ok(())
+            })
+            .await;
+        }
     }
 }
 
@@ -921,12 +1027,22 @@ async fn rollback_tx_arc(tx_arc: Arc<AsyncMutex<TxConn>>) {
                 TxConn::Postgres(conn) => {
                     let _ = sqlx::query("ROLLBACK").execute(&mut **conn).await;
                 }
+                TxConn::Oracle(conn) => {
+                    let conn = Arc::clone(conn);
+                    let _ = oracle::run_blocking(move || {
+                        if let Ok(guard) = conn.lock() {
+                            let _ = guard.rollback();
+                        }
+                        Ok(())
+                    })
+                    .await;
+                }
             }
         }
     }
 }
 
-async fn close_session_record(record: &DbSessionRecord) {
+async fn close_session_record(record: Arc<DbSessionRecord>) {
     match &record.pool {
         EnginePool::Mysql(pool) => pool.close().await,
         EnginePool::Postgres {
@@ -938,6 +1054,16 @@ async fn close_session_record(record: &DbSessionRecord) {
             for (_, pool) in map.drain() {
                 pool.close().await;
             }
+        }
+        EnginePool::Oracle(_) => {
+            let _ = tokio::task::spawn_blocking(move || {
+                if let Some(tunnel) = &record.tunnel {
+                    tunnel.close();
+                }
+                drop(record);
+            })
+            .await;
+            return;
         }
     }
     if let Some(tunnel) = &record.tunnel {

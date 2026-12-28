@@ -1,6 +1,7 @@
 pub mod decode;
 pub mod manager;
 pub mod mysql;
+pub mod oracle;
 pub mod postgres;
 pub mod sql_util;
 pub mod tunnel;

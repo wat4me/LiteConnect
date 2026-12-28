@@ -1,3 +1,4 @@
+use crate::ui::metrics::spx;
 use crate::theme::{accent, bg_panel, border_color, text_primary, text_secondary};
 use crate::ui::metrics;
 use gpui::{AnyElement, Bounds, Hsla, Pixels, Point, div, prelude::*, px};
@@ -153,14 +154,14 @@ pub fn render_split_drop_overlay(target: SplitDropTarget, label: &str) -> AnyEle
             .bg(Hsla::from(bg_panel()).alpha(0.35))
             .child(
                 div()
-                    .px(px(12.0))
-                    .py(px(6.0))
-                    .rounded(px(99.0))
+                    .px(spx(12.0))
+                    .py(spx(6.0))
+                    .rounded(spx(99.0))
                     .bg(bg_panel())
                     .border_1()
                     .border_color(border_color())
                     .shadow_md()
-                    .text_size(px(12.0))
+                    .text_size(spx(12.0))
                     .text_color(text_secondary())
                     .child("释放取消分屏"),
             )
@@ -176,8 +177,8 @@ pub fn render_split_drop_overlay(target: SplitDropTarget, label: &str) -> AnyEle
 
     let preview_half = div()
         .flex_1()
-        .m(px(6.0))
-        .rounded(px(8.0))
+        .m(spx(6.0))
+        .rounded(spx(8.0))
         .bg(Hsla::from(accent()).alpha(0.16))
         .border_2()
         .border_color(accent())
@@ -186,14 +187,14 @@ pub fn render_split_drop_overlay(target: SplitDropTarget, label: &str) -> AnyEle
         .justify_center()
         .child(
             div()
-                .px(px(12.0))
-                .py(px(6.0))
-                .rounded(px(99.0))
+                .px(spx(12.0))
+                .py(spx(6.0))
+                .rounded(spx(99.0))
                 .bg(bg_panel())
                 .border_1()
                 .border_color(accent())
                 .shadow_md()
-                .text_size(px(12.0))
+                .text_size(spx(12.0))
                 .text_color(text_primary())
                 .child(side_text),
         );
@@ -237,15 +238,15 @@ pub fn render_tab_drag_pill(pos: Point<Pixels>, label: &str) -> AnyElement {
         .top(pos.y + px(12.0))
         .flex()
         .items_center()
-        .gap(px(6.0))
-        .px(px(10.0))
-        .py(px(5.0))
-        .rounded(px(metrics::RADIUS))
+        .gap(spx(6.0))
+        .px(spx(10.0))
+        .py(spx(5.0))
+        .rounded(spx(metrics::RADIUS))
         .bg(bg_panel())
         .border_1()
         .border_color(accent())
         .shadow_lg()
-        .text_size(px(11.5))
+        .text_size(spx(11.5))
         .text_color(text_primary())
         .child(format!("拖到终端边缘分屏 · {label}"))
         .into_any_element()

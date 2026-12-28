@@ -1,3 +1,4 @@
+use crate::ui::spx;
 use crate::app::{COLOR_TAG_SWATCHES, LiteConnectGpuiApp, SftpEditorModal};
 use crate::backend::PendingHostKey;
 use crate::inputs::InputId;
@@ -6,7 +7,7 @@ use crate::theme::{
     text_secondary, warning,
 };
 use crate::ui::metrics;
-use gpui::{Context, div, prelude::*, px, rgb, svg};
+use gpui::{Context, div, prelude::*, rgb, svg};
 use lc_protocol::SshConnectRequest;
 
 impl LiteConnectGpuiApp {
@@ -22,7 +23,7 @@ impl LiteConnectGpuiApp {
 
         crate::ui::modal_backdrop("sftp-editor-backdrop").child(
             crate::ui::modal_surface("sftp-editor-card", 760.0)
-                .h(px(520.0))
+                .h(spx(520.0))
                 .child(
                     div()
                         .flex()
@@ -31,14 +32,14 @@ impl LiteConnectGpuiApp {
                         .child(
                             div()
                                 .font_family(metrics::mono_font())
-                                .text_size(px(13.0))
+                                .text_size(spx(13.0))
                                 .text_color(text_primary())
                                 .child(format!("在线编辑 · {}", ed.path)),
                         )
                         .child(
                             div()
                                 .font_family(metrics::mono_font())
-                                .text_size(px(10.5))
+                                .text_size(spx(10.5))
                                 .text_color(text_secondary())
                                 .child(format!(
                                     "SHA-256: {}",
@@ -58,7 +59,7 @@ impl LiteConnectGpuiApp {
                     div()
                         .flex()
                         .justify_end()
-                        .gap(px(metrics::GAP))
+                        .gap(spx(metrics::GAP))
                         .child(
                             crate::ui::Button::new("sftp-editor-close", "关闭").on_click(
                                 cx.listener(|this, _, window, cx| {
@@ -131,21 +132,21 @@ impl LiteConnectGpuiApp {
             .child({
                 let mut grp_row = div()
                     .id("modal-groups-scroll")
-                    .max_h(px(100.0))
+                    .max_h(spx(100.0))
                     .overflow_y_scroll()
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .gap(px(5.0));
+                    .gap(spx(5.0));
                 let none_sel = self.conn_modal.group_id.is_none();
                 grp_row = grp_row.child(
                     div()
                         .id("modal-grp-none")
-                        .px(px(8.0))
-                        .py(px(3.0))
-                        .rounded(px(5.0))
+                        .px(spx(8.0))
+                        .py(spx(3.0))
+                        .rounded(spx(5.0))
                         .cursor_pointer()
-                        .text_size(px(11.0))
+                        .text_size(spx(11.0))
                         .bg(if none_sel { accent() } else { bg_tertiary() })
                         .text_color(if none_sel {
                             accent_text()
@@ -164,11 +165,11 @@ impl LiteConnectGpuiApp {
                     grp_row = grp_row.child(
                         div()
                             .id(("modal-grp", gi))
-                            .px(px(8.0))
-                            .py(px(3.0))
-                            .rounded(px(5.0))
+                            .px(spx(8.0))
+                            .py(spx(3.0))
+                            .rounded(spx(5.0))
                             .cursor_pointer()
-                            .text_size(px(11.0))
+                            .text_size(spx(11.0))
                             .bg(if is_sel { accent() } else { bg_tertiary() })
                             .text_color(if is_sel {
                                 accent_text()
@@ -185,13 +186,13 @@ impl LiteConnectGpuiApp {
                 crate::ui::form_field("分组", grp_row)
             })
             .child({
-                let mut swatch_row = div().flex().flex_wrap().items_center().gap(px(7.0));
+                let mut swatch_row = div().flex().flex_wrap().items_center().gap(spx(7.0));
                 for (ci, &(tag_id, tag_label, hex)) in COLOR_TAG_SWATCHES.iter().enumerate() {
                     let is_sel = self.conn_modal.color_tag == tag_id;
                     swatch_row = swatch_row.child(
                         div()
                             .id(("modal-tag-color", ci))
-                            .size(px(18.0))
+                            .size(spx(18.0))
                             .rounded_full()
                             .bg(rgb(hex))
                             .border_2()
@@ -213,12 +214,12 @@ impl LiteConnectGpuiApp {
             .child({
                 let x11_on = self.conn_modal.x11_forwarding;
                 let x11_disp = self.conn_modal.x11_display;
-                let mut x11_row = div().flex().flex_wrap().items_center().gap(px(8.0)).child(
+                let mut x11_row = div().flex().flex_wrap().items_center().gap(spx(8.0)).child(
                     div()
                         .id("modal-x11-toggle")
-                        .px(px(10.0))
-                        .py(px(4.0))
-                        .rounded(px(99.0))
+                        .px(spx(10.0))
+                        .py(spx(4.0))
+                        .rounded(spx(99.0))
                         .border_1()
                         .border_color(if x11_on { accent() } else { border_subtle() })
                         .bg(if x11_on {
@@ -227,7 +228,7 @@ impl LiteConnectGpuiApp {
                             gpui::Hsla::from(bg_tertiary())
                         })
                         .cursor_pointer()
-                        .text_size(px(11.5))
+                        .text_size(spx(11.5))
                         .text_color(if x11_on { accent() } else { text_secondary() })
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.conn_modal.x11_forwarding = !this.conn_modal.x11_forwarding;
@@ -245,11 +246,11 @@ impl LiteConnectGpuiApp {
                         x11_row = x11_row.child(
                             div()
                                 .id(gpui::SharedString::from(format!("modal-x11-mode-{label}")))
-                                .px(px(8.0))
-                                .py(px(3.0))
-                                .rounded(px(5.0))
+                                .px(spx(8.0))
+                                .py(spx(3.0))
+                                .rounded(spx(5.0))
                                 .cursor_pointer()
-                                .text_size(px(11.0))
+                                .text_size(spx(11.0))
                                 .bg(if sel { accent() } else { bg_tertiary() })
                                 .text_color(if sel { accent_text() } else { text_secondary() })
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -265,11 +266,11 @@ impl LiteConnectGpuiApp {
                             x11_row = x11_row.child(
                                 div()
                                     .id(("modal-x11-disp", usize::from(disp)))
-                                    .px(px(8.0))
-                                    .py(px(3.0))
-                                    .rounded(px(5.0))
+                                    .px(spx(8.0))
+                                    .py(spx(3.0))
+                                    .rounded(spx(5.0))
                                     .cursor_pointer()
-                                    .text_size(px(11.0))
+                                    .text_size(spx(11.0))
                                     .bg(if sel { accent() } else { bg_tertiary() })
                                     .text_color(if sel { accent_text() } else { text_secondary() })
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -334,7 +335,7 @@ impl LiteConnectGpuiApp {
                     .child(
                         div()
                             .flex()
-                            .gap(px(metrics::GAP))
+                            .gap(spx(metrics::GAP))
                             .child(
                                 crate::ui::Button::new("modal-cancel", "取消")
                                     .variant(crate::ui::ButtonVariant::Ghost)
@@ -370,14 +371,14 @@ impl LiteConnectGpuiApp {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(metrics::GAP))
+                        .gap(spx(metrics::GAP))
                         .child(
                             svg()
                                 .path("icons/shield.svg")
-                                .size(px(18.0))
+                                .size(spx(18.0))
                                 .text_color(if is_mismatch { danger() } else { accent() }),
                         )
-                        .child(div().text_size(px(15.0)).text_color(text_primary()).child(
+                        .child(div().text_size(spx(15.0)).text_color(text_primary()).child(
                             if is_mismatch {
                                 "警告：远程主机指纹已变更"
                             } else {
@@ -387,7 +388,7 @@ impl LiteConnectGpuiApp {
                 )
                 .child(
                     div()
-                        .text_size(px(metrics::BODY))
+                        .text_size(spx(metrics::BODY))
                         .text_color(text_secondary())
                         .child(format!("目标主机：{}:{}", pending.host, pending.port)),
                 )
@@ -395,14 +396,14 @@ impl LiteConnectGpuiApp {
                     div()
                         .flex()
                         .flex_col()
-                        .gap(px(4.0))
-                        .p(px(10.0))
-                        .rounded(px(7.0))
+                        .gap(spx(4.0))
+                        .p(spx(10.0))
+                        .rounded(spx(7.0))
                         .bg(bg_secondary())
                         .border_1()
                         .border_color(border_subtle())
                         .font_family(metrics::mono_font())
-                        .text_size(px(metrics::CAPTION))
+                        .text_size(spx(metrics::CAPTION))
                         .when_some(pending.existing_fingerprint.clone(), |d, old_fp| {
                             d.child(
                                 div()
@@ -420,8 +421,8 @@ impl LiteConnectGpuiApp {
                     div()
                         .flex()
                         .justify_end()
-                        .gap(px(metrics::GAP))
-                        .pt(px(6.0))
+                        .gap(spx(metrics::GAP))
+                        .pt(spx(6.0))
                         .child(crate::ui::Button::new("hk-reject", "拒绝连接").on_click(
                             cx.listener(|this, _, _, cx| {
                                 this.pending_host_key = None;

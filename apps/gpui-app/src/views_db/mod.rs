@@ -3,6 +3,7 @@ mod nav;
 mod query_tab;
 mod table_tab;
 
+use crate::ui::spx;
 use crate::app::LiteConnectGpuiApp;
 use crate::backend::UiEvent;
 use crate::inputs::InputId;
@@ -18,8 +19,10 @@ use lc_db::{
     DbQueryResult, DbSessionInfo, DbTableBrowseResult, DbTableInfo,
 };
 use serde_json::{Value, json};
+use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
@@ -103,6 +106,16 @@ pub struct DbLiveSession {
     pub loading_dbs: HashSet<String>,
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct DbQueryVisibleCache {
+    pub valid: bool,
+    pub revision: u64,
+    pub sort_col: Option<usize>,
+    pub sort_asc: bool,
+    pub filter: String,
+    pub indices: Arc<Vec<usize>>,
+}
+
 #[derive(Debug, Clone)]
 pub struct DbQueryTabState {
     pub id: String,
@@ -121,6 +134,7 @@ pub struct DbQueryTabState {
     pub timeout_ms: u64,
     pub output_tab: DbOutputTab,
     pub result: Option<DbQueryResult>,
+    pub result_revision: u64,
     pub error: Option<String>,
     pub sort_col: Option<usize>,
     pub sort_asc: bool,
@@ -130,6 +144,62 @@ pub struct DbQueryTabState {
     pub show_saved_picker: bool,
     pub show_settings_popover: bool,
     pub editor_height: f32,
+    pub grid_scroll: gpui::UniformListScrollHandle,
+    pub visible_cache: RefCell<DbQueryVisibleCache>,
+}
+
+impl DbQueryTabState {
+    /// Returns cached filtered & sorted row indices into `res.rows`, recomputing only when
+    /// the query result revision, sort column/direction, or filter string changes.
+    pub fn visible_indices(&self, res: &DbQueryResult) -> Arc<Vec<usize>> {
+        {
+            let cache = self.visible_cache.borrow();
+            if cache.valid
+                && cache.revision == self.result_revision
+                && cache.sort_col == self.sort_col
+                && cache.sort_asc == self.sort_asc
+                && cache.filter == self.result_filter
+            {
+                return Arc::clone(&cache.indices);
+            }
+        }
+        let needle = self.result_filter.trim().to_ascii_lowercase();
+        let mut indices: Vec<usize> = res
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| {
+                needle.is_empty()
+                    || res.columns.iter().any(|col| {
+                        format_cell_value(row.get(col))
+                            .to_ascii_lowercase()
+                            .contains(&needle)
+                    })
+            })
+            .map(|(i, _)| i)
+            .collect();
+        if let Some(ci) = self.sort_col
+            && let Some(cname) = res.columns.get(ci)
+        {
+            let asc = self.sort_asc;
+            indices.sort_by(|&a, &b| {
+                let ord = compare_json_values(
+                    res.rows.get(a).and_then(|r| r.get(cname)),
+                    res.rows.get(b).and_then(|r| r.get(cname)),
+                );
+                if asc { ord } else { ord.reverse() }
+            });
+        }
+        let indices = Arc::new(indices);
+        let mut cache = self.visible_cache.borrow_mut();
+        cache.valid = true;
+        cache.revision = self.result_revision;
+        cache.sort_col = self.sort_col;
+        cache.sort_asc = self.sort_asc;
+        cache.filter.clone_from(&self.result_filter);
+        cache.indices = Arc::clone(&indices);
+        indices
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -164,6 +234,7 @@ pub struct DbDataTabState {
     pub inserting_row: Option<BTreeMap<String, Value>>,
     pub inserting_col: Option<String>,
     pub show_more_menu: bool,
+    pub grid_scroll: gpui::UniformListScrollHandle,
 }
 
 #[derive(Debug, Clone)]
@@ -741,6 +812,11 @@ impl LiteConnectGpuiApp {
                     tab.page = result.page;
                     tab.page_size = result.page_size;
                     tab.result = Some(result);
+                    tab.grid_scroll
+                        .0
+                        .borrow()
+                        .base_handle
+                        .set_offset(gpui::Point::default());
                     tab.selected_rows.clear();
                     tab.dirty_rows.clear();
                     tab.editing_cell = None;
@@ -894,6 +970,12 @@ impl LiteConnectGpuiApp {
                 DbQueryReply::Ok { result, .. } => {
                     tab.error = None;
                     tab.result = Some(result.clone());
+                    tab.result_revision = tab.result_revision.wrapping_add(1);
+                    tab.grid_scroll
+                        .0
+                        .borrow()
+                        .base_handle
+                        .set_offset(gpui::Point::default());
                     tab.output_tab = DbOutputTab::Result;
                     tab.sort_col = None;
                     tab.sort_asc = true;
@@ -1049,6 +1131,7 @@ impl LiteConnectGpuiApp {
             timeout_ms: u64::from(self.prefs.db_timeout_secs) * 1000,
             output_tab: DbOutputTab::Result,
             result: None,
+            result_revision: 0,
             error: None,
             sort_col: None,
             sort_asc: true,
@@ -1058,6 +1141,8 @@ impl LiteConnectGpuiApp {
             show_saved_picker: false,
             show_settings_popover: false,
             editor_height: 170.0,
+            grid_scroll: gpui::UniformListScrollHandle::new(),
+            visible_cache: RefCell::new(DbQueryVisibleCache::default()),
         }));
         self.db_ui.focused_connection_id = Some(cid);
         self.db_ui.active_tab_id = Some(id);
@@ -1128,6 +1213,7 @@ impl LiteConnectGpuiApp {
             inserting_row: None,
             inserting_col: None,
             show_more_menu: false,
+            grid_scroll: gpui::UniformListScrollHandle::new(),
         }));
         self.db_ui.focused_connection_id = Some(connection_id);
         self.db_ui.active_tab_id = Some(tab_id.clone());
@@ -1635,9 +1721,9 @@ impl LiteConnectGpuiApp {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(px(8.0))
-                        .px(px(12.0))
-                        .py(px(5.0))
+                        .gap(spx(8.0))
+                        .px(spx(12.0))
+                        .py(spx(5.0))
                         .bg(if is_err {
                             gpui::Hsla::from(danger()).alpha(0.14)
                         } else {
@@ -1649,7 +1735,7 @@ impl LiteConnectGpuiApp {
                             div()
                                 .flex_1()
                                 .truncate()
-                                .text_size(px(11.5))
+                                .text_size(spx(11.5))
                                 .text_color(if is_err { danger() } else { text_primary() })
                                 .child(text),
                         )
@@ -1682,7 +1768,7 @@ impl LiteConnectGpuiApp {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .w(px(6.0))
+                                .w(spx(6.0))
                                 .h_full()
                                 .flex_shrink_0()
                                 .cursor_col_resize()
@@ -1709,7 +1795,7 @@ impl LiteConnectGpuiApp {
                                         .items_center()
                                         .w_full()
                                         .h_full()
-                                        .child(div().w(px(3.0)).h_full().bg(bg_panel()))
+                                        .child(div().w(spx(3.0)).h_full().bg(bg_panel()))
                                         .child(
                                             div()
                                                 .w(px(if resizing { 2.0 } else { 1.0 }))
@@ -1752,7 +1838,7 @@ impl LiteConnectGpuiApp {
                                             .flex_1()
                                             .items_center()
                                             .justify_center()
-                                            .text_size(px(12.0))
+                                            .text_size(spx(12.0))
                                             .text_color(text_secondary())
                                             .child("点击左侧表或顶部「+ 新建查询」开始工作")
                                             .into_any_element(),
@@ -1773,12 +1859,12 @@ impl LiteConnectGpuiApp {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .h(px(22.0))
-                        .px(px(12.0))
+                        .h(spx(22.0))
+                        .px(spx(12.0))
                         .bg(bg_secondary())
                         .border_t_1()
                         .border_color(border_subtle())
-                        .text_size(px(10.5))
+                        .text_size(spx(10.5))
                         .text_color(text_secondary())
                         .child(format!(
                             "{} · {}:{} · {} · {}",
@@ -1807,10 +1893,10 @@ impl LiteConnectGpuiApp {
             .flex()
             .items_center()
             .justify_between()
-            .h(px(40.0))
+            .h(spx(40.0))
             .flex_shrink_0()
-            .px(px(10.0))
-            .gap(px(8.0))
+            .px(spx(10.0))
+            .gap(spx(8.0))
             .bg(bg_secondary())
             .border_b_1()
             .border_color(border_subtle())
@@ -1818,7 +1904,7 @@ impl LiteConnectGpuiApp {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(spx(8.0))
                     .min_w_0()
                     .child(
                         IconButton::new("db-nav-toggle", "icons/split-left.svg")
@@ -1831,7 +1917,7 @@ impl LiteConnectGpuiApp {
                     )
                     .child(
                         div()
-                            .text_size(px(13.0))
+                            .text_size(spx(13.0))
                             .text_color(text_primary())
                             .child("数据库"),
                     )
@@ -1844,16 +1930,16 @@ impl LiteConnectGpuiApp {
                                 .id("db-conn-switcher-btn")
                                 .flex()
                                 .items_center()
-                                .gap(px(5.0))
-                                .px(px(8.0))
-                                .py(px(3.0))
-                                .rounded(px(metrics::RADIUS))
+                                .gap(spx(5.0))
+                                .px(spx(8.0))
+                                .py(spx(3.0))
+                                .rounded(spx(metrics::RADIUS))
                                 .bg(bg_tertiary())
                                 .border_1()
                                 .border_color(border_subtle())
                                 .hover(|s| s.bg(bg_hover()))
                                 .cursor_pointer()
-                                .text_size(px(11.5))
+                                .text_size(spx(11.5))
                                 .text_color(text_primary())
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.db_ui.show_conn_switcher = !this.db_ui.show_conn_switcher;
@@ -1863,7 +1949,7 @@ impl LiteConnectGpuiApp {
                                 .child(
                                     svg()
                                         .path("icons/chevron-down.svg")
-                                        .size(px(11.0))
+                                        .size(spx(11.0))
                                         .text_color(icon_muted()),
                                 ),
                         )
@@ -1873,14 +1959,14 @@ impl LiteConnectGpuiApp {
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(6.0))
-                                .pl(px(8.0))
+                                .gap(spx(6.0))
+                                .pl(spx(8.0))
                                 .border_l_1()
                                 .border_color(border_subtle())
-                                .child(div().size(px(6.0)).rounded(px(99.0)).bg(success()))
+                                .child(div().size(spx(6.0)).rounded(spx(99.0)).bg(success()))
                                 .child(
                                     div()
-                                        .text_size(px(11.5))
+                                        .text_size(spx(11.5))
                                         .text_color(text_secondary())
                                         .child(format!(
                                             "{} · {}",
@@ -1909,7 +1995,7 @@ impl LiteConnectGpuiApp {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(6.0))
+                        .gap(spx(6.0))
                         .flex_shrink_0()
                         .child(
                             pill_btn("db-top-new-query", "+ 新建查询", false).on_click(
@@ -1936,14 +2022,14 @@ impl LiteConnectGpuiApp {
                             b.child(
                                 div()
                                     .id("db-top-cancel-script")
-                                    .px(px(9.0))
-                                    .py(px(3.0))
-                                    .rounded(px(6.0))
+                                    .px(spx(9.0))
+                                    .py(spx(3.0))
+                                    .rounded(spx(6.0))
                                     .bg(gpui::Hsla::from(danger()).alpha(0.18))
                                     .border_1()
                                     .border_color(danger())
                                     .cursor_pointer()
-                                    .text_size(px(11.5))
+                                    .text_size(spx(11.5))
                                     .text_color(danger())
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         if let Some(jid) = this.db_ui.script_job_id.take() {
@@ -1974,23 +2060,23 @@ impl LiteConnectGpuiApp {
             .flex_1()
             .items_center()
             .justify_center()
-            .gap(px(12.0))
-            .p(px(24.0))
+            .gap(spx(12.0))
+            .p(spx(24.0))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_center()
-                    .size(px(54.0))
-                    .rounded(px(14.0))
+                    .size(spx(54.0))
+                    .rounded(spx(14.0))
                     .bg(gpui::Hsla::from(accent()).alpha(0.14))
                     .border_1()
                     .border_color(gpui::Hsla::from(accent()).alpha(0.28))
-                    .child(svg().path("icons/database.svg").size(px(26.0)).text_color(accent())),
+                    .child(svg().path("icons/database.svg").size(spx(26.0)).text_color(accent())),
             )
             .child(
                 div()
-                    .text_size(px(18.0))
+                    .text_size(spx(18.0))
                     .text_color(text_primary())
                     .child(if has_conns {
                         "选择一个数据库连接"
@@ -2000,7 +2086,7 @@ impl LiteConnectGpuiApp {
             )
             .child(
                 div()
-                    .text_size(px(12.5))
+                    .text_size(spx(12.5))
                     .text_color(text_secondary())
                     .child(if has_conns {
                         "在左侧点击任意连接即可同时维护多个在线会话、多标签 SQL 与表数据"
@@ -2037,9 +2123,9 @@ impl LiteConnectGpuiApp {
             .flex()
             .items_center()
             .gap(px(2.0))
-            .h(px(34.0))
+            .h(spx(34.0))
             .flex_shrink_0()
-            .px(px(6.0))
+            .px(spx(6.0))
             .bg(bg_secondary())
             .border_b_1()
             .border_color(border_subtle())
@@ -2071,12 +2157,12 @@ impl LiteConnectGpuiApp {
                     .id(("db-tab-item", idx))
                     .flex()
                     .items_center()
-                    .gap(px(5.0))
-                    .h(px(27.0))
-                    .px(px(9.0))
-                    .rounded(px(6.0))
+                    .gap(spx(5.0))
+                    .h(spx(27.0))
+                    .px(spx(9.0))
+                    .rounded(spx(6.0))
                     .flex_shrink_0()
-                    .max_w(px(220.0))
+                    .max_w(spx(220.0))
                     .bg(if is_active {
                         bg_active_pill()
                     } else {
@@ -2125,19 +2211,19 @@ impl LiteConnectGpuiApp {
                     .child(
                         svg()
                             .path(icon)
-                            .size(px(12.0))
+                            .size(spx(12.0))
                             .flex_shrink_0()
                             .text_color(if is_active { accent() } else { icon_muted() }),
                     )
                     .child(if is_renaming {
                         div()
-                            .w(px(110.0))
+                            .w(spx(110.0))
                             .child(self.input_view(InputId::DbTabRename))
                             .into_any_element()
                     } else {
                         div()
                             .truncate()
-                            .text_size(px(11.5))
+                            .text_size(spx(11.5))
                             .text_color(if is_active {
                                 text_primary()
                             } else {
@@ -2149,10 +2235,10 @@ impl LiteConnectGpuiApp {
                     .when_some(conn_chip, |d, cname| {
                         d.child(
                             div()
-                                .px(px(4.0))
-                                .rounded(px(3.0))
+                                .px(spx(4.0))
+                                .rounded(spx(3.0))
                                 .bg(bg_tertiary())
-                                .text_size(px(9.5))
+                                .text_size(spx(9.5))
                                 .text_color(text_secondary())
                                 .child(cname),
                         )
@@ -2160,10 +2246,10 @@ impl LiteConnectGpuiApp {
                     .when(is_tx, |d| {
                         d.child(
                             div()
-                                .px(px(4.0))
-                                .rounded(px(3.0))
+                                .px(spx(4.0))
+                                .rounded(spx(3.0))
                                 .bg(gpui::Hsla::from(warning()).alpha(0.2))
-                                .text_size(px(9.0))
+                                .text_size(spx(9.0))
                                 .text_color(warning())
                                 .child("TX"),
                         )
@@ -2171,8 +2257,8 @@ impl LiteConnectGpuiApp {
                     .when(!is_tx && is_dirty, |d| {
                         d.child(
                             div()
-                                .size(px(6.0))
-                                .rounded(px(99.0))
+                                .size(spx(6.0))
+                                .rounded(spx(99.0))
                                 .bg(warning()),
                         )
                     })
@@ -2182,8 +2268,8 @@ impl LiteConnectGpuiApp {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .size(px(16.0))
-                            .rounded(px(3.0))
+                            .size(spx(16.0))
+                            .rounded(spx(3.0))
                             .hover(|s| s.bg(bg_hover()))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
@@ -2193,7 +2279,7 @@ impl LiteConnectGpuiApp {
                             .child(
                                 svg()
                                     .path("icons/close.svg")
-                                    .size(px(10.0))
+                                    .size(spx(10.0))
                                     .text_color(icon_muted()),
                             ),
                     ),
@@ -2206,8 +2292,8 @@ impl LiteConnectGpuiApp {
                 .flex()
                 .items_center()
                 .justify_center()
-                .size(px(26.0))
-                .rounded(px(6.0))
+                .size(spx(26.0))
+                .rounded(spx(6.0))
                 .flex_shrink_0()
                 .cursor_pointer()
                 .hover(|s| s.bg(bg_hover()))
@@ -2219,7 +2305,7 @@ impl LiteConnectGpuiApp {
                 .child(
                     svg()
                         .path("icons/plus.svg")
-                        .size(px(13.0))
+                        .size(spx(13.0))
                         .text_color(icon_muted()),
                 ),
         )
@@ -2443,5 +2529,102 @@ impl LiteConnectGpuiApp {
             out.push(self.render_db_dangerous_sql_modal(m, cx).into_any_element());
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DbOutputTab, DbQueryTabState, DbQueryVisibleCache};
+    use lc_db::DbQueryResult;
+    use serde_json::json;
+    use std::cell::RefCell;
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    fn sample_query_tab() -> DbQueryTabState {
+        DbQueryTabState {
+            id: "q1".to_owned(),
+            connection_id: "c1".to_owned(),
+            title: "查询 1".to_owned(),
+            database: None,
+            sql: "SELECT id, name FROM users".to_owned(),
+            dirty: false,
+            saved_query_id: None,
+            loading: false,
+            query_id: None,
+            in_transaction: false,
+            tx_started_at_ms: None,
+            read_only: false,
+            max_rows: 1000,
+            timeout_ms: 30_000,
+            output_tab: DbOutputTab::Result,
+            result: None,
+            result_revision: 1,
+            error: None,
+            sort_col: None,
+            sort_asc: true,
+            result_filter: String::new(),
+            show_db_picker: false,
+            db_picker_filter: String::new(),
+            show_saved_picker: false,
+            show_settings_popover: false,
+            editor_height: 170.0,
+            grid_scroll: gpui::UniformListScrollHandle::new(),
+            visible_cache: RefCell::new(DbQueryVisibleCache::default()),
+        }
+    }
+
+    fn make_row(id: i64, name: &str) -> BTreeMap<String, serde_json::Value> {
+        let mut m = BTreeMap::new();
+        m.insert("id".to_owned(), json!(id));
+        m.insert("name".to_owned(), json!(name));
+        m
+    }
+
+    #[test]
+    fn query_visible_indices_cache_hits_and_invalidates() {
+        let mut tab = sample_query_tab();
+        let res = DbQueryResult {
+            columns: vec!["id".to_owned(), "name".to_owned()],
+            rows: vec![
+                make_row(3, "Charlie"),
+                make_row(1, "Alice"),
+                make_row(2, "Bob"),
+            ],
+            row_count: 3,
+            affected_rows: None,
+            duration_ms: 5,
+            truncated: false,
+            has_result_set: true,
+        };
+
+        let first = tab.visible_indices(&res);
+        let second = tab.visible_indices(&res);
+        assert!(Arc::ptr_eq(&first, &second));
+        assert_eq!(*first, vec![0, 1, 2]);
+
+        // Sorting invalidates cache and sorts ascending by id
+        tab.sort_col = Some(0);
+        tab.sort_asc = true;
+        let sorted_asc = tab.visible_indices(&res);
+        assert!(!Arc::ptr_eq(&first, &sorted_asc));
+        assert_eq!(*sorted_asc, vec![1, 2, 0]);
+        assert!(Arc::ptr_eq(&sorted_asc, &tab.visible_indices(&res)));
+
+        // Descending sort invalidates cache
+        tab.sort_asc = false;
+        let sorted_desc = tab.visible_indices(&res);
+        assert_eq!(*sorted_desc, vec![0, 2, 1]);
+
+        // Filter invalidates cache
+        tab.result_filter = "ali".to_owned();
+        let filtered = tab.visible_indices(&res);
+        assert_eq!(*filtered, vec![1]);
+
+        // Result revision bump invalidates cache
+        tab.result_revision += 1;
+        let refreshed = tab.visible_indices(&res);
+        assert!(!Arc::ptr_eq(&filtered, &refreshed));
+        assert_eq!(*refreshed, vec![1]);
     }
 }

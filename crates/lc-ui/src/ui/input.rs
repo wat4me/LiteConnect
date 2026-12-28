@@ -1,3 +1,4 @@
+use crate::ui::metrics::spx;
 use crate::theme::{
     accent, bg_active_pill, bg_primary, border_color, border_subtle, text_primary, text_secondary,
 };
@@ -547,7 +548,7 @@ impl Render for TextInput {
                 .flex()
                 .items_center()
                 .when(focused, |d| {
-                    d.child(div().w(px(1.5)).h(px(14.0)).bg(accent()).mr(px(1.0)))
+                    d.child(div().w(px(1.5)).h(spx(14.0)).bg(accent()).mr(px(1.0)))
                 })
                 .child(
                     div()
@@ -579,7 +580,7 @@ impl Render for TextInput {
                     )
                 })
                 .when(focused && !has_sel, |d| {
-                    d.child(div().w(px(1.5)).h(px(14.0)).bg(accent()))
+                    d.child(div().w(px(1.5)).h(spx(14.0)).bg(accent()))
                 })
                 .when(!after.is_empty(), |d| d.child(after))
                 .into_any_element()
@@ -591,7 +592,7 @@ impl Render for TextInput {
                 .text_color(text_primary())
                 .child(display)
                 .when(focused, |d| {
-                    d.child(div().w(px(1.5)).h(px(14.0)).bg(accent()).ml(px(1.0)))
+                    d.child(div().w(px(1.5)).h(spx(14.0)).bg(accent()).ml(px(1.0)))
                 })
                 .into_any_element()
         };
@@ -617,21 +618,23 @@ impl Render for TextInput {
             .flex()
             .when(self.multiline, gpui::Styled::items_start)
             .when(!self.multiline, gpui::Styled::items_center)
-            .gap(px(6.0))
+            .gap(spx(6.0))
             .w_full()
+            .min_w_0()
+            .overflow_hidden()
             .when(self.fill_height, |d| d.flex_1().h_full().min_h_0())
-            .when(!self.fill_height, |d| d.h(px(height)))
-            .px(px(if self.borderless {
+            .when(!self.fill_height, |d| d.h(spx(height)))
+            .px(spx(if self.borderless {
                 2.0
             } else if self.compact {
                 7.0
             } else {
                 9.0
             }))
-            .when(self.multiline, |d| d.py(px(if self.borderless { 2.0 } else { 6.0 })))
+            .when(self.multiline, |d| d.py(spx(if self.borderless { 2.0 } else { 6.0 })))
             .when(self.borderless, |d| d.bg(gpui::transparent_black()))
             .when(!self.borderless, |d| {
-                d.rounded(px(if self.compact { 5.0 } else { metrics::RADIUS }))
+                d.rounded(spx(if self.compact { 5.0 } else { metrics::RADIUS }))
                     .bg(bg_primary())
                     .border_1()
                     .border_color(if focused { accent() } else { border_subtle() })
@@ -653,7 +656,7 @@ impl Render for TextInput {
                 d.child(
                     svg()
                         .path(icon)
-                        .size(px(if self.compact { 11.5 } else { 13.0 }))
+                        .size(spx(if self.compact { 11.5 } else { 13.0 }))
                         .text_color(text_secondary()),
                 )
             })
@@ -661,7 +664,10 @@ impl Render for TextInput {
                 div()
                     .id("ui-input-scroll")
                     .flex_1()
-                    .when(self.multiline, |d| d.h_full().overflow_y_scroll())
+                    .min_w_0()
+                    .when(self.multiline, |d| {
+                        d.h_full().overflow_y_scroll().overflow_x_hidden()
+                    })
                     .when(!self.multiline, |d| {
                         d.flex()
                             .items_center()
@@ -669,7 +675,7 @@ impl Render for TextInput {
                             .whitespace_nowrap()
                     })
                     .when(self.monospace, |d| d.font_family(metrics::mono_font()))
-                    .text_size(px(font_sz))
+                    .text_size(spx(font_sz))
                     .child(text_content),
             )
             .when(self.clearable && has_value, |d| {
@@ -679,8 +685,8 @@ impl Render for TextInput {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .size(px(16.0))
-                        .rounded(px(4.0))
+                        .size(spx(16.0))
+                        .rounded(spx(4.0))
                         .cursor_pointer()
                         .hover(|s| s.bg(bg_active_pill()))
                         .tooltip(make_tooltip("清空"))
@@ -691,7 +697,7 @@ impl Render for TextInput {
                         .child(
                             svg()
                                 .path("icons/close.svg")
-                                .size(px(9.5))
+                                .size(spx(9.5))
                                 .text_color(text_secondary()),
                         ),
                 )
@@ -706,7 +712,7 @@ impl TextInput {
                 .flex()
                 .items_center()
                 .when(focused, |d| {
-                    d.child(div().w(px(1.5)).h(px(14.0)).bg(accent()).mr(px(1.0)))
+                    d.child(div().w(px(1.5)).h(spx(14.0)).bg(accent()).mr(px(1.0)))
                 })
                 .child(
                     div()
@@ -716,7 +722,7 @@ impl TextInput {
                 .into_any_element();
         }
         let cursor = clamp_char_boundary(display, self.selected_range.end);
-        let mut col = div().flex().flex_col().w_full().gap(px(1.0));
+        let mut col = div().flex().flex_col().w_full().min_w_0().gap(px(2.0));
         let mut byte_pos = 0usize;
         for line in display.split('\n') {
             let line_end = byte_pos + line.len();
@@ -728,21 +734,31 @@ impl TextInput {
                 col = col.child(
                     div()
                         .flex()
+                        .flex_wrap()
                         .items_center()
-                        .min_h(px(16.0))
+                        .w_full()
+                        .min_w_0()
+                        .min_h(spx(18.0))
+                        .line_height(spx(18.0))
                         .text_color(text_primary())
-                        .when(!before.is_empty(), |d| d.child(before))
-                        .child(div().w(px(1.5)).h(px(14.0)).bg(accent()))
-                        .when(!after.is_empty(), |d| d.child(after)),
+                        .when(!before.is_empty(), |d| d.child(div().min_w_0().child(before)))
+                        .child(div().w(px(1.5)).h(spx(14.0)).flex_shrink_0().bg(accent()))
+                        .when(!after.is_empty(), |d| d.child(div().min_w_0().child(after))),
                 );
             } else {
-                col = col.child(div().min_h(px(16.0)).text_color(text_primary()).child(
-                    if line.is_empty() {
-                        " ".to_owned()
-                    } else {
-                        line.to_owned()
-                    },
-                ));
+                col = col.child(
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .min_h(spx(18.0))
+                        .line_height(spx(18.0))
+                        .text_color(text_primary())
+                        .child(if line.is_empty() {
+                            " ".to_owned()
+                        } else {
+                            line.to_owned()
+                        }),
+                );
             }
             byte_pos = line_end + 1;
         }

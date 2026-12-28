@@ -2,9 +2,9 @@ use lc_protocol::SessionId;
 
 /// Host tabs keep their opening order even when the first terminal is closed.
 #[derive(Default)]
-pub(super) struct HostTabs(Vec<HostTab>);
+pub struct HostTabs(Vec<HostTab>);
 
-pub(super) struct HostTab {
+pub struct HostTab {
     pub connection_id: String,
     pub active: SessionId,
     terminals: Vec<SessionId>,

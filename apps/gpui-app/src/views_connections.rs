@@ -1,3 +1,4 @@
+use crate::ui::spx;
 use crate::ui::metrics;
 use crate::app::{ConnTestBadge, GroupFilter, LiteConnectGpuiApp};
 use crate::inputs::InputId;
@@ -35,6 +36,7 @@ pub struct ConnContextMenu {
 pub struct GroupContextMenu {
     pub group: Group,
     pub pos: Point<Pixels>,
+    pub choosing_parent: bool,
 }
 
 const COLOR_TAG_FILTERS: &[(&str, &str, u32)] = &[
@@ -58,8 +60,8 @@ fn render_count_pill(count: usize, active: bool) -> gpui::Div {
         .flex()
         .items_center()
         .justify_center()
-        .min_w(px(22.0))
-        .px(px(7.0))
+        .min_w(spx(22.0))
+        .px(spx(7.0))
         .py(px(1.5))
         .rounded_full()
         .bg(if active {
@@ -67,7 +69,7 @@ fn render_count_pill(count: usize, active: bool) -> gpui::Div {
         } else {
             Hsla::from(bg_tertiary()).alpha(0.85).into()
         })
-        .text_size(px(11.0))
+        .text_size(spx(11.0))
         .font_weight(if active {
             FontWeight::MEDIUM
         } else {
@@ -95,9 +97,9 @@ fn render_smart_nav_row(
         .items_center()
         .justify_between()
         .flex_shrink_0()
-        .h(px(35.0))
-        .px(px(10.0))
-        .rounded(px(5.0))
+        .h(spx(35.0))
+        .px(spx(10.0))
+        .rounded(spx(5.0))
         .border_1()
         .cursor_pointer()
         .when(active, |d| {
@@ -112,15 +114,15 @@ fn render_smart_nav_row(
             div()
                 .flex()
                 .items_center()
-                .gap(px(metrics::GAP))
-                .child(svg().path(icon).size(px(14.5)).text_color(if active {
+                .gap(spx(metrics::GAP))
+                .child(svg().path(icon).size(spx(14.5)).text_color(if active {
                     text_primary()
                 } else {
                     icon_muted()
                 }))
                 .child(
                     div()
-                        .text_size(px(13.0))
+                        .text_size(spx(13.0))
                         .font_weight(if active {
                             FontWeight::MEDIUM
                         } else {
@@ -190,10 +192,45 @@ pub(crate) fn conn_matches_query(c: &Connection, query: &str) -> bool {
             .is_some_and(|n| n.to_ascii_lowercase().contains(query))
 }
 
+fn group_subtree_ids(groups: &[Group], root_id: &str) -> std::collections::HashSet<String> {
+    let mut visited = std::collections::HashSet::new();
+    let mut stack = vec![root_id.to_owned()];
+    while let Some(cur) = stack.pop() {
+        if !visited.insert(cur.clone()) {
+            continue;
+        }
+        for g in groups {
+            if g.parent_id.as_deref() == Some(cur.as_str()) && !visited.contains(&g.id) {
+                stack.push(g.id.clone());
+            }
+        }
+    }
+    visited
+}
+
+fn group_path_label(groups: &[Group], group_id: &str) -> String {
+    let mut parts = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut cur = Some(group_id);
+    while let Some(id) = cur {
+        if !seen.insert(id) {
+            break;
+        }
+        let Some(g) = groups.iter().find(|g| g.id == id) else {
+            break;
+        };
+        parts.push(g.name.as_str());
+        cur = g.parent_id.as_deref();
+    }
+    parts.reverse();
+    parts.join(" / ")
+}
+
 fn collect_group_tree<'a>(
     groups: &'a [Group],
     parent_id: Option<&str>,
     depth: usize,
+    collapsed: Option<&std::collections::HashSet<String>>,
     out: &mut Vec<(&'a Group, usize, usize)>,
 ) {
     if depth > 8 {
@@ -215,7 +252,10 @@ fn collect_group_tree<'a>(
     children.sort_by_key(|(_, g)| (g.order, g.name.to_lowercase()));
     for (idx, g) in children {
         out.push((g, idx, depth));
-        collect_group_tree(groups, Some(g.id.as_str()), depth + 1, out);
+        let is_collapsed = collapsed.is_some_and(|set| set.contains(&g.id));
+        if !is_collapsed {
+            collect_group_tree(groups, Some(g.id.as_str()), depth + 1, collapsed, out);
+        }
     }
 }
 
@@ -262,10 +302,12 @@ impl LiteConnectGpuiApp {
                 GroupFilter::Pinned => c.pinned.unwrap_or(false),
                 GroupFilter::Recent => c.last_connected_at.is_some_and(|t| t > 0),
                 GroupFilter::Tag(tag) => c.color_tag.as_deref() == Some(tag.as_str()),
-                GroupFilter::Group(i) => self
-                    .groups
-                    .get(*i)
-                    .is_some_and(|g| c.group.as_deref() == Some(g.id.as_str())),
+                GroupFilter::Group(i) => self.groups.get(*i).is_some_and(|g| {
+                    let subtree = group_subtree_ids(&self.groups, &g.id);
+                    c.group
+                        .as_deref()
+                        .is_some_and(|gid| subtree.contains(gid))
+                }),
             })
             .collect();
 
@@ -286,18 +328,29 @@ impl LiteConnectGpuiApp {
             .cloned()
             .collect();
 
-        let cross_group_hits = if !query.is_empty() && matches!(self.group_filter, GroupFilter::Group(_)) {
-            let active_gid = match &self.group_filter {
-                GroupFilter::Group(i) => self.groups.get(*i).map(|g| g.id.as_str()),
-                _ => None,
+        let cross_group_hits =
+            if !query.is_empty() && matches!(self.group_filter, GroupFilter::Group(_)) {
+                let subtree = match &self.group_filter {
+                    GroupFilter::Group(i) => self
+                        .groups
+                        .get(*i)
+                        .map(|g| group_subtree_ids(&self.groups, &g.id)),
+                    _ => None,
+                };
+                self.connections
+                    .iter()
+                    .filter(|c| {
+                        let in_active = subtree.as_ref().is_some_and(|set| {
+                            c.group
+                                .as_deref()
+                                .is_some_and(|gid| set.contains(gid))
+                        });
+                        !in_active && conn_matches_query(c, &query)
+                    })
+                    .count()
+            } else {
+                0
             };
-            self.connections
-                .iter()
-                .filter(|c| c.group.as_deref() != active_gid && conn_matches_query(c, &query))
-                .count()
-        } else {
-            0
-        };
 
         let sort_mode = if self.group_filter == GroupFilter::Recent && self.conn_sort_mode == ConnSortMode::Default {
             ConnSortMode::Recent
@@ -366,16 +419,16 @@ impl LiteConnectGpuiApp {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .px(px(12.0))
-                    .py(px(6.0))
-                    .mb(px(8.0))
-                    .rounded(px(5.0))
+                    .px(spx(12.0))
+                    .py(spx(6.0))
+                    .mb(spx(8.0))
+                    .rounded(spx(5.0))
                     .bg(Hsla::from(accent()).alpha(0.10))
                     .border_1()
                     .border_color(Hsla::from(accent()).alpha(0.32))
                     .cursor_pointer()
                     .hover(|s| s.bg(Hsla::from(accent()).alpha(0.16)))
-                    .text_size(px(12.0))
+                    .text_size(spx(12.0))
                     .text_color(accent())
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.group_filter = GroupFilter::All;
@@ -399,8 +452,9 @@ impl LiteConnectGpuiApp {
             .id("conn-list-scroll")
             .track_scroll(&self.conn_scroll)
             .min_h_0()
-            .pt(px(6.0))
-            .gap(px(metrics::Density::from(self.conn_compact).gap()))
+            .pt(spx(6.0))
+            .pr(spx(14.0))
+            .gap(spx(metrics::Density::from(self.conn_compact).gap()))
             .flex()
             .flex_col()
             .flex_1()
@@ -421,9 +475,9 @@ impl LiteConnectGpuiApp {
                 .flex_1()
                 .h_full()
                 .overflow_hidden()
-                .px(px(20.0))
-                .pt(px(16.0))
-                .pb(px(12.0))
+                .px(spx(20.0))
+                .pt(spx(16.0))
+                .pb(spx(12.0))
                 .child(toolbar)
                 .when_some(cross_hint, gpui::ParentElement::child)
                 .child(
@@ -465,9 +519,9 @@ impl LiteConnectGpuiApp {
             .flex()
             .items_center()
             .justify_between()
-            .h(px(36.0))
-            .px(px(11.0))
-            .rounded(px(8.0))
+            .h(spx(36.0))
+            .px(spx(11.0))
+            .rounded(spx(8.0))
             .bg(bg_primary())
             .border_1()
             .border_color(border_subtle())
@@ -486,16 +540,16 @@ impl LiteConnectGpuiApp {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(metrics::GAP))
+                    .gap(spx(metrics::GAP))
                     .child(
                         svg()
                             .path("icons/ai-chat.svg")
-                            .size(px(15.0))
+                            .size(spx(15.0))
                             .text_color(icon_muted()),
                     )
                     .child(
                         div()
-                            .text_size(px(13.0))
+                            .text_size(spx(13.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(text_primary())
                             .child("AI 会话"),
@@ -505,30 +559,30 @@ impl LiteConnectGpuiApp {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(6.0))
+                    .gap(spx(6.0))
                     .when(ai_count > 0, |d| d.child(render_count_pill(ai_count, false)))
                     .child(
                         svg()
                             .path("icons/chevron-right.svg")
-                            .size(px(12.0))
+                            .size(spx(12.0))
                             .text_color(text_secondary()),
                     ),
             );
 
         let ai_divider = div()
-            .my(px(10.0))
+            .my(spx(10.0))
             .h(px(1.0))
             .w_full()
             .bg(Hsla::from(border_subtle()).alpha(0.80));
 
         // Navigation label + native IME search box.
         let nav_label = div()
-            .px(px(4.0))
-            .pb(px(4.0))
-            .text_size(px(metrics::CAPTION))
+            .px(spx(4.0))
+            .pb(spx(4.0))
+            .text_size(spx(metrics::CAPTION))
             .text_color(Hsla::from(text_secondary()).alpha(0.85))
             .child("导航");
-        let group_search_box = div().mb(px(10.0)).child(self.input_view(InputId::GroupSearch));
+        let group_search_box = div().mb(spx(10.0)).child(self.input_view(InputId::GroupSearch));
 
         let mut scroll_col = div()
             .id("conn-group-panel-scroll")
@@ -537,8 +591,9 @@ impl LiteConnectGpuiApp {
             .flex()
             .flex_col()
             .flex_1()
-            .gap(px(3.0))
-            .pb(px(8.0))
+            .gap(spx(3.0))
+            .pr(spx(12.0))
+            .pb(spx(8.0))
             .overflow_y_scroll();
 
         if gq.is_empty() {
@@ -548,9 +603,9 @@ impl LiteConnectGpuiApp {
             scroll_col = scroll_col
                 .child(
                     div()
-                        .px(px(10.0))
-                        .pb(px(4.0))
-                        .text_size(px(metrics::CAPTION))
+                        .px(spx(10.0))
+                        .pb(spx(4.0))
+                        .text_size(spx(metrics::CAPTION))
                         .text_color(Hsla::from(text_secondary()).alpha(0.85))
                         .child("智能视图"),
                 )
@@ -604,16 +659,16 @@ impl LiteConnectGpuiApp {
                 scroll_col = scroll_col
                     .child(
                         div()
-                            .my(px(8.0))
+                            .my(spx(8.0))
                             .h(px(1.0))
                             .w_full()
                             .bg(Hsla::from(border_subtle()).alpha(0.70)),
                     )
                     .child(
                         div()
-                            .px(px(10.0))
-                            .pb(px(4.0))
-                            .text_size(px(metrics::CAPTION))
+                            .px(spx(10.0))
+                            .pb(spx(4.0))
+                            .text_size(spx(metrics::CAPTION))
                             .text_color(Hsla::from(text_secondary()).alpha(0.85))
                             .child("标签"),
                     );
@@ -627,9 +682,9 @@ impl LiteConnectGpuiApp {
                             .items_center()
                             .justify_between()
                             .flex_shrink_0()
-                            .h(px(33.0))
-                            .px(px(10.0))
-                            .rounded(px(5.0))
+                            .h(spx(33.0))
+                            .px(spx(10.0))
+                            .rounded(spx(5.0))
                             .border_1()
                             .cursor_pointer()
                             .when(active, |d| {
@@ -647,11 +702,11 @@ impl LiteConnectGpuiApp {
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(px(metrics::GAP))
-                                    .child(div().size(px(8.0)).rounded_full().bg(rgb(hex)))
+                                    .gap(spx(metrics::GAP))
+                                    .child(div().size(spx(8.0)).rounded_full().bg(rgb(hex)))
                                     .child(
                                         div()
-                                            .text_size(px(metrics::BODY))
+                                            .text_size(spx(metrics::BODY))
                                             .font_weight(if active {
                                                 FontWeight::MEDIUM
                                             } else {
@@ -672,7 +727,7 @@ impl LiteConnectGpuiApp {
 
             scroll_col = scroll_col.child(
                 div()
-                    .my(px(8.0))
+                    .my(spx(8.0))
                     .h(px(1.0))
                     .w_full()
                     .bg(Hsla::from(border_subtle()).alpha(0.70)),
@@ -682,18 +737,25 @@ impl LiteConnectGpuiApp {
         // Groups header (clean label; right-click group for actions, bottom button to add group).
         scroll_col = scroll_col.child(
             div()
-                .px(px(10.0))
-                .pb(px(4.0))
-                .text_size(px(metrics::CAPTION))
+                .px(spx(10.0))
+                .pb(spx(4.0))
+                .text_size(spx(metrics::CAPTION))
                 .text_color(Hsla::from(text_secondary()).alpha(0.85))
                 .child("分组"),
         );
 
         // Hierarchical groups tree with inline connections.
         let mut flat_groups = Vec::new();
-        collect_group_tree(&self.groups, None, 0, &mut flat_groups);
+        let collapsed_opt = gq.is_empty().then_some(&self.collapsed_group_ids);
+        collect_group_tree(&self.groups, None, 0, collapsed_opt, &mut flat_groups);
 
         for (g, idx, depth) in flat_groups {
+            let subtree = group_subtree_ids(&self.groups, &g.id);
+            let subtree_count = self
+                .connections
+                .iter()
+                .filter(|c| c.group.as_deref().is_some_and(|gid| subtree.contains(gid)))
+                .count();
             let group_conns: Vec<&Connection> = self
                 .connections
                 .iter()
@@ -705,7 +767,14 @@ impl LiteConnectGpuiApp {
                 .filter(|c| conn_matches_query(c, &gq))
                 .collect();
             let g_matches = gq.is_empty() || g.name.to_ascii_lowercase().contains(&gq);
-            if !g_matches && matching_conns.is_empty() {
+            let any_descendant_matches = !gq.is_empty()
+                && self.connections.iter().any(|c| {
+                    c.group
+                        .as_deref()
+                        .is_some_and(|gid| subtree.contains(gid))
+                        && conn_matches_query(c, &gq)
+                });
+            if !g_matches && matching_conns.is_empty() && !any_descendant_matches {
                 continue;
             }
             let collapsed = gq.is_empty() && self.collapsed_group_ids.contains(&g.id);
@@ -713,8 +782,13 @@ impl LiteConnectGpuiApp {
             let is_renaming = self.group_rename_id.as_deref() == Some(g.id.as_str());
             let indent_px = px(f32::from(u16::try_from(depth).unwrap_or(8)) * 12.0 + 4.0);
             let gid_toggle = g.id.clone();
+            let gid_select = g.id.clone();
             let gid_drop = g.id.clone();
+            let gid_sub_btn = g.id.clone();
             let g_ctx_right = g.clone();
+            let g_ctx_btn = g.clone();
+            let row_group: SharedString = format!("grp-row-{idx}").into();
+            let row_group_hover = row_group.clone();
             let is_drag_group_target = self
                 .conn_drag
                 .as_ref()
@@ -722,14 +796,15 @@ impl LiteConnectGpuiApp {
 
             let row = div()
                 .id(("grp-tree-row", idx))
+                .group(row_group)
                 .flex()
                 .items_center()
                 .justify_between()
                 .flex_shrink_0()
-                .h(px(35.0))
+                .h(spx(35.0))
                 .pl(indent_px)
-                .pr(px(10.0))
-                .rounded(px(5.0))
+                .pr(spx(8.0))
+                .rounded(spx(5.0))
                 .border_1()
                 .cursor_pointer()
                 .when(is_drag_group_target, |d| {
@@ -742,7 +817,6 @@ impl LiteConnectGpuiApp {
                     d.border_color(gpui::transparent_black())
                         .hover(|s| s.bg(Hsla::from(bg_hover()).alpha(0.55)))
                 })
-                .tooltip(make_tooltip("右键可重命名/新建子分组/设为默认/删除"))
                 .on_mouse_move(cx.listener(move |this, ev: &gpui::MouseMoveEvent, _, cx| {
                     if ev.dragging()
                         && let Some(drag) = this.conn_drag.as_mut()
@@ -764,19 +838,27 @@ impl LiteConnectGpuiApp {
                         this.group_context_menu = Some(GroupContextMenu {
                             group: g_ctx_right.clone(),
                             pos: ev.position,
+                            choosing_parent: false,
                         });
                         cx.notify();
                     }),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.group_filter = GroupFilter::Group(idx);
+                    if this.group_filter == GroupFilter::Group(idx) {
+                        if !this.collapsed_group_ids.remove(&gid_select) {
+                            this.collapsed_group_ids.insert(gid_select.clone());
+                        }
+                    } else {
+                        this.collapsed_group_ids.remove(&gid_select);
+                        this.group_filter = GroupFilter::Group(idx);
+                    }
                     cx.notify();
                 }))
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(5.0))
+                        .gap(spx(5.0))
                         .flex_1()
                         .overflow_hidden()
                         .child(
@@ -785,8 +867,8 @@ impl LiteConnectGpuiApp {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .size(px(18.0))
-                                .rounded(px(4.0))
+                                .size(spx(18.0))
+                                .rounded(spx(4.0))
                                 .hover(|s| s.bg(bg_tertiary()))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
@@ -802,7 +884,7 @@ impl LiteConnectGpuiApp {
                                         } else {
                                             "icons/chevron-down.svg"
                                         })
-                                        .size(px(11.5))
+                                        .size(spx(11.5))
                                         .text_color(text_secondary()),
                                 ),
                         )
@@ -810,7 +892,7 @@ impl LiteConnectGpuiApp {
                             d.child(
                                 svg()
                                     .path("icons/star-fill.svg")
-                                    .size(px(11.0))
+                                    .size(spx(11.0))
                                     .text_color(warning()),
                             )
                         })
@@ -822,7 +904,7 @@ impl LiteConnectGpuiApp {
                         } else {
                             div()
                                 .flex_1()
-                                .text_size(px(13.0))
+                                .text_size(spx(13.0))
                                 .font_weight(if active {
                                     FontWeight::MEDIUM
                                 } else {
@@ -839,7 +921,91 @@ impl LiteConnectGpuiApp {
                                 .into_any_element()
                         }),
                 )
-                .child(render_count_pill(group_conns.len(), active));
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(2.0))
+                        .flex_shrink_0()
+                        .when(!is_renaming, |d| {
+                            d.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(1.0))
+                                    .opacity(0.0)
+                                    .group_hover(row_group_hover, |s| s.opacity(1.0))
+                                    .child(
+                                        div()
+                                            .id(("grp-add-sub", idx))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .size(spx(18.0))
+                                            .rounded(spx(4.0))
+                                            .hover(|s| s.bg(bg_tertiary()))
+                                            .tooltip(make_tooltip("新建子分组"))
+                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                cx.stop_propagation();
+                                            })
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                cx.stop_propagation();
+                                                this.new_group_parent_id =
+                                                    Some(gid_sub_btn.clone());
+                                                this.new_group_open = true;
+                                                this.new_group_name.clear();
+                                                this.set_input_value(InputId::GroupNew, "", cx);
+                                                this.set_input_placeholder(
+                                                    InputId::GroupNew,
+                                                    "子分组名称，回车确认…",
+                                                    cx,
+                                                );
+                                                this.focus_input(InputId::GroupNew, window, cx);
+                                                cx.notify();
+                                            }))
+                                            .child(
+                                                svg()
+                                                    .path("icons/plus.svg")
+                                                    .size(spx(11.0))
+                                                    .text_color(text_secondary()),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(("grp-more-btn", idx))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .size(spx(18.0))
+                                            .rounded(spx(4.0))
+                                            .hover(|s| s.bg(bg_tertiary()))
+                                            .tooltip(make_tooltip("更多操作"))
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(
+                                                    move |this, ev: &MouseDownEvent, _, cx| {
+                                                        cx.stop_propagation();
+                                                        this.group_context_menu =
+                                                            Some(GroupContextMenu {
+                                                                group: g_ctx_btn.clone(),
+                                                                pos: ev.position,
+                                                                choosing_parent: false,
+                                                            });
+                                                        cx.notify();
+                                                    },
+                                                ),
+                                            )
+                                            .child(
+                                                svg()
+                                                    .path("icons/more.svg")
+                                                    .size(spx(11.5))
+                                                    .text_color(text_secondary()),
+                                            ),
+                                    ),
+                            )
+                        })
+                        .child(render_count_pill(subtree_count, active)),
+                );
             scroll_col = scroll_col.child(row);
 
             // Inline connections under expanded group (all items; aligned dot gutter).
@@ -851,19 +1017,27 @@ impl LiteConnectGpuiApp {
                 };
                 for (ci, c) in conn_list.into_iter().enumerate() {
                     let cid_open = c.profile.id.clone();
+                    let cid_drag = c.profile.id.clone();
+                    let label_drag = c.profile.name.clone();
+                    let cid_pin = c.profile.id.clone();
+                    let c_ctx = c.clone();
+                    let is_pinned = c.pinned.unwrap_or(false);
                     let has_tag = c.color_tag.as_deref().is_some_and(|t| !t.is_empty());
                     let dot_hex = conn_tag_rgb(c.color_tag.as_deref());
+                    let conn_row_group: SharedString = format!("grp-c-{idx}-{ci}").into();
+                    let conn_row_group_hover = conn_row_group.clone();
                     scroll_col = scroll_col.child(
                         div()
                             .id(SharedString::from(format!("grp-{idx}-c-{ci}")))
+                            .group(conn_row_group)
                             .flex()
                             .items_center()
-                            .gap(px(4.0))
+                            .gap(spx(4.0))
                             .pl(indent_px + px(14.0))
-                            .pr(px(10.0))
+                            .pr(spx(8.0))
                             .flex_shrink_0()
-                            .h(px(31.0))
-                            .rounded(px(metrics::RADIUS))
+                            .h(spx(31.0))
+                            .rounded(spx(metrics::RADIUS))
                             .cursor_pointer()
                             .text_color(text_secondary())
                             .hover(|s| {
@@ -871,16 +1045,38 @@ impl LiteConnectGpuiApp {
                                     .text_color(text_primary())
                             })
                             .tooltip(make_tooltip(format!(
-                                "双击连接 {}@{}:{}",
+                                "双击连接 {}@{}:{}（可拖到其他分组）",
                                 c.profile.username, c.profile.host, c.profile.port
                             )))
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    this.conn_context_menu = Some(ConnContextMenu {
+                                        conn: c_ctx.clone(),
+                                        pos: ev.position,
+                                    });
+                                    cx.notify();
+                                }),
+                            )
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                                     if ev.click_count >= 2 {
+                                        this.conn_drag = None;
                                         "正在建立 SSH 连接…".clone_into(&mut this.status_line);
                                         this.backend.connect_saved(cid_open.clone(), 120, 36);
                                         cx.notify();
+                                    } else {
+                                        this.conn_drag = Some(crate::ui::ConnDragState {
+                                            conn_id: cid_drag.clone(),
+                                            label: label_drag.clone(),
+                                            start: ev.position,
+                                            current: ev.position,
+                                            active: false,
+                                            hover_group_id: None,
+                                            hover_conn: None,
+                                        });
                                     }
                                 }),
                             )
@@ -889,19 +1085,69 @@ impl LiteConnectGpuiApp {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .w(px(12.0))
+                                    .w(spx(12.0))
                                     .flex_shrink_0()
                                     .when(has_tag, |d| {
-                                        d.child(div().size(px(7.0)).rounded_full().bg(rgb(dot_hex)))
+                                        d.child(div().size(spx(7.0)).rounded_full().bg(rgb(dot_hex)))
                                     }),
                             )
                             .child(
                                 div()
                                     .flex_1()
-                                    .text_size(px(metrics::BODY))
+                                    .text_size(spx(metrics::BODY))
                                     .overflow_hidden()
                                     .whitespace_nowrap()
                                     .child(c.profile.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("grp-{idx}-c-{ci}-pin")))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .size(spx(18.0))
+                                    .rounded(spx(4.0))
+                                    .flex_shrink_0()
+                                    .when(!is_pinned, |d| {
+                                        d.opacity(0.0)
+                                            .group_hover(conn_row_group_hover, |s| s.opacity(1.0))
+                                    })
+                                    .hover(|s| s.bg(bg_tertiary()))
+                                    .tooltip(make_tooltip(if is_pinned {
+                                        "取消置顶"
+                                    } else {
+                                        "置顶"
+                                    }))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        if let Some(target_conn) = this
+                                            .connections
+                                            .iter()
+                                            .find(|c| c.profile.id == cid_pin)
+                                            .cloned()
+                                            && this.backend.toggle_pin(&target_conn).is_ok()
+                                        {
+                                            this.connections = this.backend.list_connections();
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        svg()
+                                            .path(if is_pinned {
+                                                "icons/pin-fill.svg"
+                                            } else {
+                                                "icons/pin.svg"
+                                            })
+                                            .size(spx(11.0))
+                                            .text_color(if is_pinned {
+                                                accent()
+                                            } else {
+                                                text_secondary()
+                                            }),
+                                    ),
                             ),
                     );
                 }
@@ -912,9 +1158,9 @@ impl LiteConnectGpuiApp {
         let new_group_footer = div()
             .flex()
             .flex_col()
-            .gap(px(6.0))
-            .pt(px(10.0))
-            .mt(px(6.0))
+            .gap(spx(6.0))
+            .pt(spx(10.0))
+            .mt(spx(6.0))
             .border_t_1()
             .border_color(border_subtle())
             .when(self.new_group_open, |d| {
@@ -926,9 +1172,9 @@ impl LiteConnectGpuiApp {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .gap(px(6.0))
-                    .h(px(34.0))
-                    .rounded(px(5.0))
+                    .gap(spx(6.0))
+                    .h(spx(34.0))
+                    .rounded(spx(5.0))
                     .bg(bg_primary())
                     .border_1()
                     .border_color(border_subtle())
@@ -937,7 +1183,7 @@ impl LiteConnectGpuiApp {
                         s.bg(Hsla::from(bg_hover()).alpha(0.55))
                             .border_color(border_color())
                     })
-                    .text_size(px(metrics::BODY))
+                    .text_size(spx(metrics::BODY))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(text_primary())
                     .on_click(cx.listener(|this, _, window, cx| {
@@ -958,7 +1204,7 @@ impl LiteConnectGpuiApp {
                     .child(
                         svg()
                             .path("icons/plus.svg")
-                            .size(px(13.0))
+                            .size(spx(13.0))
                             .text_color(icon_muted()),
                     )
                     .child("新建分组"),
@@ -967,9 +1213,9 @@ impl LiteConnectGpuiApp {
         div()
             .flex()
             .flex_col()
-            .w(px(metrics::SIDEBAR)).flex_shrink_0()
+            .w(spx(metrics::SIDEBAR)).flex_shrink_0()
             .h_full()
-            .p(px(metrics::INSET))
+            .p(spx(metrics::INSET))
             .bg(bg_panel())
             .border_r_1()
             .border_color(border_subtle())
@@ -1028,22 +1274,22 @@ impl LiteConnectGpuiApp {
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(metrics::INSET))
+            .gap(spx(metrics::INSET))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(metrics::GAP))
+                    .gap(spx(metrics::GAP))
                     .overflow_hidden()
                     .child(
                         svg()
                             .path(heading_icon)
-                            .size(px(15.0))
+                            .size(spx(15.0))
                             .text_color(text_secondary()),
                     )
                     .child(
                         div()
-                            .text_size(px(metrics::TITLE))
+                            .text_size(spx(metrics::TITLE))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(text_primary())
                             .overflow_hidden()
@@ -1052,27 +1298,27 @@ impl LiteConnectGpuiApp {
                     )
                     .child(
                         div()
-                            .text_size(px(12.0))
+                            .text_size(spx(12.0))
                             .text_color(text_secondary())
                             .whitespace_nowrap()
                             .child(summary_txt),
                     )
                     .child(
-                        div().text_size(px(metrics::CAPTION)).text_color(text_secondary()).truncate().child("/ 搜索    ↑ ↓ 选择    Enter 连接"),
+                        div().text_size(spx(metrics::CAPTION)).text_color(text_secondary()).truncate().child("/ 搜索    ↑ ↓ 选择    Enter 连接"),
                     )
                     .when(filters_active, |d| {
                         d.child(
                             div()
                                 .id("conn-clear-filters-btn")
-                                .px(px(7.0))
+                                .px(spx(7.0))
                                 .py(px(2.0))
-                                .rounded(px(5.0))
+                                .rounded(spx(5.0))
                                 .bg(bg_tertiary())
                                 .border_1()
                                 .border_color(border_subtle())
                                 .cursor_pointer()
                                 .hover(|s| s.bg(bg_hover()))
-                                .text_size(px(11.0))
+                                .text_size(spx(11.0))
                                 .text_color(accent())
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.search_query.clear();
@@ -1088,7 +1334,7 @@ impl LiteConnectGpuiApp {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(7.0))
+                    .gap(spx(7.0))
                     .child(
                         div()
                             .relative()
@@ -1098,8 +1344,8 @@ impl LiteConnectGpuiApp {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .size(px(28.0))
-                                    .rounded(px(metrics::RADIUS))
+                                    .size(spx(28.0))
+                                    .rounded(spx(metrics::RADIUS))
                                     .when(self.conn_tools_menu_open, |d| d.bg(bg_active_pill()))
                                     .cursor_pointer()
                                     .hover(|s| s.bg(bg_active_pill()))
@@ -1113,7 +1359,7 @@ impl LiteConnectGpuiApp {
                                     .child(
                                         svg()
                                             .path("icons/more.svg")
-                                            .size(px(15.0))
+                                            .size(spx(15.0))
                                             .text_color(icon_muted()),
                                     ),
                             )
@@ -1129,10 +1375,10 @@ impl LiteConnectGpuiApp {
                                         .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                         .flex()
                                         .flex_col()
-                                        .w(px(156.0))
-                                        .p(px(4.0))
+                                        .w(spx(156.0))
+                                        .p(spx(4.0))
                                         .gap(px(2.0))
-                                        .rounded(px(8.0))
+                                        .rounded(spx(8.0))
                                         .bg(bg_primary())
                                         .border_1()
                                         .border_color(border_color())
@@ -1216,7 +1462,7 @@ impl LiteConnectGpuiApp {
         // Row 2: Full-width expanding search box + compact dropdowns + density toggle.
         let search_box = div()
             .flex_1()
-            .min_w(px(200.0))
+            .min_w(spx(200.0))
             .child(self.input_view(InputId::ConnSearch));
 
         let active_tag_info = self.conn_color_filter.as_deref().and_then(|tag| {
@@ -1232,10 +1478,10 @@ impl LiteConnectGpuiApp {
                     .id("conn-tag-dropdown-btn")
                     .flex()
                     .items_center()
-                    .gap(px(5.0))
-                    .h(px(metrics::CONTROL))
-                    .px(px(10.0))
-                    .rounded(px(7.0))
+                    .gap(spx(5.0))
+                    .h(spx(metrics::CONTROL))
+                    .px(spx(10.0))
+                    .rounded(spx(7.0))
                     .bg(bg_primary())
                     .border_1()
                     .border_color(if self.conn_tag_dropdown_open {
@@ -1248,7 +1494,7 @@ impl LiteConnectGpuiApp {
                         s.bg(Hsla::from(bg_hover()).alpha(0.45))
                             .border_color(border_color())
                     })
-                    .text_size(px(12.0))
+                    .text_size(spx(12.0))
                     .text_color(text_primary())
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.conn_tag_dropdown_open = !this.conn_tag_dropdown_open;
@@ -1257,13 +1503,13 @@ impl LiteConnectGpuiApp {
                         cx.notify();
                     }))
                     .when_some(active_tag_info, |d, (_, _, hex)| {
-                        d.child(div().size(px(7.5)).rounded_full().bg(rgb(hex)))
+                        d.child(div().size(spx(7.5)).rounded_full().bg(rgb(hex)))
                     })
                     .child(active_tag_info.map_or("标签筛选", |(_, label, _)| label))
                     .child(
                         svg()
                             .path("icons/chevron-down.svg")
-                            .size(px(11.0))
+                            .size(spx(11.0))
                             .text_color(text_secondary()),
                     ),
             )
@@ -1275,10 +1521,10 @@ impl LiteConnectGpuiApp {
                     .top(px(34.0))
                     .flex()
                     .flex_col()
-                    .w(px(130.0))
-                    .p(px(4.0))
+                    .w(spx(130.0))
+                    .p(spx(4.0))
                     .gap(px(2.0))
-                    .rounded(px(8.0))
+                    .rounded(spx(8.0))
                     .bg(bg_primary())
                     .border_1()
                     .border_color(border_color())
@@ -1289,13 +1535,13 @@ impl LiteConnectGpuiApp {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .px(px(8.0))
-                            .py(px(5.0))
-                            .rounded(px(5.0))
+                            .px(spx(8.0))
+                            .py(spx(5.0))
+                            .rounded(spx(5.0))
                             .cursor_pointer()
                             .when(self.conn_color_filter.is_none(), |x| x.bg(bg_active_pill()))
                             .hover(|s| s.bg(bg_hover()))
-                            .text_size(px(12.0))
+                            .text_size(spx(12.0))
                             .text_color(text_primary())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.conn_color_filter = None;
@@ -1312,21 +1558,21 @@ impl LiteConnectGpuiApp {
                             .id(("conn-tag-opt", ti))
                             .flex()
                             .items_center()
-                            .gap(px(7.0))
-                            .px(px(8.0))
-                            .py(px(5.0))
-                            .rounded(px(5.0))
+                            .gap(spx(7.0))
+                            .px(spx(8.0))
+                            .py(spx(5.0))
+                            .rounded(spx(5.0))
                             .cursor_pointer()
                             .when(is_sel, |x| x.bg(bg_active_pill()))
                             .hover(|s| s.bg(bg_hover()))
-                            .text_size(px(12.0))
+                            .text_size(spx(12.0))
                             .text_color(text_primary())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.conn_color_filter = Some(tag_owned.clone());
                                 this.conn_tag_dropdown_open = false;
                                 cx.notify();
                             }))
-                            .child(div().size(px(8.0)).rounded_full().bg(rgb(tag_hex)))
+                            .child(div().size(spx(8.0)).rounded_full().bg(rgb(tag_hex)))
                             .child(tag_label),
                     );
                 }
@@ -1347,10 +1593,10 @@ impl LiteConnectGpuiApp {
                     .id("conn-sort-dropdown-btn")
                     .flex()
                     .items_center()
-                    .gap(px(5.0))
-                    .h(px(metrics::CONTROL))
-                    .px(px(10.0))
-                    .rounded(px(7.0))
+                    .gap(spx(5.0))
+                    .h(spx(metrics::CONTROL))
+                    .px(spx(10.0))
+                    .rounded(spx(7.0))
                     .bg(bg_primary())
                     .border_1()
                     .border_color(if self.conn_sort_dropdown_open {
@@ -1363,7 +1609,7 @@ impl LiteConnectGpuiApp {
                         s.bg(Hsla::from(bg_hover()).alpha(0.45))
                             .border_color(border_color())
                     })
-                    .text_size(px(12.0))
+                    .text_size(spx(12.0))
                     .text_color(text_primary())
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.conn_sort_dropdown_open = !this.conn_sort_dropdown_open;
@@ -1375,7 +1621,7 @@ impl LiteConnectGpuiApp {
                     .child(
                         svg()
                             .path("icons/chevron-down.svg")
-                            .size(px(11.0))
+                            .size(spx(11.0))
                             .text_color(text_secondary()),
                     ),
             )
@@ -1387,10 +1633,10 @@ impl LiteConnectGpuiApp {
                     .top(px(34.0))
                     .flex()
                     .flex_col()
-                    .w(px(120.0))
-                    .p(px(4.0))
+                    .w(spx(120.0))
+                    .p(spx(4.0))
                     .gap(px(2.0))
-                    .rounded(px(8.0))
+                    .rounded(spx(8.0))
                     .bg(bg_primary())
                     .border_1()
                     .border_color(border_color())
@@ -1400,13 +1646,13 @@ impl LiteConnectGpuiApp {
                     menu = menu.child(
                         div()
                             .id(("conn-sort-opt", si))
-                            .px(px(8.0))
-                            .py(px(5.0))
-                            .rounded(px(5.0))
+                            .px(spx(8.0))
+                            .py(spx(5.0))
+                            .rounded(spx(5.0))
                             .cursor_pointer()
                             .when(is_sel, |x| x.bg(bg_active_pill()))
                             .hover(|s| s.bg(bg_hover()))
-                            .text_size(px(12.0))
+                            .text_size(spx(12.0))
                             .text_color(text_primary())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.conn_sort_mode = mode;
@@ -1444,7 +1690,7 @@ impl LiteConnectGpuiApp {
         let filter_row = div()
             .flex()
             .items_center()
-            .gap(px(metrics::GAP))
+            .gap(spx(metrics::GAP))
             .child(search_box)
             .child(tag_dropdown)
             .child(sort_dropdown)
@@ -1453,8 +1699,8 @@ impl LiteConnectGpuiApp {
         div()
             .flex()
             .flex_col()
-            .gap(px(10.0))
-            .pb(px(12.0))
+            .gap(spx(10.0))
+            .pb(spx(12.0))
             .border_b_1()
             .border_color(border_subtle())
             .child(header_row)
@@ -1464,7 +1710,7 @@ impl LiteConnectGpuiApp {
     #[allow(clippy::too_many_lines)]
     fn render_multi_select_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let selected_count = self.conn_selected_ids.len();
-        let mut chips = div().flex().flex_wrap().items_center().gap(px(5.0)).flex_1();
+        let mut chips = div().flex().flex_wrap().items_center().gap(spx(5.0)).flex_1();
         for (ci, cid) in self.conn_selected_ids.iter().enumerate() {
             if let Some(c) = self.connections.iter().find(|c| &c.profile.id == cid) {
                 let cid_rm = cid.clone();
@@ -1475,10 +1721,10 @@ impl LiteConnectGpuiApp {
                         .id(("conn-sel-chip", ci))
                         .flex()
                         .items_center()
-                        .gap(px(5.0))
-                        .px(px(7.0))
+                        .gap(spx(5.0))
+                        .px(spx(7.0))
                         .py(px(2.0))
-                        .rounded(px(5.0))
+                        .rounded(spx(5.0))
                         .bg(bg_primary())
                         .border_1()
                         .border_color(border_subtle())
@@ -1490,18 +1736,18 @@ impl LiteConnectGpuiApp {
                             cx.notify();
                         }))
                         .when(has_tag, |d| {
-                            d.child(div().size(px(6.5)).rounded_full().bg(rgb(dot_hex)))
+                            d.child(div().size(spx(6.5)).rounded_full().bg(rgb(dot_hex)))
                         })
                         .child(
                             div()
-                                .text_size(px(11.0))
+                                .text_size(spx(11.0))
                                 .text_color(text_primary())
                                 .child(c.profile.name.clone()),
                         )
                         .child(
                             svg()
                                 .path("icons/close.svg")
-                                .size(px(9.5))
+                                .size(spx(9.5))
                                 .text_color(text_secondary()),
                         ),
                 );
@@ -1518,11 +1764,11 @@ impl LiteConnectGpuiApp {
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(10.0))
-            .mt(px(8.0))
-            .px(px(12.0))
-            .py(px(7.0))
-            .rounded(px(8.0))
+            .gap(spx(10.0))
+            .mt(spx(8.0))
+            .px(spx(12.0))
+            .py(spx(7.0))
+            .rounded(spx(8.0))
             .bg(bg_secondary())
             .border_1()
             .border_color(border_color())
@@ -1530,13 +1776,13 @@ impl LiteConnectGpuiApp {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(metrics::GAP))
+                    .gap(spx(metrics::GAP))
                     .flex_1()
                     .overflow_hidden()
                     .child(
                         div()
                             .flex_shrink_0()
-                            .text_size(px(12.0))
+                            .text_size(spx(12.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(text_primary())
                             .child(format!("已选 {selected_count} 台服务器")),
@@ -1547,17 +1793,17 @@ impl LiteConnectGpuiApp {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(metrics::GAP))
+                    .gap(spx(metrics::GAP))
                     .flex_shrink_0()
                     .child(
                         div()
                             .id("conn-multi-clear-btn")
-                            .px(px(8.0))
-                            .py(px(4.0))
-                            .rounded(px(metrics::RADIUS))
+                            .px(spx(8.0))
+                            .py(spx(4.0))
+                            .rounded(spx(metrics::RADIUS))
                             .cursor_pointer()
                             .hover(|s| s.bg(bg_hover()))
-                            .text_size(px(12.0))
+                            .text_size(spx(12.0))
                             .text_color(text_secondary())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.conn_selected_ids.clear();
@@ -1571,15 +1817,15 @@ impl LiteConnectGpuiApp {
                             .id("conn-multi-ai-btn")
                             .flex()
                             .items_center()
-                            .gap(px(5.0))
-                            .px(px(12.0))
-                            .py(px(5.0))
-                            .rounded(px(metrics::RADIUS))
+                            .gap(spx(5.0))
+                            .px(spx(12.0))
+                            .py(spx(5.0))
+                            .rounded(spx(metrics::RADIUS))
                             .bg(accent())
                             .hover(|s| s.bg(accent_hover()))
                             .cursor_pointer()
                             .tooltip(make_tooltip("使用 AI 协同管理选中服务器"))
-                            .text_size(px(12.0))
+                            .text_size(spx(12.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(accent_text())
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -1591,7 +1837,7 @@ impl LiteConnectGpuiApp {
                             .child(
                                 svg()
                                     .path("icons/ai-chat.svg")
-                                    .size(px(12.5))
+                                    .size(spx(12.5))
                                     .text_color(accent_text()),
                             )
                             .child(multi_cta),
@@ -1615,7 +1861,7 @@ impl LiteConnectGpuiApp {
         };
 
         crate::ui::empty_state(if filters_active { "icons/search.svg" } else { "icons/terminal.svg" }, title, subtitle)
-            .pt(px(68.0))
+            .pt(spx(68.0))
             .when(filters_active, |d| {
                 d.child(
                     crate::ui::Button::new("conn-empty-clear-filters", "清除筛选")
@@ -1700,9 +1946,9 @@ impl LiteConnectGpuiApp {
             .flex()
             .items_center()
             .justify_center()
-            .size(px(14.0))
+            .size(spx(14.0))
             .flex_shrink_0()
-            .rounded(px(4.0))
+            .rounded(spx(4.0))
             .border_1()
             .border_color(if is_selected {
                 accent()
@@ -1733,7 +1979,7 @@ impl LiteConnectGpuiApp {
                 d.child(
                     svg()
                         .path("icons/check.svg")
-                        .size(px(9.5))
+                        .size(spx(9.5))
                         .text_color(accent_text()),
                 )
             });
@@ -1741,19 +1987,19 @@ impl LiteConnectGpuiApp {
         let name_and_badges = div()
             .flex()
             .items_center()
-            .gap(px(6.5))
+            .gap(spx(6.5))
             .overflow_hidden()
             .when(pinned_flag, |d| {
                 d.child(
                     svg()
                         .path("icons/pin-fill.svg")
-                        .size(px(11.0))
+                        .size(spx(11.0))
                         .text_color(accent()),
                 )
             })
             .child(
                 div()
-                    .text_size(px(if compact { 12.0 } else { 13.0 }))
+                    .text_size(spx(if compact { 12.0 } else { 13.0 }))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(text_primary())
                     .overflow_hidden()
@@ -1763,7 +2009,7 @@ impl LiteConnectGpuiApp {
             .when(has_color_tag, |d| {
                 d.child(
                     div()
-                        .size(px(7.0))
+                        .size(spx(7.0))
                         .flex_shrink_0()
                         .rounded_full()
                         .bg(rgb(tag_rgb_val)),
@@ -1772,7 +2018,7 @@ impl LiteConnectGpuiApp {
             .when(is_live, |d| {
                 d.child(
                     div()
-                        .size(px(6.0))
+                        .size(spx(6.0))
                         .flex_shrink_0()
                         .rounded_full()
                         .bg(success()),
@@ -1781,7 +2027,7 @@ impl LiteConnectGpuiApp {
             .when_some(test_badge, |d, badge| match badge {
                 ConnTestBadge::Testing => d.child(
                     div()
-                        .text_size(px(10.0))
+                        .text_size(spx(10.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(warning())
                         .whitespace_nowrap()
@@ -1789,7 +2035,7 @@ impl LiteConnectGpuiApp {
                 ),
                 ConnTestBadge::Ok(ms) => d.child(
                     div()
-                        .text_size(px(10.0))
+                        .text_size(spx(10.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(success())
                         .whitespace_nowrap()
@@ -1797,7 +2043,7 @@ impl LiteConnectGpuiApp {
                 ),
                 ConnTestBadge::Fail => d.child(
                     div()
-                        .text_size(px(10.0))
+                        .text_size(spx(10.0))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(danger())
                         .whitespace_nowrap()
@@ -1814,15 +2060,15 @@ impl LiteConnectGpuiApp {
             div()
                 .flex()
                 .items_center()
-                .gap(px(metrics::INSET))
+                .gap(spx(metrics::INSET))
                 .flex_1()
                 .overflow_hidden()
                 .child(
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(7.0))
-                        .w(px(220.0))
+                        .gap(spx(7.0))
+                        .w(spx(220.0))
                         .flex_shrink_0()
                         .overflow_hidden()
                         .child(checkbox)
@@ -1832,12 +2078,12 @@ impl LiteConnectGpuiApp {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(metrics::GAP))
+                        .gap(spx(metrics::GAP))
                         .flex_1()
                         .overflow_hidden()
                         .child(
                             div()
-                                .text_size(px(11.0))
+                                .text_size(spx(11.0))
                                 .text_color(text_secondary())
                                 .whitespace_nowrap()
                                 .child(addr_str),
@@ -1845,7 +2091,7 @@ impl LiteConnectGpuiApp {
                         .when_some(group_badge, |d, gname| {
                             d.child(
                                 div()
-                                    .text_size(px(11.0))
+                                    .text_size(spx(11.0))
                                     .text_color(Hsla::from(text_secondary()).alpha(0.75))
                                     .whitespace_nowrap()
                                     .child(format!("· 分组: {gname}")),
@@ -1875,7 +2121,7 @@ impl LiteConnectGpuiApp {
             div()
                 .flex()
                 .items_center()
-                .gap(px(10.0))
+                .gap(spx(10.0))
                 .flex_1()
                 .overflow_hidden()
                 .child(checkbox)
@@ -1884,26 +2130,26 @@ impl LiteConnectGpuiApp {
                         .flex()
                         .flex_col()
                         .flex_1()
-                        .gap(px(4.0))
+                        .gap(spx(4.0))
                         .overflow_hidden()
                         .child(name_and_badges)
                         .child(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(6.0))
+                                .gap(spx(6.0))
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .child(
                                     div()
-                                        .text_size(px(11.2))
+                                        .text_size(spx(11.2))
                                         .text_color(text_secondary())
                                         .child(addr_str),
                                 )
                                 .when_some(meta_tail, |d, tail| {
                                     d.child(
                                         div()
-                                            .text_size(px(11.2))
+                                            .text_size(spx(11.2))
                                             .text_color(Hsla::from(text_secondary()).alpha(0.80))
                                             .overflow_hidden()
                                             .whitespace_nowrap()
@@ -1918,7 +2164,7 @@ impl LiteConnectGpuiApp {
         let actions = div()
             .flex()
             .items_center()
-            .gap(px(4.0))
+            .gap(spx(4.0))
             .flex_shrink_0()
             .child(
                 div()
@@ -1926,8 +2172,8 @@ impl LiteConnectGpuiApp {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .size(px(26.0))
-                    .rounded(px(5.0))
+                    .size(spx(26.0))
+                    .rounded(spx(5.0))
                     .cursor_pointer()
                     .hover(|s| s.bg(Hsla::from(bg_active_pill()).alpha(0.75)))
                     .tooltip(make_tooltip("连接"))
@@ -1941,7 +2187,7 @@ impl LiteConnectGpuiApp {
                     .child(
                         svg()
                             .path("icons/link.svg")
-                            .size(px(13.5))
+                            .size(spx(13.5))
                             .text_color(icon_muted()),
                     ),
             )
@@ -1951,8 +2197,8 @@ impl LiteConnectGpuiApp {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .size(px(26.0))
-                    .rounded(px(5.0))
+                    .size(spx(26.0))
+                    .rounded(spx(5.0))
                     .cursor_pointer()
                     .hover(|s| s.bg(Hsla::from(bg_active_pill()).alpha(0.75)))
                     .tooltip(make_tooltip("AI 会话"))
@@ -1965,7 +2211,7 @@ impl LiteConnectGpuiApp {
                     .child(
                         svg()
                             .path("icons/ai-chat.svg")
-                            .size(px(13.5))
+                            .size(spx(13.5))
                             .text_color(icon_muted()),
                     ),
             )
@@ -1975,8 +2221,8 @@ impl LiteConnectGpuiApp {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .size(px(26.0))
-                    .rounded(px(5.0))
+                    .size(spx(26.0))
+                    .rounded(spx(5.0))
                     .cursor_pointer()
                     .hover(|s| s.bg(Hsla::from(bg_active_pill()).alpha(0.75)))
                     .tooltip(make_tooltip("更多操作"))
@@ -1994,7 +2240,7 @@ impl LiteConnectGpuiApp {
                     .child(
                         svg()
                             .path("icons/more.svg")
-                            .size(px(14.0))
+                            .size(spx(14.0))
                             .text_color(icon_muted()),
                     ),
             );
@@ -2020,11 +2266,11 @@ impl LiteConnectGpuiApp {
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(metrics::INSET))
+            .gap(spx(metrics::INSET))
             .flex_shrink_0()
-            .h(px(metrics::Density::from(compact).row()))
-            .px(px(10.0))
-            .rounded(px(metrics::RADIUS))
+            .h(spx(metrics::Density::from(compact).row()))
+            .px(spx(10.0))
+            .rounded(spx(metrics::RADIUS))
             .border_b_1()
             .border_color(if self.conn_cursor.as_ref() == Some(&conn.profile.id) { Hsla::from(accent()) } else { Hsla::from(border_subtle()).alpha(0.65) })
             .when(drag_marker == Some(false), |d| {
@@ -2063,7 +2309,7 @@ impl LiteConnectGpuiApp {
                         .left_0()
                         .top(px(5.0))
                         .bottom(px(5.0))
-                        .w(px(3.0))
+                        .w(spx(3.0))
                         .rounded(px(2.0))
                         .bg(accent()),
                 )
@@ -2162,7 +2408,7 @@ impl LiteConnectGpuiApp {
             .flex()
             .flex_col()
             .gap(px(1.0))
-            .max_h(px(150.0))
+            .max_h(spx(150.0))
             .overflow_y_scroll()
             .child(Self::conn_ctx_group_item(
                 SharedString::from("conn-ctx-move-none"),
@@ -2197,14 +2443,14 @@ impl LiteConnectGpuiApp {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .px(px(8.0))
-                    .py(px(4.0))
+                    .px(spx(8.0))
+                    .py(spx(4.0))
                     .mb(px(2.0))
                     .border_b_1()
                     .border_color(border_subtle())
                     .child(
                         div()
-                            .text_size(px(metrics::CAPTION))
+                            .text_size(spx(metrics::CAPTION))
                             .text_color(text_secondary())
                             .overflow_hidden()
                             .whitespace_nowrap()
@@ -2213,9 +2459,9 @@ impl LiteConnectGpuiApp {
                     .child(
                         div()
                             .id("conn-ctx-close")
-                            .px(px(4.0))
+                            .px(spx(4.0))
                             .cursor_pointer()
-                            .text_size(px(12.0))
+                            .text_size(spx(12.0))
                             .text_color(text_secondary())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.conn_context_menu = None;
@@ -2295,17 +2541,17 @@ impl LiteConnectGpuiApp {
                     cx.notify();
                 }),
             ))
-            .child(div().my(px(3.0)).h(px(1.0)).w_full().bg(border_subtle()))
+            .child(div().my(spx(3.0)).h(px(1.0)).w_full().bg(border_subtle()))
             .child(
                 div()
-                    .px(px(8.0))
+                    .px(spx(8.0))
                     .py(px(2.0))
-                    .text_size(px(10.5))
+                    .text_size(spx(10.5))
                     .text_color(text_secondary())
                     .child("移动到分组"),
             )
             .child(move_list)
-            .child(div().my(px(3.0)).h(px(1.0)).w_full().bg(border_subtle()))
+            .child(div().my(spx(3.0)).h(px(1.0)).w_full().bg(border_subtle()))
             .child(Self::conn_ctx_menu_btn(
                 "conn-ctx-delete",
                 "icons/trash.svg",
@@ -2352,10 +2598,10 @@ impl LiteConnectGpuiApp {
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(6.0))
-            .px(px(8.0))
-            .py(px(5.0))
-            .rounded(px(5.0))
+            .gap(spx(6.0))
+            .px(spx(8.0))
+            .py(spx(5.0))
+            .rounded(spx(5.0))
             .cursor_pointer()
             .when(is_current, |d| d.bg(bg_active_pill()))
             .hover(|s| s.bg(bg_hover()))
@@ -2364,17 +2610,17 @@ impl LiteConnectGpuiApp {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(7.0))
+                    .gap(spx(7.0))
                     .overflow_hidden()
                     .child(
                         svg()
                             .path("icons/folder.svg")
-                            .size(px(12.0))
+                            .size(spx(12.0))
                             .text_color(if is_current { accent() } else { icon_muted() }),
                     )
                     .child(
                         div()
-                            .text_size(px(metrics::CAPTION))
+                            .text_size(spx(metrics::CAPTION))
                             .text_color(if is_current {
                                 text_primary()
                             } else {
@@ -2389,37 +2635,238 @@ impl LiteConnectGpuiApp {
                 d.child(
                     svg()
                         .path("icons/check.svg")
-                        .size(px(11.5))
+                        .size(spx(11.5))
                         .text_color(accent()),
                 )
             })
     }
 
+    fn move_group_parent(&mut self, group_id: &str, new_parent: Option<String>) {
+        let excluded = group_subtree_ids(&self.groups, group_id);
+        if let Some(pid) = new_parent.as_deref()
+            && excluded.contains(pid)
+        {
+            "不能将分组移动到自身或子分组下".clone_into(&mut self.status_line);
+            return;
+        }
+        let Some(mut g) = self.groups.iter().find(|g| g.id == group_id).cloned() else {
+            return;
+        };
+        g.parent_id.clone_from(&new_parent);
+        if self.backend.save_group(&g).is_ok() {
+            self.groups = self.backend.list_groups();
+            if let Some(pid) = new_parent {
+                self.collapsed_group_ids.remove(&pid);
+            }
+            "已移动分组".clone_into(&mut self.status_line);
+        }
+    }
+
+    fn reorder_group_sibling(&mut self, group_id: &str, move_up: bool) {
+        let Some(target) = self.groups.iter().find(|g| g.id == group_id).cloned() else {
+            return;
+        };
+        let parent_key = target.parent_id.as_deref();
+        let mut siblings: Vec<Group> = self
+            .groups
+            .iter()
+            .filter(|g| g.parent_id.as_deref() == parent_key)
+            .cloned()
+            .collect();
+        siblings.sort_by_key(|g| (g.order, g.name.to_lowercase()));
+        let Some(pos) = siblings.iter().position(|g| g.id == group_id) else {
+            return;
+        };
+        let swap_idx = if move_up {
+            if pos == 0 {
+                return;
+            }
+            pos - 1
+        } else {
+            if pos + 1 >= siblings.len() {
+                return;
+            }
+            pos + 1
+        };
+        siblings.swap(pos, swap_idx);
+        for (order_i, mut sib) in siblings.into_iter().enumerate() {
+            sib.order = i64::try_from(order_i).unwrap_or(0);
+            let _ = self.backend.save_group(&sib);
+        }
+        self.groups = self.backend.list_groups();
+    }
+
     #[allow(clippy::too_many_lines)]
     pub(crate) fn render_group_context_menu(
+        &self,
         menu: &GroupContextMenu,
         viewport: gpui::Size<gpui::Pixels>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let g = &menu.group;
-        let gid_sub = g.id.clone();
-        let gid_ren = g.id.clone();
-        let gname_ren = g.name.clone();
-        let gid_def = g.id.clone();
-        let gid_remove = g.id.clone();
+        let gid = g.id.clone();
         let is_default = g.is_default;
+        let is_collapsed = self.collapsed_group_ids.contains(&g.id);
+        let group_idx = self.groups.iter().position(|item| item.id == g.id);
 
-        let card = crate::ui::menu_container("grp-ctx-menu-card", 188.0, viewport)
+        let subtree = group_subtree_ids(&self.groups, &g.id);
+        let mut group_conn_ids: Vec<(i64, String)> = self
+            .connections
+            .iter()
+            .filter(|c| c.group.as_deref().is_some_and(|id| subtree.contains(id)))
+            .map(|c| (c.order.unwrap_or(i64::MAX), c.profile.id.clone()))
+            .collect();
+        group_conn_ids.sort_by_key(|(ord, _)| *ord);
+        let ai_conn_ids: Vec<String> = group_conn_ids.into_iter().map(|(_, id)| id).collect();
+
+        if menu.choosing_parent {
+            let mut move_card = crate::ui::menu_container("grp-ctx-move-card", 220.0, viewport)
+                .child(Self::conn_ctx_menu_btn(
+                    "grp-move-back",
+                    "icons/chevron-left.svg",
+                    "移动到…",
+                    false,
+                    cx.listener(|this, _, _, cx| {
+                        if let Some(m) = this.group_context_menu.as_mut() {
+                            m.choosing_parent = false;
+                        }
+                        cx.notify();
+                    }),
+                ))
+                .child(div().my(px(2.0)).h(px(1.0)).w_full().bg(border_subtle()));
+
+            let already_top = g.parent_id.is_none();
+            let gid_top = gid.clone();
+            move_card = move_card.child(
+                div()
+                    .id("grp-move-top")
+                    .flex()
+                    .items_center()
+                    .px(spx(10.0))
+                    .py(spx(6.0))
+                    .rounded(spx(5.0))
+                    .text_size(spx(12.0))
+                    .when(already_top, |d| d.opacity(0.45).text_color(text_secondary()))
+                    .when(!already_top, |d| {
+                        d.cursor_pointer()
+                            .text_color(text_primary())
+                            .hover(|s| s.bg(bg_hover()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.group_context_menu = None;
+                                this.move_group_parent(&gid_top, None);
+                                cx.notify();
+                            }))
+                    })
+                    .child("顶层分组"),
+            );
+
+            for (ti, cand) in self.groups.iter().enumerate() {
+                if subtree.contains(&cand.id) {
+                    continue;
+                }
+                let is_cur_parent = g.parent_id.as_deref() == Some(cand.id.as_str());
+                let path_lbl = group_path_label(&self.groups, &cand.id);
+                let gid_mv = gid.clone();
+                let pid_mv = cand.id.clone();
+                move_card = move_card.child(
+                    div()
+                        .id(("grp-move-tgt", ti))
+                        .flex()
+                        .items_center()
+                        .px(spx(10.0))
+                        .py(spx(6.0))
+                        .rounded(spx(5.0))
+                        .text_size(spx(12.0))
+                        .when(is_cur_parent, |d| {
+                            d.opacity(0.45).text_color(text_secondary())
+                        })
+                        .when(!is_cur_parent, |d| {
+                            d.cursor_pointer()
+                                .text_color(text_primary())
+                                .hover(|s| s.bg(bg_hover()))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.group_context_menu = None;
+                                    this.move_group_parent(&gid_mv, Some(pid_mv.clone()));
+                                    cx.notify();
+                                }))
+                        })
+                        .child(div().truncate().child(path_lbl)),
+                );
+            }
+
+            return crate::ui::context_menu(
+                "grp-ctx-backdrop",
+                menu.pos,
+                move_card,
+                cx.listener(|this, _, _, cx| {
+                    this.group_context_menu = None;
+                    cx.notify();
+                }),
+            );
+        }
+
+        let gid_open = gid.clone();
+        let gid_sub = gid.clone();
+        let gid_ren = gid.clone();
+        let gname_ren = g.name.clone();
+        let gid_def = gid.clone();
+        let gid_fold = gid.clone();
+        let gid_up = gid.clone();
+        let gid_down = gid.clone();
+        let gid_remove = gid;
+        let ai_count = ai_conn_ids.len();
+
+        let card = crate::ui::menu_container("grp-ctx-menu-card", 198.0, viewport)
+            .child(Self::conn_ctx_menu_btn(
+                "grp-ctx-open",
+                "icons/folder.svg",
+                "打开分组",
+                false,
+                cx.listener(move |this, _, _, cx| {
+                    this.group_context_menu = None;
+                    if let Some(i) = group_idx {
+                        this.collapsed_group_ids.remove(&gid_open);
+                        this.group_filter = GroupFilter::Group(i);
+                    }
+                    cx.notify();
+                }),
+            ))
             .child(
                 div()
-                    .px(px(8.0))
-                    .py(px(4.0))
-                    .border_b_1()
-                    .border_color(border_subtle())
-                    .text_size(px(11.0))
-                    .text_color(text_secondary())
-                    .child(g.name.clone()),
+                    .id("grp-ctx-ai")
+                    .flex()
+                    .items_center()
+                    .gap(spx(8.0))
+                    .px(spx(10.0))
+                    .py(spx(6.0))
+                    .rounded(spx(5.0))
+                    .text_size(spx(12.0))
+                    .when(ai_count == 0, |d| {
+                        d.opacity(0.45).text_color(text_secondary())
+                    })
+                    .when(ai_count > 0, |d| {
+                        d.cursor_pointer()
+                            .text_color(text_primary())
+                            .hover(|s| s.bg(bg_hover()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.group_context_menu = None;
+                                this.open_ai_workspace(Some(ai_conn_ids.clone()));
+                                cx.notify();
+                            }))
+                    })
+                    .child(
+                        svg()
+                            .path("icons/ai.svg")
+                            .size(spx(13.0))
+                            .text_color(text_secondary()),
+                    )
+                    .child(if ai_count > 0 {
+                        format!("与本组 AI 对话 ({ai_count})")
+                    } else {
+                        "本组暂无连接".to_owned()
+                    }),
             )
+            .child(div().my(px(2.0)).h(px(1.0)).w_full().bg(border_subtle()))
             .child(Self::conn_ctx_menu_btn(
                 "grp-ctx-sub",
                 "icons/plus.svg",
@@ -2437,9 +2884,21 @@ impl LiteConnectGpuiApp {
                 }),
             ))
             .child(Self::conn_ctx_menu_btn(
+                "grp-ctx-move",
+                "icons/folder.svg",
+                "移动到…",
+                false,
+                cx.listener(|this, _, _, cx| {
+                    if let Some(m) = this.group_context_menu.as_mut() {
+                        m.choosing_parent = true;
+                    }
+                    cx.notify();
+                }),
+            ))
+            .child(Self::conn_ctx_menu_btn(
                 "grp-ctx-rename",
                 "icons/edit.svg",
-                "重命名分组",
+                "重命名",
                 false,
                 cx.listener(move |this, _, window, cx| {
                     this.group_context_menu = None;
@@ -2463,6 +2922,45 @@ impl LiteConnectGpuiApp {
                     }),
                 ))
             })
+            .child(Self::conn_ctx_menu_btn(
+                "grp-ctx-fold",
+                if is_collapsed {
+                    "icons/chevron-right.svg"
+                } else {
+                    "icons/chevron-down.svg"
+                },
+                if is_collapsed { "展开" } else { "折叠" },
+                false,
+                cx.listener(move |this, _, _, cx| {
+                    this.group_context_menu = None;
+                    if !this.collapsed_group_ids.remove(&gid_fold) {
+                        this.collapsed_group_ids.insert(gid_fold.clone());
+                    }
+                    cx.notify();
+                }),
+            ))
+            .child(Self::conn_ctx_menu_btn(
+                "grp-ctx-up",
+                "icons/arrow-up.svg",
+                "上移",
+                false,
+                cx.listener(move |this, _, _, cx| {
+                    this.group_context_menu = None;
+                    this.reorder_group_sibling(&gid_up, true);
+                    cx.notify();
+                }),
+            ))
+            .child(Self::conn_ctx_menu_btn(
+                "grp-ctx-down",
+                "icons/chevron-down.svg",
+                "下移",
+                false,
+                cx.listener(move |this, _, _, cx| {
+                    this.group_context_menu = None;
+                    this.reorder_group_sibling(&gid_down, false);
+                    cx.notify();
+                }),
+            ))
             .when(!is_default, |d| {
                 d.child(div().my(px(2.0)).h(px(1.0)).w_full().bg(border_subtle()))
                     .child(Self::conn_ctx_menu_btn(
@@ -2514,10 +3012,15 @@ impl LiteConnectGpuiApp {
                     ))
             });
 
-        crate::ui::context_menu("grp-ctx-backdrop", menu.pos, card, cx.listener(|this, _, _, cx| {
-            this.group_context_menu = None;
-            cx.notify();
-        }))
+        crate::ui::context_menu(
+            "grp-ctx-backdrop",
+            menu.pos,
+            card,
+            cx.listener(|this, _, _, cx| {
+                this.group_context_menu = None;
+                cx.notify();
+            }),
+        )
     }
 
     pub(crate) fn export_connections_json(&mut self, cx: &mut Context<Self>) {
@@ -2599,5 +3102,37 @@ impl LiteConnectGpuiApp {
             }
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{group_path_label, group_subtree_ids};
+    use lc_protocol::Group;
+
+    fn mk_group(id: &str, name: &str, parent_id: Option<&str>) -> Group {
+        Group {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            order: 0,
+            is_default: false,
+            parent_id: parent_id.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn computes_group_subtree_and_path_safely() {
+        let groups = vec![
+            mk_group("root", "生产", None),
+            mk_group("child", "华东", Some("root")),
+            mk_group("leaf", "Web", Some("child")),
+            mk_group("other", "测试", None),
+        ];
+        let sub = group_subtree_ids(&groups, "root");
+        assert!(sub.contains("root"));
+        assert!(sub.contains("child"));
+        assert!(sub.contains("leaf"));
+        assert!(!sub.contains("other"));
+        assert_eq!(group_path_label(&groups, "leaf"), "生产 / 华东 / Web");
     }
 }

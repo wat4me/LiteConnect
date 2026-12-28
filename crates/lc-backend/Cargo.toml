@@ -1,0 +1,31 @@
+[package]
+name = "lc-backend"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+async-channel = { workspace = true }
+base64 = { workspace = true }
+bytes = { workspace = true }
+dirs = { workspace = true }
+lc-ai = { workspace = true }
+lc-db = { workspace = true }
+lc-dnd = { workspace = true }
+lc-docker = { workspace = true }
+lc-mcp = { workspace = true }
+lc-protocol = { workspace = true }
+lc-ssh = { workspace = true }
+lc-store = { workspace = true }
+lc-ui = { workspace = true }
+serde_json = { workspace = true }
+sysinfo = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }
+
+[lints]
+workspace = true

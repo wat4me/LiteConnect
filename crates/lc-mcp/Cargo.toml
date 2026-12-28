@@ -7,6 +7,7 @@ rust-version.workspace = true
 
 [dependencies]
 axum.workspace = true
+dirs.workspace = true
 lc-protocol.workspace = true
 lc-ssh.workspace = true
 serde.workspace = true

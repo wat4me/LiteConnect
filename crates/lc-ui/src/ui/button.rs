@@ -1,3 +1,4 @@
+use crate::ui::metrics::spx;
 use crate::theme::{
     accent, accent_hover, accent_text, bg_active_pill, bg_hover, bg_primary, bg_secondary,
     border_subtle, danger, icon_muted, text_primary, text_secondary,
@@ -135,8 +136,8 @@ impl IntoElement for IconButton {
             .items_center()
             .justify_center()
             .flex_shrink_0()
-            .size(px(self.btn_size))
-            .rounded(px(5.0))
+            .size(spx(self.btn_size))
+            .rounded(spx(5.0))
             .cursor_pointer()
             .when(self.active, |d| d.bg(bg_active_pill()))
             .hover(move |s| {
@@ -149,7 +150,7 @@ impl IntoElement for IconButton {
             .child(
                 svg()
                     .path(self.icon_path)
-                    .size(px(self.icon_size))
+                    .size(spx(self.icon_size))
                     .text_color(fg),
             );
         if let Some(tip) = self.tooltip {
@@ -249,24 +250,24 @@ impl IntoElement for Button {
             .flex()
             .items_center()
             .justify_center()
-            .gap(px(5.0))
-            .px(px(pad_x))
-            .h(px(height))
+            .gap(spx(5.0))
+            .px(spx(pad_x))
+            .h(spx(height))
             .flex_shrink_0()
             .whitespace_nowrap()
-            .rounded(px(metrics::RADIUS))
+            .rounded(spx(metrics::RADIUS))
             .bg(bg)
             .when_some(border, |d, bc| d.border_1().border_color(bc))
             .hover(move |s| s.bg(hover_bg))
             .cursor_pointer()
-            .text_size(px(fs))
+            .text_size(spx(fs))
             .font_weight(gpui::FontWeight::MEDIUM)
             .text_color(fg)
             .when_some(self.icon_path, |d, icon| {
                 d.child(
                     svg()
                         .path(icon)
-                        .size(px(if self.compact { 11.5 } else { 13.0 }))
+                        .size(spx(if self.compact { 11.5 } else { 13.0 }))
                         .text_color(fg),
                 )
             })
@@ -296,11 +297,11 @@ pub fn segmented_control<T: Clone + PartialEq + 'static>(
     let mut row = div()
         .flex()
         .items_center()
-        .h(px(metrics::CONTROL))
+        .h(spx(metrics::CONTROL))
         .flex_shrink_0()
         .p(px(2.0))
         .gap(px(2.0))
-        .rounded(px(7.0))
+        .rounded(spx(7.0))
         .bg(bg_secondary())
         .border_1()
         .border_color(border_subtle());
@@ -314,10 +315,10 @@ pub fn segmented_control<T: Clone + PartialEq + 'static>(
                 .flex()
                 .items_center()
                 .h_full()
-                .px(px(8.0))
-                .rounded(px(5.0))
+                .px(spx(8.0))
+                .rounded(spx(5.0))
                 .cursor_pointer()
-                .text_size(px(metrics::CAPTION))
+                .text_size(spx(metrics::CAPTION))
                 .text_color(if active {
                     text_primary()
                 } else {
