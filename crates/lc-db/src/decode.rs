@@ -1,6 +1,7 @@
 use serde_json::{Value, json};
 use sqlx::mysql::MySqlRow;
-use sqlx::postgres::PgRow;
+use sqlx::postgres::{PgRow, PgValueFormat};
+use sqlx::types::chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use sqlx::{Column, Row, TypeInfo, ValueRef};
 use std::collections::BTreeMap;
 
@@ -47,6 +48,26 @@ fn decode_mysql_cell(row: &MySqlRow, idx: usize, type_name: &str) -> Value {
         "FLOAT" | "DOUBLE" => row
             .try_get::<f64, _>(idx)
             .map_or_else(|_| fallback_mysql_text(row, idx), |n| json!(n)),
+        "DATE" => row
+            .try_get::<NaiveDate, _>(idx)
+            .map_or_else(|_| fallback_mysql_text(row, idx), |d| Value::String(d.to_string())),
+        "TIME" => row
+            .try_get::<NaiveTime, _>(idx)
+            .map_or_else(|_| fallback_mysql_text(row, idx), |t| Value::String(t.to_string())),
+        "DATETIME" => row
+            .try_get::<NaiveDateTime, _>(idx)
+            .map_or_else(
+                |_| fallback_mysql_text(row, idx),
+                |dt| Value::String(dt.format("%Y-%m-%d %H:%M:%S%.f").to_string()),
+            ),
+        "TIMESTAMP" => row
+            .try_get::<DateTime<Utc>, _>(idx)
+            .map(|dt| Value::String(dt.to_rfc3339()))
+            .or_else(|_| {
+                row.try_get::<NaiveDateTime, _>(idx)
+                    .map(|dt| Value::String(dt.format("%Y-%m-%d %H:%M:%S%.f").to_string()))
+            })
+            .unwrap_or_else(|_| fallback_mysql_text(row, idx)),
         "JSON" => row
             .try_get::<Value, _>(idx)
             .unwrap_or_else(|_| fallback_mysql_text(row, idx)),
@@ -119,6 +140,21 @@ fn decode_pg_cell(row: &PgRow, idx: usize, type_name: &str) -> Value {
         "INT8" => row.try_get::<i64, _>(idx).map_or(Value::Null, Value::from),
         "FLOAT4" => row.try_get::<f32, _>(idx).map_or(Value::Null, |n| json!(n)),
         "FLOAT8" => row.try_get::<f64, _>(idx).map_or(Value::Null, |n| json!(n)),
+        "DATE" => row
+            .try_get::<NaiveDate, _>(idx)
+            .map_or_else(|_| fallback_pg_text(row, idx), |d| Value::String(d.to_string())),
+        "TIME" | "TIMETZ" => row
+            .try_get::<NaiveTime, _>(idx)
+            .map_or_else(|_| fallback_pg_text(row, idx), |t| Value::String(t.to_string())),
+        "TIMESTAMP" => row
+            .try_get::<NaiveDateTime, _>(idx)
+            .map_or_else(
+                |_| fallback_pg_text(row, idx),
+                |dt| Value::String(dt.format("%Y-%m-%d %H:%M:%S%.f").to_string()),
+            ),
+        "TIMESTAMPTZ" => row
+            .try_get::<DateTime<Utc>, _>(idx)
+            .map_or_else(|_| fallback_pg_text(row, idx), |dt| Value::String(dt.to_rfc3339())),
         "JSON" | "JSONB" => row
             .try_get::<Value, _>(idx)
             .unwrap_or_else(|_| fallback_pg_text(row, idx)),
@@ -146,6 +182,7 @@ fn fallback_pg_text(row: &PgRow, idx: usize) -> Value {
         return v;
     }
     if let Ok(raw) = row.try_get_raw(idx)
+        && raw.format() == PgValueFormat::Text
         && let Ok(s) = raw.as_str()
     {
         return Value::String(s.to_owned());

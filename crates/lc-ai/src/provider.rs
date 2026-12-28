@@ -233,6 +233,14 @@ impl AiStreamTracker {
         }
         false
     }
+
+    pub fn abort_all(&self) {
+        if let Ok(guard) = self.active.lock() {
+            for token in guard.values() {
+                token.cancel();
+            }
+        }
+    }
 }
 
 #[derive(Debug)]

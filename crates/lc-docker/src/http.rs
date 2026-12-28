@@ -30,30 +30,39 @@ pub async fn docker_api_request(
     method: &str,
     path: &str,
 ) -> LcResult<DockerHttpResponse> {
-    match request_via_streamlocal(registry, session_id, method, path).await {
-        Ok(resp) => Ok(resp),
-        Err(streamlocal_err) => {
-            debug!(%session_id, error = %streamlocal_err, "streamlocal failed; falling back to curl --unix-socket");
-            request_via_curl_exec(registry, session_id, method, path)
+    let channel = match tokio::time::timeout(
+        HTTP_TIMEOUT,
+        registry.open_unix_socket(session_id.clone(), DOCKER_SOCKET_PATH),
+    )
+    .await
+    {
+        Ok(Ok(ch)) => ch,
+        Ok(Err(LcError::SessionClosed(id))) => return Err(LcError::SessionClosed(id)),
+        Ok(Err(streamlocal_err)) => {
+            debug!(%session_id, error = %streamlocal_err, "streamlocal open failed; falling back to curl --unix-socket");
+            return request_via_curl_exec(registry, session_id, method, path)
                 .await
-                .map_err(|curl_err| {
-                    LcError::Ssh(format!(
-                        "docker socket request failed (streamlocal: {streamlocal_err}; fallback: {curl_err})"
-                    ))
-                })
+                .map_err(|curl_err| match curl_err {
+                    LcError::SessionClosed(id) => LcError::SessionClosed(id),
+                    other => LcError::Ssh(format!(
+                        "docker socket request failed (streamlocal: {streamlocal_err}; fallback: {other})"
+                    )),
+                });
         }
-    }
+        Err(_) => {
+            return Err(LcError::ConnectTimeout(
+                "docker unix socket open timed out".to_owned(),
+            ));
+        }
+    };
+    request_via_open_channel(channel, method, path).await
 }
 
-async fn request_via_streamlocal(
-    registry: &SessionRegistry,
-    session_id: &SessionId,
+async fn request_via_open_channel(
+    channel: lc_ssh::SshChannel<lc_ssh::SshClientMsg>,
     method: &str,
     path: &str,
 ) -> LcResult<DockerHttpResponse> {
-    let channel = registry
-        .open_unix_socket(session_id.clone(), DOCKER_SOCKET_PATH)
-        .await?;
     let mut stream = channel.into_stream();
 
     let raw_req = format!(
@@ -155,6 +164,7 @@ pub fn parse_http_response(raw: &[u8]) -> LcResult<DockerHttpResponse> {
 
 fn decode_chunked_body(mut data: &[u8]) -> LcResult<Vec<u8>> {
     let mut out = Vec::new();
+    let mut saw_terminator = false;
     while let Some(crlf) = data.windows(2).position(|w| w == b"\r\n") {
         let size_line = String::from_utf8_lossy(&data[..crlf]);
         let hex_part = size_line.split(';').next().unwrap_or("").trim();
@@ -162,16 +172,23 @@ fn decode_chunked_body(mut data: &[u8]) -> LcResult<Vec<u8>> {
             .map_err(|_| LcError::Ssh(format!("invalid HTTP chunk size `{hex_part}`")))?;
         data = &data[crlf + 2..];
         if chunk_len == 0 {
+            saw_terminator = true;
             break;
         }
-        if data.len() < chunk_len {
+        if data.len() < chunk_len + 2 {
             return Err(LcError::Ssh("truncated chunked HTTP body".to_owned()));
         }
         out.extend_from_slice(&data[..chunk_len]);
         data = &data[chunk_len..];
-        if data.starts_with(b"\r\n") {
-            data = &data[2..];
+        if !data.starts_with(b"\r\n") {
+            return Err(LcError::Ssh("missing CRLF after HTTP chunk".to_owned()));
         }
+        data = &data[2..];
+    }
+    if !saw_terminator {
+        return Err(LcError::Ssh(
+            "incomplete chunked HTTP body (missing terminating 0 chunk)".to_owned(),
+        ));
     }
     Ok(out)
 }

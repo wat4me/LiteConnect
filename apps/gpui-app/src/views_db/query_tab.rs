@@ -947,6 +947,7 @@ impl LiteConnectGpuiApp {
                 let sql_fill = entry.sql.clone();
                 let sql_run = entry.sql.clone();
                 let db_run = entry.database.clone();
+                let hist_cid = entry.connection_id.clone();
                 let dot_color = match entry.status {
                     "success" => success(),
                     "cancelled" => warning(),
@@ -1013,6 +1014,19 @@ impl LiteConnectGpuiApp {
                                         ))
                                         .child(pill_btn(("db-hr", hi), "重跑", true).on_click(
                                             cx.listener(move |this, _, _, cx| {
+                                                let same_conn = this
+                                                    .db_ui
+                                                    .active_query_tab_mut()
+                                                    .is_none_or(|q| {
+                                                        hist_cid.is_empty()
+                                                            || q.connection_id == hist_cid
+                                                    });
+                                                if !same_conn {
+                                                    "历史 SQL 来自其他连接，已阻止跨连接直接重跑（请先切换到对应连接或点「填入」）"
+                                                        .clone_into(&mut this.status_line);
+                                                    cx.notify();
+                                                    return;
+                                                }
                                                 if let Some(q) = this.db_ui.active_query_tab_mut() {
                                                     q.sql.clone_from(&sql_run);
                                                     if db_run.is_some() && !q.in_transaction {

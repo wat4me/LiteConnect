@@ -98,6 +98,7 @@ async fn run_pty_actor(
     tokio::pin!(flush_sleep);
     let mut flush_armed = false;
 
+    let session_handle = Arc::new(session_handle);
     loop {
         tokio::select! {
             () = cancel.cancelled() => {
@@ -165,11 +166,14 @@ async fn run_pty_actor(
     }
 
     let _ = flush_pending(&session_id, &mut pending_output, sink.as_ref());
-    let _ = channel.eof().await;
-    let _ = channel.close().await;
-    let _ = session_handle
-        .disconnect(Disconnect::ByApplication, "closed", "en")
-        .await;
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        let _ = channel.eof().await;
+        let _ = channel.close().await;
+        let _ = session_handle
+            .disconnect(Disconnect::ByApplication, "closed", "en")
+            .await;
+    })
+    .await;
 
     // Remove from registry (idempotent if already removed by explicit `close()`).
     let _ = registry.close(session_id.clone()).await;
@@ -183,7 +187,7 @@ async fn run_pty_actor(
 async fn handle_session_input(
     session_id: &SessionId,
     input: Option<SessionInput>,
-    session_handle: &Handle<SshClientHandler>,
+    session_handle: &Arc<Handle<SshClientHandler>>,
     channel: &Channel<russh::client::Msg>,
 ) -> Option<String> {
     match input {
@@ -203,7 +207,10 @@ async fn handle_session_input(
             None
         }
         Some(SessionInput::OpenSftpChannel { reply }) => {
-            let _ = reply.send(open_sftp_channel(session_handle).await);
+            let h = Arc::clone(session_handle);
+            tokio::spawn(async move {
+                let _ = reply.send(open_sftp_channel(&h).await);
+            });
             None
         }
         Some(SessionInput::OpenExecChannel {
@@ -211,11 +218,17 @@ async fn handle_session_input(
             pty,
             reply,
         }) => {
-            let _ = reply.send(open_exec_channel(session_handle, &command, pty).await);
+            let h = Arc::clone(session_handle);
+            tokio::spawn(async move {
+                let _ = reply.send(open_exec_channel(&h, &command, pty).await);
+            });
             None
         }
         Some(SessionInput::OpenUnixSocket { socket_path, reply }) => {
-            let _ = reply.send(open_unix_socket_channel(session_handle, &socket_path).await);
+            let h = Arc::clone(session_handle);
+            tokio::spawn(async move {
+                let _ = reply.send(open_unix_socket_channel(&h, &socket_path).await);
+            });
             None
         }
         Some(SessionInput::OpenDirectTcpIp {
@@ -223,8 +236,10 @@ async fn handle_session_input(
             remote_port,
             reply,
         }) => {
-            let _ = reply
-                .send(open_direct_tcpip_channel(session_handle, &remote_host, remote_port).await);
+            let h = Arc::clone(session_handle);
+            tokio::spawn(async move {
+                let _ = reply.send(open_direct_tcpip_channel(&h, &remote_host, remote_port).await);
+            });
             None
         }
         Some(SessionInput::Disconnect) | None => {

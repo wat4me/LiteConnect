@@ -428,8 +428,8 @@ async fn run_log_stream_actor(
     streams: Arc<Mutex<HashMap<String, CancellationToken>>>,
 ) {
     let mut seq: u64 = 1;
-    let mut stdout_partial = String::new();
-    let mut stderr_partial = String::new();
+    let mut stdout_partial: Vec<u8> = Vec::new();
+    let mut stderr_partial: Vec<u8> = Vec::new();
 
     loop {
         tokio::select! {
@@ -474,7 +474,7 @@ async fn run_log_stream_actor(
             sequence: seq,
             stream: DockerLogStreamKind::Stdout,
             timestamp: None,
-            text: std::mem::take(&mut stdout_partial),
+            text: String::from_utf8_lossy(&stdout_partial).into_owned(),
         });
         seq = seq.saturating_add(1);
     }
@@ -483,7 +483,7 @@ async fn run_log_stream_actor(
             sequence: seq,
             stream: DockerLogStreamKind::Stderr,
             timestamp: None,
-            text: std::mem::take(&mut stderr_partial),
+            text: String::from_utf8_lossy(&stderr_partial).into_owned(),
         });
     }
     if !trailing.is_empty() {
@@ -508,19 +508,18 @@ async fn run_log_stream_actor(
 }
 
 fn split_log_lines(
-    partial: &mut String,
+    partial: &mut Vec<u8>,
     chunk: &[u8],
     stream: DockerLogStreamKind,
     seq: &mut u64,
 ) -> Vec<DockerLogEntry> {
-    partial.push_str(&String::from_utf8_lossy(chunk));
+    partial.extend_from_slice(chunk);
     let mut entries = Vec::new();
-    while let Some(idx) = partial.find('\n') {
-        let mut line = partial[..idx].to_owned();
-        partial.drain(..=idx);
-        if line.ends_with('\r') {
-            line.pop();
-        }
+    while let Some(idx) = partial.iter().position(|&b| b == b'\n') {
+        let raw_line: Vec<u8> = partial.drain(..=idx).collect();
+        let trimmed = raw_line.strip_suffix(b"\n").unwrap_or(&raw_line);
+        let trimmed = trimmed.strip_suffix(b"\r").unwrap_or(trimmed);
+        let line = String::from_utf8_lossy(trimmed).into_owned();
         entries.push(DockerLogEntry {
             sequence: *seq,
             stream,
@@ -577,7 +576,7 @@ async fn run_exec_pty_actor(
                     Some(SshChannelMsg::ExitStatus { exit_status }) => {
                         exit_code = Some(i64::from(exit_status));
                     }
-                    Some(SshChannelMsg::Eof | SshChannelMsg::Close) | None => break,
+                    Some(SshChannelMsg::Close) | None => break,
                     Some(_) => {}
                 }
             }

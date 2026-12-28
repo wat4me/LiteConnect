@@ -40,7 +40,7 @@ impl GpuiBackend {
         let docker = self.docker.clone();
         let tx = self.ui_tx.clone();
         self.rt.spawn(async move {
-            let _ = docker
+            let action_res = docker
                 .container_action(&session_id, &container_id, action)
                 .await;
             let availability = docker.probe(&session_id).await;
@@ -53,10 +53,20 @@ impl GpuiBackend {
                 availability,
                 containers,
             });
-            let _ = tx.try_send(UiEvent::StatusNotice(format!(
-                "容器操作已完成：{}",
-                action.as_str()
-            )));
+            match action_res {
+                lc_docker::DockerContainerActionIpcResponse::Ok { .. } => {
+                    let _ = tx.try_send(UiEvent::StatusNotice(format!(
+                        "容器操作已完成：{}",
+                        action.as_str()
+                    )));
+                }
+                lc_docker::DockerContainerActionIpcResponse::Err { code, .. } => {
+                    let _ = tx.try_send(UiEvent::StatusNotice(format!(
+                        "容器操作失败 ({}): {code}",
+                        action.as_str()
+                    )));
+                }
+            }
         });
     }
 
@@ -346,6 +356,11 @@ impl GpuiBackend {
                     });
                 }
                 Err(err) => {
+                    let _ = tx.try_send(UiEvent::DbTablesLoaded {
+                        connection_id,
+                        database,
+                        tables: Vec::new(),
+                    });
                     let _ = tx.try_send(UiEvent::StatusNotice(format!("读取表列表失败: {err}")));
                 }
             }
@@ -424,10 +439,12 @@ impl GpuiBackend {
         let db_mgr = self.db_manager.clone();
         let tx = self.ui_tx.clone();
         let database = options.database.clone();
+        let query_id = options.query_id.clone();
         self.rt.spawn(async move {
             let reply = db_mgr.query(&session_id, &sql, &options).await;
             let _ = tx.try_send(UiEvent::DbQueryFinished {
                 tab_id,
+                query_id,
                 sql,
                 database,
                 reply,
@@ -480,7 +497,7 @@ impl GpuiBackend {
                 Err(err) => {
                     let _ = tx.try_send(UiEvent::DbTxChanged {
                         tab_id,
-                        in_transaction: true,
+                        in_transaction: false,
                         error: Some(err.to_string()),
                     });
                 }

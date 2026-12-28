@@ -47,7 +47,7 @@ pub struct DatabaseManager {
     ssh: SessionRegistry,
     sessions: Arc<Mutex<HashMap<String, Arc<DbSessionRecord>>>>,
     active_queries: Arc<Mutex<HashMap<String, CancellationToken>>>,
-    tx_conns: Arc<AsyncMutex<HashMap<String, (String, TxConn)>>>,
+    tx_conns: Arc<AsyncMutex<HashMap<String, (String, Arc<AsyncMutex<TxConn>>)>>>,
 }
 
 impl std::fmt::Debug for DatabaseManager {
@@ -225,12 +225,12 @@ impl DatabaseManager {
     }
 
     pub async fn disconnect(&self, session_id: &str) {
-        self.rollback_txs_for_session(session_id).await;
         let removed = self
             .sessions
             .lock()
             .ok()
             .and_then(|mut map| map.remove(session_id));
+        self.rollback_txs_for_session(session_id).await;
         if let Some(record) = removed {
             close_session_record(&record).await;
         }
@@ -257,7 +257,7 @@ impl DatabaseManager {
     }
 
     async fn rollback_txs_for_session(&self, session_id: &str) {
-        let drained: Vec<TxConn> = {
+        let drained: Vec<Arc<AsyncMutex<TxConn>>> = {
             let mut map = self.tx_conns.lock().await;
             let keys: Vec<String> = map
                 .iter()
@@ -268,8 +268,8 @@ impl DatabaseManager {
                 .filter_map(|k| map.remove(&k).map(|(_, c)| c))
                 .collect()
         };
-        for tx_conn in drained {
-            rollback_tx_conn(tx_conn).await;
+        for tx_arc in drained {
+            rollback_tx_arc(tx_arc).await;
         }
     }
 
@@ -312,32 +312,32 @@ impl DatabaseManager {
                 TxConn::Postgres(conn)
             }
         };
-        let old = self
-            .tx_conns
-            .lock()
-            .await
-            .insert(tx_id.to_owned(), (session_id.to_owned(), tx_conn));
-        if let Some((_, prev)) = old {
-            rollback_tx_conn(prev).await;
+        let old = self.tx_conns.lock().await.insert(
+            tx_id.to_owned(),
+            (session_id.to_owned(), Arc::new(AsyncMutex::new(tx_conn))),
+        );
+        if let Some((_, prev_arc)) = old {
+            rollback_tx_arc(prev_arc).await;
         }
         Ok(())
     }
 
     pub async fn commit_transaction(&self, tx_id: &str) -> LcResult<()> {
         let removed = self.tx_conns.lock().await.remove(tx_id);
-        let Some((_, tx_conn)) = removed else {
+        let Some((_, tx_arc)) = removed else {
             return Err(LcError::InvalidInput("当前没有进行中的事务".to_owned()));
         };
-        match tx_conn {
-            TxConn::Mysql(mut conn) => {
+        let mut guard = tx_arc.lock().await;
+        match &mut *guard {
+            TxConn::Mysql(conn) => {
                 sqlx::query("COMMIT")
-                    .execute(&mut *conn)
+                    .execute(&mut **conn)
                     .await
                     .map_err(|e| LcError::Storage(e.to_string()))?;
             }
-            TxConn::Postgres(mut conn) => {
+            TxConn::Postgres(conn) => {
                 sqlx::query("COMMIT")
-                    .execute(&mut *conn)
+                    .execute(&mut **conn)
                     .await
                     .map_err(|e| LcError::Storage(e.to_string()))?;
             }
@@ -347,19 +347,20 @@ impl DatabaseManager {
 
     pub async fn rollback_transaction(&self, tx_id: &str) -> LcResult<()> {
         let removed = self.tx_conns.lock().await.remove(tx_id);
-        let Some((_, tx_conn)) = removed else {
+        let Some((_, tx_arc)) = removed else {
             return Err(LcError::InvalidInput("当前没有进行中的事务".to_owned()));
         };
-        match tx_conn {
-            TxConn::Mysql(mut conn) => {
+        let mut guard = tx_arc.lock().await;
+        match &mut *guard {
+            TxConn::Mysql(conn) => {
                 sqlx::query("ROLLBACK")
-                    .execute(&mut *conn)
+                    .execute(&mut **conn)
                     .await
                     .map_err(|e| LcError::Storage(e.to_string()))?;
             }
-            TxConn::Postgres(mut conn) => {
+            TxConn::Postgres(conn) => {
                 sqlx::query("ROLLBACK")
-                    .execute(&mut *conn)
+                    .execute(&mut **conn)
                     .await
                     .map_err(|e| LcError::Storage(e.to_string()))?;
             }
@@ -549,13 +550,20 @@ impl DatabaseManager {
 
         let timeout =
             Duration::from_millis(options.timeout_ms.unwrap_or(30_000).clamp(1_000, 300_000));
+        let active_tx_id = options.tx_id.as_deref().filter(|s| !s.is_empty()).map(str::to_owned);
         let fut = async {
-            if let Some(tx_id) = options.tx_id.as_deref().filter(|s| !s.is_empty()) {
-                let mut map = self.tx_conns.lock().await;
-                let Some((_, tx_conn)) = map.get_mut(tx_id) else {
-                    return Err(LcError::InvalidInput("事务会话已失效或已结束".to_owned()));
+            if let Some(ref tx_id) = active_tx_id {
+                let tx_arc = {
+                    let map = self.tx_conns.lock().await;
+                    match map.get(tx_id) {
+                        Some((stored_sid, arc)) if stored_sid == session_id => Arc::clone(arc),
+                        _ => {
+                            return Err(LcError::InvalidInput("事务会话已失效或已结束".to_owned()));
+                        }
+                    }
                 };
-                return match tx_conn {
+                let mut tx_conn = tx_arc.lock().await;
+                return match &mut *tx_conn {
                     TxConn::Mysql(conn) => mysql::execute_query_on_conn(conn, sql, options).await,
                     TxConn::Postgres(conn) => {
                         postgres::execute_query_on_conn(conn, sql, options).await
@@ -571,8 +579,10 @@ impl DatabaseManager {
             }
         };
 
+        let mut drop_tainted_tx = false;
         let outcome = tokio::select! {
             () = cancel.cancelled() => {
+                drop_tainted_tx = true;
                 DbQueryReply::Err {
                     ok: false,
                     error: DbErrorPayload::cancelled(),
@@ -585,16 +595,22 @@ impl DatabaseManager {
                         ok: false,
                         error: DbErrorPayload::query_error(err.to_string()),
                     },
-                    Err(_) => DbQueryReply::Err {
-                        ok: false,
-                        error: DbErrorPayload::query_error(format!(
-                            "Query timed out after {}s",
-                            timeout.as_secs()
-                        )),
-                    },
+                    Err(_) => {
+                        drop_tainted_tx = true;
+                        DbQueryReply::Err {
+                            ok: false,
+                            error: DbErrorPayload::query_error(format!(
+                                "Query timed out after {}s",
+                                timeout.as_secs()
+                            )),
+                        }
+                    }
                 }
             }
         };
+        if drop_tainted_tx && let Some(ref tx_id) = active_tx_id {
+            let _ = self.tx_conns.lock().await.remove(tx_id);
+        }
 
         if let Ok(mut guard) = self.active_queries.lock() {
             guard.remove(&query_id);
@@ -641,7 +657,10 @@ impl DatabaseManager {
 
         let res = match &record.pool {
             EnginePool::Mysql(pool) => mysql::drop_object(pool, target).await,
-            EnginePool::Postgres { default_pool, .. } => {
+            EnginePool::Postgres {
+                default_pool,
+                db_pools,
+            } => {
                 let target_db = match target {
                     DbDropTarget::Table { database, .. } => Some(database.as_str()),
                     DbDropTarget::Database { .. } => None,
@@ -651,7 +670,15 @@ impl DatabaseManager {
                         Ok(pool) => postgres::drop_object(&pool, target).await,
                         Err(err) => Err(err),
                     },
-                    None => postgres::drop_object(default_pool, target).await,
+                    None => {
+                        if let DbDropTarget::Database { database } = target {
+                            let evicted = db_pools.lock().await.remove(database.trim());
+                            if let Some(p) = evicted {
+                                p.close().await;
+                            }
+                        }
+                        postgres::drop_object(default_pool, target).await
+                    }
                 }
             }
         };
@@ -844,12 +871,12 @@ impl DatabaseManager {
                 token.cancel();
             }
         }
-        let tx_drained: Vec<TxConn> = {
+        let tx_drained: Vec<Arc<AsyncMutex<TxConn>>> = {
             let mut map = self.tx_conns.lock().await;
             map.drain().map(|(_, (_, c))| c).collect()
         };
-        for tx_conn in tx_drained {
-            rollback_tx_conn(tx_conn).await;
+        for tx_arc in tx_drained {
+            rollback_tx_arc(tx_arc).await;
         }
         let records: Vec<Arc<DbSessionRecord>> = self
             .sessions
@@ -878,6 +905,23 @@ async fn rollback_tx_conn(tx_conn: TxConn) {
         }
         TxConn::Postgres(mut conn) => {
             let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
+        }
+    }
+}
+
+async fn rollback_tx_arc(tx_arc: Arc<AsyncMutex<TxConn>>) {
+    match Arc::try_unwrap(tx_arc) {
+        Ok(mutex) => rollback_tx_conn(mutex.into_inner()).await,
+        Err(shared) => {
+            let mut guard = shared.lock().await;
+            match &mut *guard {
+                TxConn::Mysql(conn) => {
+                    let _ = sqlx::query("ROLLBACK").execute(&mut **conn).await;
+                }
+                TxConn::Postgres(conn) => {
+                    let _ = sqlx::query("ROLLBACK").execute(&mut **conn).await;
+                }
+            }
         }
     }
 }

@@ -491,10 +491,15 @@ impl LiteConnectGpuiApp {
                             continue;
                         }
                         let sync_editor = matches!(&ev, UiEvent::SftpFileLoaded { .. });
+                        let sync_mcp = matches!(&ev, UiEvent::McpStatusUpdated(_));
                         app.handle_ui_event(ev);
                         if sync_editor && let Some(ed) = &app.sftp_editor {
                             let content = ed.content.clone();
                             app.set_input_value(InputId::SftpEditor, content, cx);
+                        }
+                        if sync_mcp {
+                            let port = app.mcp_port_draft.clone();
+                            app.set_input_value(InputId::McpPort, port, cx);
                         }
                     }
                     cx.notify();
@@ -899,6 +904,7 @@ impl LiteConnectGpuiApp {
                 }
             }
             UiEvent::TerminalClosed { session_id, reason } => {
+                let mut closed_cid = None;
                 if let Some(sess) = self
                     .sessions
                     .iter_mut()
@@ -906,9 +912,23 @@ impl LiteConnectGpuiApp {
                 {
                     sess.disconnected = true;
                     sess.disconnect_reason = (!reason.trim().is_empty()).then(|| reason.clone());
+                    closed_cid = Some(sess.connection_id.clone());
                     sess.terminal.feed_bytes(
                         format!("\r\n\x1b[33m[SSH disconnected: {reason}]\x1b[0m\r\n").as_bytes(),
                     );
+                }
+                self.sync_target_ids.retain(|id| id != &session_id);
+                if self.sync_target_ids.len() < 2 {
+                    self.sync_input_enabled = false;
+                }
+                if let Some(cid) = closed_cid {
+                    let any_alive = self
+                        .sessions
+                        .iter()
+                        .any(|s| s.connection_id == cid && !s.disconnected);
+                    if !any_alive {
+                        self.backend.stop_monitor(&cid);
+                    }
                 }
             }
             UiEvent::SftpEntries {
@@ -1166,7 +1186,10 @@ impl LiteConnectGpuiApp {
                     .iter_mut()
                     .find(|s| s.session_id == session_id)
                     && let Some(pane) = &mut sess.docker_logs
-                    && let DockerLogEvent::Data { entries, .. } = event
+                    && let DockerLogEvent::Data {
+                        stream_id, entries, ..
+                    } = event
+                    && stream_id == pane.stream_id
                 {
                     for e in entries {
                         pane.lines.push(e.text);
@@ -1211,16 +1234,24 @@ impl LiteConnectGpuiApp {
                     && let Some(pane) = &mut sess.docker_exec
                 {
                     match event {
-                        DockerExecEvent::Data { data_b64, .. } => {
+                        DockerExecEvent::Data {
+                            terminal_id,
+                            data_b64,
+                            ..
+                        } if terminal_id == pane.terminal_id => {
                             if let Ok(bytes) = BASE64.decode(data_b64) {
                                 pane.terminal.feed_bytes(&bytes);
                             }
                         }
-                        DockerExecEvent::State { state, .. } if state == "ended" => {
+                        DockerExecEvent::State {
+                            terminal_id, state, ..
+                        } if state == "ended"
+                            && terminal_id.as_deref() == Some(pane.terminal_id.as_str()) =>
+                        {
                             pane.terminal
                                 .feed_bytes("\r\n\x1b[33m[容器终端已退出]\x1b[0m\r\n".as_bytes());
                         }
-                        DockerExecEvent::State { .. } => {}
+                        _ => {}
                     }
                 }
             }
@@ -1231,8 +1262,11 @@ impl LiteConnectGpuiApp {
                 self.monitors.insert(connection_id, data);
             }
             UiEvent::AiStream(ev) => match ev {
-                AiStreamEvent::Delta { text, .. } => {
-                    if let Some(last) = self.ai_messages.last_mut()
+                AiStreamEvent::Delta {
+                    request_id, text, ..
+                } => {
+                    if self.ai_active_request_id.as_deref() == Some(request_id.as_str())
+                        && let Some(last) = self.ai_messages.last_mut()
                         && last.role == AiRole::Assistant
                     {
                         last.content.push_str(&text);
@@ -1244,8 +1278,11 @@ impl LiteConnectGpuiApp {
                         self.maybe_autoscroll_ai_bottom();
                     }
                 }
-                AiStreamEvent::Reasoning { text, .. } => {
-                    if let Some(last) = self.ai_messages.last_mut()
+                AiStreamEvent::Reasoning {
+                    request_id, text, ..
+                } => {
+                    if self.ai_active_request_id.as_deref() == Some(request_id.as_str())
+                        && let Some(last) = self.ai_messages.last_mut()
                         && last.role == AiRole::Assistant
                     {
                         last.reasoning.push_str(&text);
@@ -1257,28 +1294,45 @@ impl LiteConnectGpuiApp {
                         self.maybe_autoscroll_ai_bottom();
                     }
                 }
-                AiStreamEvent::Usage { usage, .. } => {
-                    if let Some(last) = self.ai_messages.last_mut()
+                AiStreamEvent::Usage {
+                    request_id, usage, ..
+                } => {
+                    if self.ai_active_request_id.as_deref() == Some(request_id.as_str())
+                        && let Some(last) = self.ai_messages.last_mut()
                         && last.role == AiRole::Assistant
                     {
                         last.usage = Some(usage);
                     }
                 }
-                AiStreamEvent::Done { .. } => {
+                AiStreamEvent::Done { request_id, .. } => {
+                    if self.ai_active_request_id.as_deref() != Some(request_id.as_str()) {
+                        return;
+                    }
                     self.ai_active_request_id = None;
                     if let Some(last) = self.ai_messages.last_mut() {
                         last.streaming = false;
                     }
                     self.persist_ai_history();
                 }
-                AiStreamEvent::Error { message, .. } => {
+                AiStreamEvent::Error {
+                    request_id,
+                    message,
+                    ..
+                } => {
+                    if self.ai_active_request_id.as_deref() != Some(request_id.as_str()) {
+                        return;
+                    }
                     self.ai_active_request_id = None;
                     if let Some(last) = self.ai_messages.last_mut()
                         && last.role == AiRole::Assistant
                     {
                         last.streaming = false;
+                        let err_msg = format!("请求失败：{message}");
                         if last.content.is_empty() {
-                            last.content = format!("请求失败：{message}");
+                            last.content.clone_from(&err_msg);
+                        }
+                        if !last.segments.is_empty() {
+                            last.segments.push(AiChatSegment::Content(err_msg));
                         }
                     }
                     self.persist_ai_history();
@@ -1613,27 +1667,30 @@ impl LiteConnectGpuiApp {
         }
     }
 
-    pub(crate) fn send_bytes_to_focused_terminal(&mut self, bytes: Bytes) {
+    pub(crate) fn send_bytes_to_focused_terminal(&mut self, bytes: Bytes) -> bool {
         let Some(primary_idx) = self.active_session_idx else {
-            return;
+            return false;
         };
         if self.sessions[primary_idx].docker_selected {
             if let Some(exec_pane) = &mut self.sessions[primary_idx].docker_exec {
                 exec_pane.terminal.reset_scroll();
                 let tid = exec_pane.terminal_id.clone();
                 self.backend.write_docker_exec(tid, bytes);
+                return true;
             }
-            return;
+            return false;
         }
         if self.sync_input_enabled && self.sync_target_ids.len() >= 2 {
             let sftp_active = self.is_panel_active(DockPanel::Sftp);
             let targets = self.sync_target_ids.clone();
+            let mut sent = false;
             for sess in &mut self.sessions {
                 if !sess.disconnected && targets.contains(&sess.session_id) {
                     let cd_candidate = sess.pwd_tracker.feed_user_input(&bytes);
                     sess.terminal.reset_scroll();
                     self.backend
                         .write_ssh(sess.session_id.clone(), bytes.clone());
+                    sent = true;
                     if let Some(candidate) = cd_candidate
                         && sess.sftp_follow_cwd
                         && sftp_active
@@ -1643,7 +1700,7 @@ impl LiteConnectGpuiApp {
                     }
                 }
             }
-            return;
+            return sent;
         }
         let target_idx = if self.split_focus_secondary
             && let Some(sec_idx) = self.split_secondary_idx
@@ -1653,6 +1710,9 @@ impl LiteConnectGpuiApp {
         } else {
             primary_idx
         };
+        if self.sessions[target_idx].disconnected {
+            return false;
+        }
         let sid = self.sessions[target_idx].session_id.clone();
         let cd_candidate = self.sessions[target_idx]
             .pwd_tracker
@@ -1667,6 +1727,7 @@ impl LiteConnectGpuiApp {
         {
             self.backend.sftp_follow_to_path(sid, &candidate);
         }
+        true
     }
 
     pub(crate) fn run_batch_command(&mut self) {
@@ -2026,9 +2087,6 @@ impl LiteConnectGpuiApp {
     }
 
     pub(crate) fn persist_ai_history(&self) {
-        if self.ai_messages.is_empty() {
-            return;
-        }
         let items: Vec<LoadedAiMessage> = self
             .ai_messages
             .iter()
@@ -2898,8 +2956,14 @@ impl LiteConnectGpuiApp {
                 self.backend.sftp_follow_to_path(sid.clone(), pwd);
             }
         }
-        if self.is_panel_active(DockPanel::Monitor) {
-            self.backend.start_monitor(sess.connection_id.clone(), sid);
+        let target_cid = sess.connection_id.clone();
+        if self.is_panel_active(DockPanel::Monitor) && self.prefs.monitor_enabled {
+            for other in &self.sessions {
+                if other.connection_id != target_cid {
+                    self.backend.stop_monitor(&other.connection_id);
+                }
+            }
+            self.backend.start_monitor(target_cid, sid);
         }
         if self.is_panel_active(DockPanel::Ai) {
             self.sync_ai_drawer_to_session(idx);
@@ -6510,10 +6574,13 @@ impl LiteConnectGpuiApp {
 
     fn finish_pointer_drag(&mut self, cx: &mut Context<Self>) {
         let mut changed = self.resize_drag.take().is_some();
+        let mut clear_tab_suppress = false;
+        let mut clear_tool_suppress = false;
         if let Some(drag) = self.tab_split_drag.take()
             && drag.active
         {
             changed = true;
+            clear_tab_suppress = true;
             if let Some(target) = drag.target
                 && target.mode != crate::ui::SplitMode::None
                 && let Some(side) = target.side
@@ -6525,6 +6592,7 @@ impl LiteConnectGpuiApp {
             && drag.active
         {
             changed = true;
+            clear_tool_suppress = true;
             self.commit_tool_drag(drag);
         }
         if let Some(drag) = self.conn_drag.take()
@@ -6532,6 +6600,19 @@ impl LiteConnectGpuiApp {
         {
             changed = true;
             self.commit_conn_drag(drag);
+        }
+        if clear_tab_suppress || clear_tool_suppress {
+            let entity = cx.entity().downgrade();
+            cx.defer(move |cx| {
+                let _ = entity.update(cx, |this, _| {
+                    if clear_tab_suppress {
+                        this.suppress_next_tab_click = false;
+                    }
+                    if clear_tool_suppress {
+                        this.suppress_next_tool_click = false;
+                    }
+                });
+            });
         }
         if changed {
             cx.notify();

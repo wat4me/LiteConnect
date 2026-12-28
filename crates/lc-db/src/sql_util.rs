@@ -449,17 +449,15 @@ pub fn build_order_clause(engine: DbEngine, options: &DbBrowseOptions) -> String
 
 /// Heuristic to detect statements that return rows vs DML/DDL statements.
 pub fn looks_like_result_query(sql: &str) -> bool {
-    let first = sql
-        .trim_start()
-        .trim_start_matches('(')
-        .split_whitespace()
-        .next()
-        .unwrap_or_default()
-        .to_ascii_uppercase();
+    let trimmed = strip_leading_sql_comments(sql).trim_start_matches('(');
+    let tokens = sql_keywords(trimmed);
+    let Some(first) = tokens.first().map(String::as_str) else {
+        return false;
+    };
     matches!(
-        first.as_str(),
+        first,
         "SELECT" | "SHOW" | "DESCRIBE" | "DESC" | "EXPLAIN" | "WITH" | "TABLE" | "VALUES"
-    )
+    ) || tokens.iter().any(|t| t == "RETURNING")
 }
 
 #[cfg(test)]

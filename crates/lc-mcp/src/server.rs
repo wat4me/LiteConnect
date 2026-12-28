@@ -61,6 +61,12 @@ impl McpServerHandle {
     }
 }
 
+impl Drop for McpServerHandle {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
 /// Starts the embedded loopback HTTP MCP JSON-RPC 2.0 server (`127.0.0.1:<port>`).
 /// Passing `port = 0` binds an ephemeral OS port (ideal for tests).
 pub async fn start_mcp_server(

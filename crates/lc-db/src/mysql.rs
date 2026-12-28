@@ -267,7 +267,10 @@ pub async fn execute_query_on_conn(
             .filter(|s| !s.is_empty())
     {
         let use_sql = format!("USE {}", quote_mysql_ident(db));
-        let _ = sqlx::query(&use_sql).execute(&mut *conn).await;
+        sqlx::query(&use_sql)
+            .execute(&mut *conn)
+            .await
+            .map_err(map_sqlx_err)?;
     }
 
     if looks_like_result_query(sql) {

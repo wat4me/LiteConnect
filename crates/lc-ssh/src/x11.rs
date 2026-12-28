@@ -1,6 +1,7 @@
 use lc_protocol::X11Mode;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use subtle::ConstantTimeEq;
@@ -73,6 +74,7 @@ impl ManagedX11State {
 
 static MANAGED_X11_ASYNC: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 static MANAGED_X11_STATE: OnceLock<Mutex<ManagedX11State>> = OnceLock::new();
+static SHUTTING_DOWN: AtomicBool = AtomicBool::new(false);
 
 fn x11_start_lock() -> &'static tokio::sync::Mutex<()> {
     MANAGED_X11_ASYNC.get_or_init(|| tokio::sync::Mutex::new(()))
@@ -219,13 +221,18 @@ pub fn candidate_x11_executables(custom_path: Option<&str>) -> Vec<PathBuf> {
         out.push(PathBuf::from(custom));
     }
 
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
-    {
-        push_bundled_candidates(&mut out, dir);
-    }
-    if let Ok(cwd) = std::env::current_dir() {
-        push_bundled_candidates(&mut out, &cwd);
+    if let Ok(exe) = std::env::current_exe() {
+        let mut cur = exe.parent();
+        for depth in 0..4 {
+            let Some(dir) = cur else {
+                break;
+            };
+            if depth == 0 {
+                out.push(dir.join("vcxsrv-runtime").join("vcxsrv.exe"));
+            }
+            push_bundled_candidates(&mut out, dir);
+            cur = dir.parent();
+        }
     }
 
     #[cfg(windows)]
@@ -248,6 +255,10 @@ pub fn candidate_x11_executables(custom_path: Option<&str>) -> Vec<PathBuf> {
                     .join("vcxsrv.exe"),
             );
         }
+    }
+
+    if let Ok(cwd) = std::env::current_dir() {
+        push_bundled_candidates(&mut out, &cwd);
     }
 
     out
@@ -314,7 +325,29 @@ pub async fn ensure_managed_x11(
     custom_exe: Option<&str>,
     retry_now: bool,
 ) -> Result<ManagedX11Target, String> {
+    if SHUTTING_DOWN.load(Ordering::SeqCst) {
+        return Err("应用正在退出，跳过 X11 启动".to_owned());
+    }
     let _guard = x11_start_lock().lock().await;
+    if SHUTTING_DOWN.load(Ordering::SeqCst) {
+        return Err("应用正在退出，跳过 X11 启动".to_owned());
+    }
+
+    let trimmed_custom = custom_exe.map(str::trim).filter(|s| !s.is_empty());
+    let resolved_exe = if let Some(custom) = trimmed_custom {
+        let path = PathBuf::from(custom);
+        if !path.is_file() {
+            return Err(format!("指定的 X11 可执行文件不存在: {}", path.display()));
+        }
+        path
+    } else {
+        let Some(exe) = detect_x11_executable(None) else {
+            let msg = "未找到内置或已安装的 X11 运行时（可运行 scripts/prepare-x11-runtime.ps1 或安装 VcXsrv）".to_owned();
+            set_start_failure(&msg);
+            return Err(msg);
+        };
+        exe
+    };
 
     let cached = {
         let Ok(mut st) = x11_state().lock() else {
@@ -333,7 +366,9 @@ pub async fn ensure_managed_x11(
             .as_mut()
             .is_some_and(|c| matches!(c.try_wait(), Ok(None)));
         if alive {
-            st.target.clone()
+            st.target
+                .clone()
+                .filter(|t| t.executable_path == resolved_exe)
         } else {
             None
         }
@@ -345,13 +380,11 @@ pub async fn ensure_managed_x11(
         return Ok(target);
     }
 
-    stop_managed_x11();
+    if let Ok(mut st) = x11_state().lock() {
+        st.release();
+    }
 
-    let Some(exe) = detect_x11_executable(custom_exe) else {
-        let msg = "未找到内置或已安装的 X11 运行时（可运行 scripts/prepare-x11-runtime.ps1 或安装 VcXsrv）".to_owned();
-        set_start_failure(&msg);
-        return Err(msg);
-    };
+    let exe = resolved_exe;
 
     for display_num in 50u16..=99 {
         let port = x11_tcp_port(display_num);
@@ -400,6 +433,13 @@ pub async fn ensure_managed_x11(
                 return Err(msg);
             }
         };
+        if SHUTTING_DOWN.load(Ordering::SeqCst) {
+            let mut c = child;
+            let _ = c.kill();
+            let _ = c.wait();
+            let _ = std::fs::remove_dir_all(&auth_dir);
+            return Err("应用正在退出，已取消 X11 启动".to_owned());
+        }
 
         let target = ManagedX11Target {
             host: "127.0.0.1".to_owned(),
@@ -470,6 +510,7 @@ fn set_start_failure(msg: &str) {
 
 /// Stops the managed portable X11 server and deletes its temporary `Xauthority` directory.
 pub fn stop_managed_x11() {
+    SHUTTING_DOWN.store(true, Ordering::SeqCst);
     if let Ok(mut st) = x11_state().lock() {
         st.release();
     }

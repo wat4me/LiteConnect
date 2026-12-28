@@ -100,6 +100,14 @@ impl TransferTracker {
         }
         false
     }
+
+    pub fn cancel_all(&self) {
+        if let Ok(guard) = self.active.lock() {
+            for token in guard.values() {
+                token.cancel();
+            }
+        }
+    }
 }
 
 /// RAII guard that removes a transfer from [`TransferTracker`] when dropped.
@@ -244,11 +252,16 @@ impl SftpClient {
             .map_err(|err| map_sftp_err("open(read)", err))?
             .handle;
 
+        let part_path = {
+            let mut p = local_path.as_os_str().to_owned();
+            p.push(".part");
+            std::path::PathBuf::from(p)
+        };
         let result = self
             .run_download_loop(
                 transfer_id,
                 &remote_handle,
-                local_path,
+                &part_path,
                 total_bytes,
                 chunk_size,
                 max_in_flight,
@@ -262,6 +275,18 @@ impl SftpClient {
 
         match result {
             Ok(summary) => {
+                if let Err(err) = tokio::fs::rename(&part_path, local_path).await {
+                    let _ = tokio::fs::remove_file(&part_path).await;
+                    let lc_err = LcError::Storage(format!(
+                        "failed to finalize downloaded file `{}`: {err}",
+                        local_path.display()
+                    ));
+                    sink.send(TransferEvent::Failed {
+                        transfer_id: transfer_id.to_owned(),
+                        message: lc_err.to_string(),
+                    });
+                    return Err(lc_err);
+                }
                 sink.send(TransferEvent::Completed {
                     transfer_id: summary.transfer_id.clone(),
                     total_bytes: summary.total_bytes,
@@ -277,14 +302,14 @@ impl SftpClient {
                 Ok(summary)
             }
             Err(LcError::TransferCancelled(id)) => {
-                let _ = tokio::fs::remove_file(local_path).await;
+                let _ = tokio::fs::remove_file(&part_path).await;
                 sink.send(TransferEvent::Cancelled {
                     transfer_id: id.clone(),
                 });
                 Err(LcError::TransferCancelled(id))
             }
             Err(err) => {
-                let _ = tokio::fs::remove_file(local_path).await;
+                let _ = tokio::fs::remove_file(&part_path).await;
                 sink.send(TransferEvent::Failed {
                     transfer_id: transfer_id.to_owned(),
                     message: err.to_string(),
@@ -365,7 +390,17 @@ impl SftpClient {
                     return Err(LcError::TransferCancelled(transfer_id.to_owned()));
                 }
                 joined = &mut head_task => {
-                    joined.map_err(|err| LcError::Internal(format!("download worker panicked: {err}")))??
+                    match joined {
+                        Ok(Ok(data)) => data,
+                        Ok(Err(err)) => {
+                            abort_all(&mut in_flight);
+                            return Err(err);
+                        }
+                        Err(err) => {
+                            abort_all(&mut in_flight);
+                            return Err(LcError::Internal(format!("download worker panicked: {err}")));
+                        }
+                    }
                 }
             };
 
@@ -374,9 +409,13 @@ impl SftpClient {
                 break;
             }
 
-            writer.write_all(&chunk).await.map_err(|err| {
-                LcError::Storage(format!("failed writing `{}`: {err}", local_path.display()))
-            })?;
+            if let Err(err) = writer.write_all(&chunk).await {
+                abort_all(&mut in_flight);
+                return Err(LcError::Storage(format!(
+                    "failed writing `{}`: {err}",
+                    local_path.display()
+                )));
+            }
             transferred = transferred.saturating_add(u64::try_from(chunk.len()).unwrap_or(0));
 
             if last_progress_at.elapsed() >= PROGRESS_THROTTLE || transferred >= total_bytes {
@@ -809,16 +848,23 @@ impl SftpClient {
         content: &str,
         expected_revision: &str,
     ) -> LcResult<SftpEditorSaveResult> {
-        if !expected_revision.is_empty()
-            && let Ok(current_bytes) = self
+        if !expected_revision.is_empty() {
+            match self
                 .read_file_bytes(remote_path, MAX_EDITOR_FILE_BYTES)
                 .await
-        {
-            let current_rev = sha256_hex(&current_bytes);
-            if current_rev != expected_revision {
-                return Ok(SftpEditorSaveResult::Conflict {
-                    revision: current_rev,
-                });
+            {
+                Ok(current_bytes) => {
+                    let current_rev = sha256_hex(&current_bytes);
+                    if current_rev != expected_revision {
+                        return Ok(SftpEditorSaveResult::Conflict {
+                            revision: current_rev,
+                        });
+                    }
+                }
+                Err(LcError::Ssh(msg))
+                    if msg.to_ascii_lowercase().contains("no such file")
+                        || msg.to_ascii_lowercase().contains("not found") => {}
+                Err(err) => return Err(err),
             }
         }
         let bytes = content.as_bytes();

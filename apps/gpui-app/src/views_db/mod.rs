@@ -744,6 +744,8 @@ impl LiteConnectGpuiApp {
                     tab.selected_rows.clear();
                     tab.dirty_rows.clear();
                     tab.editing_cell = None;
+                    tab.inserting_row = None;
+                    tab.inserting_col = None;
                 }
             }
             UiEvent::DbBrowseFailed { tab_id, error } => {
@@ -773,11 +775,12 @@ impl LiteConnectGpuiApp {
             }
             UiEvent::DbQueryFinished {
                 tab_id,
+                query_id,
                 sql,
                 database,
                 reply,
             } => {
-                self.handle_db_query_finished(&tab_id, sql, database, reply);
+                self.handle_db_query_finished(&tab_id, query_id.as_deref(), sql, database, reply);
             }
             UiEvent::DbTxChanged {
                 tab_id,
@@ -870,12 +873,20 @@ impl LiteConnectGpuiApp {
     fn handle_db_query_finished(
         &mut self,
         tab_id: &str,
+        query_id: Option<&str>,
         sql: String,
         database: Option<String>,
         reply: DbQueryReply,
     ) {
         let mut conn_id = String::new();
+        let mut matched_active = false;
         if let Some(DbTab::Query(tab)) = self.db_ui.tabs.iter_mut().find(|t| t.id() == tab_id) {
+            if let Some(qid) = query_id
+                && tab.query_id.as_deref().is_some_and(|cur| cur != qid)
+            {
+                return;
+            }
+            matched_active = true;
             tab.loading = false;
             tab.query_id = None;
             conn_id.clone_from(&tab.connection_id);
@@ -892,6 +903,9 @@ impl LiteConnectGpuiApp {
                     tab.output_tab = DbOutputTab::Result;
                 }
             }
+        }
+        if !matched_active {
+            return;
         }
         let conn_name = self.db_ui.connection_name_of(&conn_id);
         match reply {
@@ -1127,7 +1141,7 @@ impl LiteConnectGpuiApp {
             database.clone(),
             table.clone(),
             1,
-            100,
+            u64::from(self.prefs.db_page_size),
             lc_db::DbBrowseOptions::default(),
         );
         self.backend

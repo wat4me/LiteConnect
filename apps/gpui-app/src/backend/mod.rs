@@ -346,6 +346,7 @@ pub enum UiEvent {
     },
     DbQueryFinished {
         tab_id: String,
+        query_id: Option<String>,
         sql: String,
         database: Option<String>,
         reply: DbQueryReply,
@@ -598,6 +599,13 @@ impl GpuiBackend {
     }
 
     pub fn shutdown(&self) {
+        if let Ok(mut guard) = self.db_script_cancels.lock() {
+            for (_, token) in guard.drain() {
+                token.cancel();
+            }
+        }
+        self.transfers.cancel_all();
+        self.ai_streams.abort_all();
         if let Ok(mut guard) = self.mcp_server.lock()
             && let Some(h) = guard.take()
         {
@@ -609,8 +617,11 @@ impl GpuiBackend {
         let db_mgr = self.db_manager.clone();
         let ssh = self.ssh.clone();
         let _ = self.rt.block_on(async move {
-            db_mgr.shutdown_all().await;
-            ssh.shutdown_all().await
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(4), async {
+                db_mgr.shutdown_all().await;
+                ssh.shutdown_all().await;
+            })
+            .await;
         });
     }
 }

@@ -55,8 +55,8 @@ cargo build --release -p liteconnect-gpui
 
 ## 数据兼容性
 
-- 存储格式完全兼容 `main` 分支的 `liteconnect.sqlite`（WAL + STRICT schema v2）。
-- Windows 默认数据目录：`%APPDATA%\lite-connect\`。
+- 存储格式兼容 `main` 分支的 `liteconnect.sqlite`（WAL + STRICT schema v2）。
+- Windows 默认数据目录（独立实验目录）：`%APPDATA%\com.liteconnect.rust-exp\`。
 
 ## 许可
 

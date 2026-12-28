@@ -327,7 +327,19 @@ impl SessionRegistry {
         command: impl Into<String>,
         timeout: Duration,
     ) -> LcResult<ExecOutput> {
-        let mut channel = self.open_exec_channel(session_id, command, None).await?;
+        let cmd = command.into();
+        let deadline = tokio::time::Instant::now() + timeout;
+        let mut channel = tokio::time::timeout_at(
+            deadline,
+            self.open_exec_channel(session_id, cmd, None),
+        )
+        .await
+        .map_err(|_| {
+            LcError::ConnectTimeout(format!(
+                "SSH exec open timed out after {}s",
+                timeout.as_secs()
+            ))
+        })??;
         let work = async {
             let mut stdout = Vec::new();
             let mut stderr = Vec::new();
@@ -339,7 +351,7 @@ impl SessionRegistry {
                         stderr.extend_from_slice(&data);
                     }
                     ChannelMsg::ExitStatus { exit_status } => exit_code = Some(exit_status),
-                    ChannelMsg::Eof | ChannelMsg::Close => break,
+                    ChannelMsg::Close => break,
                     _ => {}
                 }
             }
@@ -350,7 +362,7 @@ impl SessionRegistry {
             }
         };
 
-        if let Ok(out) = tokio::time::timeout(timeout, work).await {
+        if let Ok(out) = tokio::time::timeout_at(deadline, work).await {
             Ok(out)
         } else {
             let _ = channel.close().await;

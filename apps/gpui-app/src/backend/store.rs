@@ -231,6 +231,18 @@ pub(crate) fn load_knowledge_state_in_db(
             docs.push(doc);
         }
     }
+    if docs.is_empty()
+        && let Some(arr) = marker_val
+            .as_ref()
+            .and_then(|v| v.get("documents"))
+            .and_then(Value::as_array)
+    {
+        for item in arr {
+            if let Some(doc) = parse_knowledge_doc_value(item) {
+                docs.push(doc);
+            }
+        }
+    }
     (mode, docs)
 }
 
@@ -868,28 +880,52 @@ impl GpuiBackend {
         if let Some(n) = v.get("dbDefaultMaxRows").and_then(Value::as_u64) {
             prefs.db_max_rows = u32::try_from(n).unwrap_or(1000).clamp(100, 50_000);
         }
-        if let Some(n) = v.get("dbDefaultTimeoutSec").and_then(Value::as_u64) {
+        if let Some(n) = v
+            .get("dbDefaultQueryTimeoutSec")
+            .or_else(|| v.get("dbDefaultTimeoutSec"))
+            .and_then(Value::as_u64)
+        {
             prefs.db_timeout_secs = u32::try_from(n).unwrap_or(30).clamp(5, 300);
         }
         if let Some(b) = v.get("dbConfirmDangerousSql").and_then(Value::as_bool) {
             prefs.db_confirm_dangerous_sql = b;
         }
-        if let Some(s) = v.get("sftpConflictStrategy").and_then(Value::as_str) {
+        if let Some(s) = v
+            .get("downloadConflictStrategy")
+            .or_else(|| v.get("sftpConflictStrategy"))
+            .and_then(Value::as_str)
+        {
             s.clone_into(&mut prefs.sftp_conflict_strategy);
         }
-        if let Some(n) = v.get("sftpDirConcurrency").and_then(Value::as_u64) {
+        if let Some(n) = v
+            .get("dirTransferConcurrency")
+            .or_else(|| v.get("sftpDirConcurrency"))
+            .and_then(Value::as_u64)
+        {
             prefs.sftp_concurrency = u8::try_from(n).unwrap_or(3).clamp(1, 8);
         }
-        if let Some(b) = v.get("autoReconnect").and_then(Value::as_bool) {
+        if let Some(b) = v
+            .get("autoReconnectEnabled")
+            .or_else(|| v.get("autoReconnect"))
+            .and_then(Value::as_bool)
+        {
             prefs.auto_reconnect = b;
         }
         if let Some(b) = v.get("monitorEnabled").and_then(Value::as_bool) {
             prefs.monitor_enabled = b;
         }
-        if let Some(b) = v.get("x11AutoStart").and_then(Value::as_bool) {
+        if let Some(b) = v
+            .get("x11AutoStartEnabled")
+            .or_else(|| v.get("x11AutoStart"))
+            .and_then(Value::as_bool)
+        {
             prefs.x11_auto_start = b;
         }
-        if let Some(s) = v.get("x11ExecutablePath").and_then(Value::as_str) {
+        if let Some(s) = v
+            .get("x11ServerPath")
+            .or_else(|| v.get("x11ExecutablePath"))
+            .and_then(Value::as_str)
+        {
             s.clone_into(&mut prefs.x11_executable_path);
         }
         prefs
@@ -938,6 +974,10 @@ impl GpuiBackend {
                 obj.insert("dbPageSize".to_owned(), json!(prefs.db_page_size));
                 obj.insert("dbDefaultMaxRows".to_owned(), json!(prefs.db_max_rows));
                 obj.insert(
+                    "dbDefaultQueryTimeoutSec".to_owned(),
+                    json!(prefs.db_timeout_secs),
+                );
+                obj.insert(
                     "dbDefaultTimeoutSec".to_owned(),
                     json!(prefs.db_timeout_secs),
                 );
@@ -946,13 +986,24 @@ impl GpuiBackend {
                     json!(prefs.db_confirm_dangerous_sql),
                 );
                 obj.insert(
+                    "downloadConflictStrategy".to_owned(),
+                    Value::String(prefs.sftp_conflict_strategy.clone()),
+                );
+                obj.insert(
                     "sftpConflictStrategy".to_owned(),
                     Value::String(prefs.sftp_conflict_strategy.clone()),
                 );
+                obj.insert("dirTransferConcurrency".to_owned(), json!(prefs.sftp_concurrency));
                 obj.insert("sftpDirConcurrency".to_owned(), json!(prefs.sftp_concurrency));
+                obj.insert("autoReconnectEnabled".to_owned(), json!(prefs.auto_reconnect));
                 obj.insert("autoReconnect".to_owned(), json!(prefs.auto_reconnect));
                 obj.insert("monitorEnabled".to_owned(), json!(prefs.monitor_enabled));
+                obj.insert("x11AutoStartEnabled".to_owned(), json!(prefs.x11_auto_start));
                 obj.insert("x11AutoStart".to_owned(), json!(prefs.x11_auto_start));
+                obj.insert(
+                    "x11ServerPath".to_owned(),
+                    Value::String(prefs.x11_executable_path.clone()),
+                );
                 obj.insert(
                     "x11ExecutablePath".to_owned(),
                     Value::String(prefs.x11_executable_path.clone()),
@@ -1369,6 +1420,7 @@ impl GpuiBackend {
             return;
         };
         obj.entry("version").or_insert_with(|| json!(1));
+        obj.insert("storageVersion".to_owned(), json!(2));
         obj.insert("activeThreadId".to_owned(), Value::String(thread_id.to_owned()));
         let threads_val = obj.entry("threads").or_insert_with(|| json!([]));
         let Some(threads) = threads_val.as_array_mut() else {
@@ -1409,6 +1461,8 @@ impl GpuiBackend {
                 let matches_old = old_doc.is_some_and(|old| {
                     old.get("role").and_then(Value::as_str) == Some(role_str)
                         && old.get("content").and_then(Value::as_str) == Some(item.content.as_str())
+                        && item.tool_runs.is_empty()
+                        && item.segments.is_empty()
                 });
                 let (msg_id, created_at, full_doc) = if let Some(old) = old_doc
                     && matches_old
@@ -1532,6 +1586,14 @@ impl GpuiBackend {
         let Ok(db) = self.db.lock() else {
             return;
         };
+        let coll = ai_msg_v2_collection(scope_id, thread_id);
+        if let Ok(old_docs) = db.get_collection::<Value>(&coll) {
+            for doc in old_docs {
+                if let Some(mid) = doc.get("id").and_then(Value::as_str) {
+                    let _ = db.delete_document(&coll, mid);
+                }
+            }
+        }
         let Ok(Some(mut store)) = db.get_ai_session_store(scope_id) else {
             return;
         };
@@ -1656,13 +1718,25 @@ impl GpuiBackend {
     }
 
     pub fn save_db_connection(&self, cfg: &DbConnectionConfig) -> LcResult<()> {
-        let val = serde_json::to_value(cfg)
+        let incoming = serde_json::to_value(cfg)
             .map_err(|err| LcError::InvalidInput(format!("数据库配置无效: {err}")))?;
         let db = self
             .db
             .lock()
             .map_err(|_| LcError::Internal("db lock poisoned".to_owned()))?;
-        let _ = db.save_db_connection_sealed(&val, self.secrets.as_ref())?;
+        let merged = if let Ok(Some(mut existing)) =
+            db.get_document::<Value>(lc_store::Collections::DB_CONNECTIONS, &cfg.id)
+        {
+            if let (Some(dst), Some(src)) = (existing.as_object_mut(), incoming.as_object()) {
+                for (k, v) in src {
+                    dst.insert(k.clone(), v.clone());
+                }
+            }
+            existing
+        } else {
+            incoming
+        };
+        let _ = db.save_db_connection_sealed(&merged, self.secrets.as_ref())?;
         Ok(())
     }
 

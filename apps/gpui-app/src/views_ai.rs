@@ -2638,10 +2638,20 @@ impl LiteConnectGpuiApp {
                                     this.backend.abort_ai_stream(&req_id);
                                     if let Some(last) = this.ai_messages.last_mut() {
                                         last.streaming = false;
+                                        for r in &mut last.tool_runs {
+                                            if r.status == AiToolRunStatus::Running {
+                                                r.status = AiToolRunStatus::Error;
+                                                r.is_error = true;
+                                                if r.output.is_empty() {
+                                                    "已停止".clone_into(&mut r.output);
+                                                }
+                                            }
+                                        }
                                     }
                                     this.persist_ai_history();
                                 } else {
                                     this.submit_ai_prompt();
+                                    this.set_input_value(InputId::AiPrompt, "", cx);
                                 }
                                 cx.notify();
                             }))
@@ -3675,6 +3685,7 @@ impl LiteConnectGpuiApp {
                         .text_size(px(10.5))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.ai_profile.model.clone_from(&model_id);
+                            this.set_input_value(InputId::AiModel, model_id.clone(), cx);
                             this.ai_show_model_picker = false;
                             match this.backend.save_ai_profile(&this.ai_profile) {
                                 Ok(()) => {
@@ -3839,11 +3850,17 @@ impl LiteConnectGpuiApp {
                     .text_color(text_primary())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let trimmed = code_insert.trim_end_matches(['\r', '\n']);
-                        this.send_bytes_to_focused_terminal(Bytes::from(
-                            trimmed.as_bytes().to_vec(),
-                        ));
+                        let payload = if trimmed.contains('\n') {
+                            format!("\x1b[200~{trimmed}\x1b[201~")
+                        } else {
+                            trimmed.to_owned()
+                        };
+                        if this.send_bytes_to_focused_terminal(Bytes::from(payload.into_bytes())) {
+                            "已填入终端".clone_into(&mut this.status_line);
+                        } else {
+                            "没有可写入的活跃 SSH 终端".clone_into(&mut this.status_line);
+                        }
                         this.ai_confirm_exec_key = None;
-                        "已填入终端".clone_into(&mut this.status_line);
                         cx.notify();
                     }))
                     .child("填入"),
@@ -3865,9 +3882,13 @@ impl LiteConnectGpuiApp {
                         if this.ai_confirm_exec_key.as_deref() == Some(block_key.as_str()) {
                             let trimmed = code_exec.trim_end_matches(['\r', '\n']);
                             let payload = format!("{trimmed}\n");
-                            this.send_bytes_to_focused_terminal(Bytes::from(payload.into_bytes()));
+                            if this.send_bytes_to_focused_terminal(Bytes::from(payload.into_bytes()))
+                            {
+                                "已在终端执行命令".clone_into(&mut this.status_line);
+                            } else {
+                                "没有可执行的活跃 SSH 终端".clone_into(&mut this.status_line);
+                            }
                             this.ai_confirm_exec_key = None;
-                            "已在终端执行命令".clone_into(&mut this.status_line);
                         } else {
                             this.ai_confirm_exec_key = Some(block_key.clone());
                             "再次点击「确认执行?」将在当前终端运行该命令"

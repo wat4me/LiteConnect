@@ -202,7 +202,15 @@ fn collect_group_tree<'a>(
     let mut children: Vec<(usize, &'a Group)> = groups
         .iter()
         .enumerate()
-        .filter(|(_, g)| g.parent_id.as_deref() == parent_id)
+        .filter(|(_, g)| {
+            if parent_id.is_none() {
+                g.parent_id
+                    .as_deref()
+                    .is_none_or(|pid| !groups.iter().any(|p| p.id == pid))
+            } else {
+                g.parent_id.as_deref() == parent_id
+            }
+        })
         .collect();
     children.sort_by_key(|(_, g)| (g.order, g.name.to_lowercase()));
     for (idx, g) in children {
@@ -1111,12 +1119,14 @@ impl LiteConnectGpuiApp {
                             )
                             .when(self.conn_tools_menu_open, |d| {
                                 let ids_batch = filtered_ids_for_batch.clone();
-                                d.child(
+                                d.child(gpui::deferred(
                                     div()
                                         .id("conn-tools-popover")
                                         .absolute()
                                         .right_0()
                                         .top(px(34.0))
+                                        .occlude()
+                                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                         .flex()
                                         .flex_col()
                                         .w(px(156.0))
@@ -1189,7 +1199,7 @@ impl LiteConnectGpuiApp {
                                                 cx.notify();
                                             }),
                                         )),
-                                )
+                                ))
                             }),
                     )
                     .child(
@@ -1320,7 +1330,10 @@ impl LiteConnectGpuiApp {
                             .child(tag_label),
                     );
                 }
-                d.child(menu)
+                d.child(gpui::deferred(menu.occlude().on_mouse_down(
+                    gpui::MouseButton::Left,
+                    |_, _, cx| cx.stop_propagation(),
+                )))
             });
 
         let cur_sort_label = SORT_OPTIONS
@@ -1403,7 +1416,10 @@ impl LiteConnectGpuiApp {
                             .child(label),
                     );
                 }
-                d.child(menu)
+                d.child(gpui::deferred(menu.occlude().on_mouse_down(
+                    gpui::MouseButton::Left,
+                    |_, _, cx| cx.stop_propagation(),
+                )))
             });
 
         let app = cx.entity().downgrade();
@@ -2456,6 +2472,37 @@ impl LiteConnectGpuiApp {
                         true,
                         cx.listener(move |this, _, _, cx| {
                             this.group_context_menu = None;
+                            let parent_of_deleted = this
+                                .groups
+                                .iter()
+                                .find(|g| g.id == gid_remove)
+                                .and_then(|g| g.parent_id.clone());
+                            let child_updates: Vec<Group> = this
+                                .groups
+                                .iter()
+                                .filter(|g| g.parent_id.as_deref() == Some(gid_remove.as_str()))
+                                .cloned()
+                                .map(|mut g| {
+                                    g.parent_id.clone_from(&parent_of_deleted);
+                                    g
+                                })
+                                .collect();
+                            for child in &child_updates {
+                                let _ = this.backend.save_group(child);
+                            }
+                            let conn_updates: Vec<Connection> = this
+                                .connections
+                                .iter()
+                                .filter(|c| c.group.as_deref() == Some(gid_remove.as_str()))
+                                .cloned()
+                                .map(|mut c| {
+                                    c.group = None;
+                                    c
+                                })
+                                .collect();
+                            for conn in &conn_updates {
+                                let _ = this.backend.save_connection(conn);
+                            }
                             if this.backend.delete_group(&gid_remove).is_ok() {
                                 this.groups = this.backend.list_groups();
                                 this.connections = this.backend.list_connections();

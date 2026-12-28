@@ -9,7 +9,7 @@ pub struct SseEvent {
 /// `\r\n` and `\n` line endings, and multi-line `data:` fields.
 #[derive(Debug, Default)]
 pub struct SseDecoder {
-    buffer: String,
+    buffer: Vec<u8>,
     current_event: Option<String>,
     data_lines: Vec<String>,
 }
@@ -21,15 +21,16 @@ impl SseDecoder {
 
     /// Feeds raw bytes from an HTTP chunk and returns all complete SSE events decoded so far.
     pub fn push_bytes(&mut self, chunk: &[u8]) -> Vec<SseEvent> {
-        self.buffer.push_str(&String::from_utf8_lossy(chunk));
+        self.buffer.extend_from_slice(chunk);
         let mut out = Vec::new();
 
-        while let Some(newline_idx) = self.buffer.find('\n') {
-            let mut line = self.buffer[..newline_idx].to_owned();
-            self.buffer.drain(..=newline_idx);
-            if line.ends_with('\r') {
-                line.pop();
-            }
+        while let Some(newline_idx) = self.buffer.iter().position(|&b| b == b'\n') {
+            let raw_line: Vec<u8> = self.buffer.drain(..=newline_idx).collect();
+            let trimmed = raw_line
+                .strip_suffix(b"\n")
+                .unwrap_or(&raw_line);
+            let trimmed = trimmed.strip_suffix(b"\r").unwrap_or(trimmed);
+            let line = String::from_utf8_lossy(trimmed);
             if let Some(ev) = self.process_line(&line) {
                 out.push(ev);
             }
@@ -42,8 +43,9 @@ impl SseDecoder {
     pub fn finish(&mut self) -> Option<SseEvent> {
         if !self.buffer.is_empty() {
             let tail = std::mem::take(&mut self.buffer);
-            let line = tail.trim_end_matches('\r');
-            let _ = self.process_line(line);
+            let trimmed = tail.strip_suffix(b"\r").unwrap_or(&tail);
+            let line = String::from_utf8_lossy(trimmed);
+            let _ = self.process_line(&line);
         }
         self.flush_event()
     }

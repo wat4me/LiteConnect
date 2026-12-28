@@ -914,7 +914,15 @@ impl GpuiBackend {
             let sink: Arc<dyn TransferEventSink> = Arc::new(GpuiTransferSink { tx: tx.clone() });
             match ssh.open_sftp(session_id).await {
                 Ok(sftp) => {
-                    let _ = sftp
+                    if let Some(parent) = dest.parent()
+                        && let Err(err) = tokio::fs::create_dir_all(parent).await
+                    {
+                        let _ = tx.try_send(UiEvent::SftpError {
+                            message: format!("创建下载目录失败: {err}"),
+                        });
+                        return;
+                    }
+                    match sftp
                         .pipelined_download(
                             &transfer_id,
                             &remote_path,
@@ -923,11 +931,23 @@ impl GpuiBackend {
                             cancel,
                             sink,
                         )
-                        .await;
-                    let _ = tx.try_send(UiEvent::StatusNotice(format!(
-                        "文件已保存到 {}",
-                        dest.display()
-                    )));
+                        .await
+                    {
+                        Ok(_) => {
+                            let _ = tx.try_send(UiEvent::StatusNotice(format!(
+                                "文件已保存到 {}",
+                                dest.display()
+                            )));
+                        }
+                        Err(lc_protocol::LcError::TransferCancelled(_)) => {
+                            let _ = tx.try_send(UiEvent::StatusNotice("下载已取消".to_owned()));
+                        }
+                        Err(err) => {
+                            let _ = tx.try_send(UiEvent::SftpError {
+                                message: format!("下载失败: {err}"),
+                            });
+                        }
+                    }
                 }
                 Err(err) => {
                     let _ = tx.try_send(UiEvent::SftpError {

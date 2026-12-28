@@ -13,7 +13,8 @@ use lc_store::{AppDatabase, SecretProtector};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fmt::Write as _;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
@@ -34,12 +35,16 @@ impl TerminalEventSink for NoopTerminalSink {
 #[derive(Debug)]
 struct RoundAiSink {
     tx: async_channel::Sender<UiEvent>,
+    emitted_error: Arc<AtomicBool>,
 }
 
 impl AiEventSink for RoundAiSink {
     fn send(&self, event: AiStreamEvent) {
         if matches!(event, AiStreamEvent::Done { .. }) {
             return;
+        }
+        if matches!(event, AiStreamEvent::Error { .. }) {
+            self.emitted_error.store(true, Ordering::SeqCst);
         }
         let _ = self.tx.try_send(UiEvent::AiStream(event));
     }
@@ -428,6 +433,7 @@ async fn execute_ssh_tool(
     db: &Arc<Mutex<AppDatabase>>,
     tx: &async_channel::Sender<UiEvent>,
     permission: AiToolPermission,
+    cancel: &CancellationToken,
 ) -> (String, String, bool) {
     let args: Value = serde_json::from_str(&call.arguments).unwrap_or_else(|_| json!({}));
     let target = match resolve_target_host(&args, hosts) {
@@ -782,7 +788,7 @@ async fn execute_ssh_tool(
                         remote,
                         local,
                         TransferOptions::default(),
-                        CancellationToken::new(),
+                        cancel.child_token(),
                         Arc::new(NoopTransferSink),
                     )
                     .await
@@ -923,7 +929,7 @@ async fn execute_ssh_tool(
                         local,
                         remote,
                         TransferOptions::default(),
-                        CancellationToken::new(),
+                        cancel.child_token(),
                         Arc::new(NoopTransferSink),
                     )
                     .await
@@ -1053,17 +1059,19 @@ impl GpuiBackend {
                 if cancel.is_cancelled() {
                     return;
                 }
-                let res = ensure_host_session(
-                    &h.connection_id,
-                    &db,
-                    &secrets,
-                    &host_keys,
-                    &ssh,
-                    &ai_ssh_sessions,
-                    &terminal_sessions,
-                    &tx,
-                )
-                .await;
+                let res = tokio::select! {
+                    () = cancel.cancelled() => return,
+                    r = ensure_host_session(
+                        &h.connection_id,
+                        &db,
+                        &secrets,
+                        &host_keys,
+                        &ssh,
+                        &ai_ssh_sessions,
+                        &terminal_sessions,
+                        &tx,
+                    ) => r,
+                };
                 connected_map.insert(h.connection_id.clone(), res);
             }
 
@@ -1086,13 +1094,18 @@ impl GpuiBackend {
             let system_prompt =
                 build_agent_system_prompt(&target_hosts, &connected_map, permission, &db);
             let mut working_messages = messages;
-            let round_sink: Arc<dyn AiEventSink> = Arc::new(RoundAiSink { tx: tx.clone() });
+            let emitted_error = Arc::new(AtomicBool::new(false));
+            let round_sink: Arc<dyn AiEventSink> = Arc::new(RoundAiSink {
+                tx: tx.clone(),
+                emitted_error: Arc::clone(&emitted_error),
+            });
             let mut finished_cleanly = false;
 
-            for _round in 0..MAX_AGENT_ROUNDS {
+            for round_idx in 0..MAX_AGENT_ROUNDS {
                 if cancel.is_cancelled() {
                     return;
                 }
+                emitted_error.store(false, Ordering::SeqCst);
                 let req = AiStreamRequest {
                     request_id: request_id.clone(),
                     protocol: profile.protocol,
@@ -1105,13 +1118,13 @@ impl GpuiBackend {
                     reasoning_effort: None,
                     tools: tools.clone(),
                 };
-                let summary = match client
+                let mut summary = match client
                     .stream_chat(&req, cancel.clone(), Arc::clone(&round_sink))
                     .await
                 {
                     Ok(s) => s,
                     Err(err) => {
-                        if !cancel.is_cancelled() {
+                        if !cancel.is_cancelled() && !emitted_error.load(Ordering::SeqCst) {
                             let _ = tx.try_send(UiEvent::AiStream(AiStreamEvent::Error {
                                 request_id: request_id.clone(),
                                 message: err.to_string(),
@@ -1130,6 +1143,11 @@ impl GpuiBackend {
                     break;
                 }
 
+                for (call_idx, tc) in summary.tool_calls.iter_mut().enumerate() {
+                    if tc.id.trim().is_empty() {
+                        tc.id = format!("{request_id}-{round_idx}-{call_idx}");
+                    }
+                }
                 working_messages.push(AiMessage::assistant_with_tools(
                     summary.content,
                     summary.tool_calls.clone(),
@@ -1140,11 +1158,7 @@ impl GpuiBackend {
                         return;
                     }
                     let mut run = AiToolRunItem {
-                        id: if call.id.is_empty() {
-                            format!("{request_id}-{}", call.name)
-                        } else {
-                            call.id.clone()
-                        },
+                        id: call.id.clone(),
                         name: call.name.clone(),
                         args: call.arguments.clone(),
                         host_label: String::new(),
@@ -1157,16 +1171,28 @@ impl GpuiBackend {
                         run: run.clone(),
                     });
 
-                    let (host_label, output, is_error) = execute_ssh_tool(
-                        call,
-                        &target_hosts,
-                        &connected_map,
-                        &ssh,
-                        &db,
-                        &tx,
-                        permission,
-                    )
-                    .await;
+                    let (host_label, output, is_error) = tokio::select! {
+                        () = cancel.cancelled() => {
+                            run.status = AiToolRunStatus::Error;
+                            run.is_error = true;
+                            "已取消".clone_into(&mut run.output);
+                            let _ = tx.try_send(UiEvent::AiToolRunUpdate {
+                                request_id: request_id.clone(),
+                                run,
+                            });
+                            return;
+                        }
+                        res = execute_ssh_tool(
+                            call,
+                            &target_hosts,
+                            &connected_map,
+                            &ssh,
+                            &db,
+                            &tx,
+                            permission,
+                            &cancel,
+                        ) => res,
+                    };
                     run.host_label = host_label;
                     run.output.clone_from(&output);
                     run.is_error = is_error;
@@ -1180,12 +1206,7 @@ impl GpuiBackend {
                         run,
                     });
 
-                    let call_id = if call.id.is_empty() {
-                        format!("{request_id}-{}", call.name)
-                    } else {
-                        call.id.clone()
-                    };
-                    working_messages.push(AiMessage::tool(call_id, output));
+                    working_messages.push(AiMessage::tool(call.id.clone(), output));
                 }
             }
 
@@ -1205,10 +1226,15 @@ impl GpuiBackend {
     // --- MCP ---
 
     pub fn toggle_mcp(&self, enable: bool, port: u16) {
+        static MCP_OP_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
         let holder = Arc::clone(&self.mcp_server);
         let ssh = self.ssh.clone();
         let tx = self.ui_tx.clone();
         self.rt.spawn(async move {
+            let _op_guard = MCP_OP_LOCK
+                .get_or_init(|| tokio::sync::Mutex::new(()))
+                .lock()
+                .await;
             if !enable {
                 if let Ok(mut guard) = holder.lock()
                     && let Some(h) = guard.take()
@@ -1223,11 +1249,18 @@ impl GpuiBackend {
                 }));
                 return;
             }
+            if let Ok(mut guard) = holder.lock()
+                && let Some(prev) = guard.take()
+            {
+                prev.stop();
+            }
             match lc_mcp::start_mcp_server(port, None, ssh).await {
                 Ok(handle) => {
                     let status = handle.status();
-                    if let Ok(mut guard) = holder.lock() {
-                        *guard = Some(handle);
+                    if let Ok(mut guard) = holder.lock()
+                        && let Some(prev) = guard.replace(handle)
+                    {
+                        prev.stop();
                     }
                     let _ = tx.try_send(UiEvent::McpStatusUpdated(status));
                 }

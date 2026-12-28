@@ -110,14 +110,34 @@ impl HttpAiClient {
                 () = cancel.cancelled() => {
                     return Err(LcError::TransferCancelled(req.request_id.clone()));
                 }
-                item = byte_stream.next() => item,
+                item = tokio::time::timeout(Duration::from_secs(90), byte_stream.next()) => {
+                    if let Ok(v) = item {
+                        v
+                    } else {
+                        let msg = "AI stream idle timeout (no data for 90s)".to_owned();
+                        sink.send(AiStreamEvent::Error {
+                            request_id: req.request_id.clone(),
+                            message: msg.clone(),
+                        });
+                        return Err(LcError::Internal(msg));
+                    }
+                }
             };
 
             let Some(chunk_res) = next_chunk else {
                 break;
             };
-            let chunk = chunk_res
-                .map_err(|err| LcError::Internal(format!("AI stream read error: {err}")))?;
+            let chunk = match chunk_res {
+                Ok(c) => c,
+                Err(err) => {
+                    let msg = format!("AI stream read error: {err}");
+                    sink.send(AiStreamEvent::Error {
+                        request_id: req.request_id.clone(),
+                        message: msg.clone(),
+                    });
+                    return Err(LcError::Internal(msg));
+                }
+            };
 
             for ev in decoder.push_bytes(&chunk) {
                 acc.consume_event(&ev, sink.as_ref());
@@ -346,27 +366,29 @@ impl StreamAccumulator {
                             tc.get("index").and_then(Value::as_u64).unwrap_or(0),
                         )
                         .unwrap_or(0);
-                        while self.tool_calls.len() <= idx {
-                            self.tool_calls.push(AiToolCall {
-                                id: String::new(),
-                                name: String::new(),
-                                arguments: String::new(),
-                            });
-                        }
-                        let slot = &mut self.tool_calls[idx];
-                        if let Some(id) = tc.get("id").and_then(Value::as_str)
-                            && !id.is_empty()
-                        {
-                            id.clone_into(&mut slot.id);
-                        }
-                        if let Some(func) = tc.get("function") {
-                            if let Some(name) = func.get("name").and_then(Value::as_str)
-                                && !name.is_empty()
-                            {
-                                name.clone_into(&mut slot.name);
+                        if idx < 256 {
+                            while self.tool_calls.len() <= idx {
+                                self.tool_calls.push(AiToolCall {
+                                    id: String::new(),
+                                    name: String::new(),
+                                    arguments: String::new(),
+                                });
                             }
-                            if let Some(args) = func.get("arguments").and_then(Value::as_str) {
-                                slot.arguments.push_str(args);
+                            let slot = &mut self.tool_calls[idx];
+                            if let Some(id) = tc.get("id").and_then(Value::as_str)
+                                && !id.is_empty()
+                            {
+                                id.clone_into(&mut slot.id);
+                            }
+                            if let Some(func) = tc.get("function") {
+                                if let Some(name) = func.get("name").and_then(Value::as_str)
+                                    && !name.is_empty()
+                                {
+                                    name.clone_into(&mut slot.name);
+                                }
+                                if let Some(args) = func.get("arguments").and_then(Value::as_str) {
+                                    slot.arguments.push_str(args);
+                                }
                             }
                         }
                     }
@@ -582,7 +604,7 @@ impl StreamAccumulator {
 
 #[allow(clippy::too_many_lines)]
 fn build_request_payload(req: &AiStreamRequest) -> (String, Value) {
-    let base = req.base_url.trim_end_matches('/');
+    let base = req.base_url.trim().trim_end_matches('/');
     match req.protocol {
         AiProtocol::OpenAiChat => {
             let mut messages = Vec::new();
@@ -748,14 +770,26 @@ fn build_request_payload(req: &AiStreamRequest) -> (String, Value) {
                         messages.push(json!({ "role": "assistant", "content": blocks }));
                     }
                     AiRole::Tool => {
-                        messages.push(json!({
-                            "role": "user",
-                            "content": [{
-                                "type": "tool_result",
-                                "tool_use_id": msg.tool_call_id.clone().unwrap_or_default(),
-                                "content": msg.content,
-                            }]
-                        }));
+                        let block = json!({
+                            "type": "tool_result",
+                            "tool_use_id": msg.tool_call_id.clone().unwrap_or_default(),
+                            "content": msg.content,
+                        });
+                        let merged = if let Some(last_obj) = messages.last_mut().and_then(Value::as_object_mut)
+                            && last_obj.get("role").and_then(Value::as_str) == Some("user")
+                            && let Some(arr) = last_obj.get_mut("content").and_then(Value::as_array_mut)
+                        {
+                            arr.push(block.clone());
+                            true
+                        } else {
+                            false
+                        };
+                        if !merged {
+                            messages.push(json!({
+                                "role": "user",
+                                "content": [block]
+                            }));
+                        }
                     }
                     _ => {
                         messages.push(json!({ "role": role_str(msg.role), "content": msg.content }));
