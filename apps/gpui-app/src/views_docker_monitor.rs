@@ -1408,6 +1408,8 @@ impl LiteConnectGpuiApp {
             && exec_pane.container_id == container.id
         {
             let tid_close = exec_pane.terminal_id.clone();
+            let ime_handle = self.focus_handle.clone();
+            let ime_entity = cx.entity();
             let entity_weak = cx.entity().downgrade();
             let scroll_entity = entity_weak.clone();
             let (scroll_offset, max_scrollback, visible_rows) =
@@ -1534,7 +1536,15 @@ impl LiteConnectGpuiApp {
                                         }
                                     });
                                 },
-                                |_, (), _, _| {},
+                                move |bounds, (), window, cx| {
+                                    if ime_handle.is_focused(window) {
+                                        window.handle_input(
+                                            &ime_handle,
+                                            gpui::ElementInputHandler::new(bounds, ime_entity.clone()),
+                                            cx,
+                                        );
+                                    }
+                                },
                             )
                             .absolute()
                             .inset_0(),

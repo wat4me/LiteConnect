@@ -882,7 +882,35 @@ impl GpuiBackend {
         } else {
             PathBuf::from(prefs.download_dir.trim())
         };
-        self.download_sftp_file_to(session_id, remote_path, &download_dir);
+        self.download_sftp_file_to(session_id, remote_path, &download_dir, None);
+    }
+
+    fn read_sftp_prefs(&self) -> (String, usize) {
+        let prefs = self.db.lock().ok().and_then(|d| {
+            d.get_singleton::<serde_json::Value>(lc_store::Singletons::SETTINGS)
+                .ok()
+                .flatten()
+        });
+        let strategy = prefs
+            .as_ref()
+            .and_then(|v| {
+                v.get("downloadConflictStrategy")
+                    .or_else(|| v.get("sftpConflictStrategy"))
+            })
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("overwrite")
+            .to_owned();
+        let conc = prefs
+            .as_ref()
+            .and_then(|v| {
+                v.get("dirTransferConcurrency")
+                    .or_else(|| v.get("sftpDirConcurrency"))
+            })
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or(3)
+            .clamp(1, 8);
+        (strategy, conc)
     }
 
     pub fn download_sftp_file_to(
@@ -890,6 +918,7 @@ impl GpuiBackend {
         session_id: SessionId,
         remote_path: String,
         download_dir: &std::path::Path,
+        strategy_override: Option<&str>,
     ) {
         let ssh = self.ssh.clone();
         let transfers = self.transfers.clone();
@@ -908,18 +937,31 @@ impl GpuiBackend {
                 return;
             }
         };
-        let dest = download_dir.join(&file_name);
-        if !dest.starts_with(download_dir) {
+        let raw_dest = download_dir.join(&file_name);
+        if !raw_dest.starts_with(download_dir) {
             let _ = tx.try_send(UiEvent::SftpError {
                 message: "拒绝写入下载目录之外的路径".to_owned(),
             });
             return;
         }
+        let (pref_strategy, _) = self.read_sftp_prefs();
+        let effective = strategy_override.unwrap_or(&pref_strategy);
+        let Some(dest) = resolve_download_dest(&raw_dest, effective) else {
+            let _ = tx.try_send(UiEvent::StatusNotice(format!(
+                "文件已存在，已跳过：{file_name}"
+            )));
+            return;
+        };
+        let display_name = dest
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or(&file_name)
+            .to_owned();
         let transfer_id = format!("dl-{}", uuid::Uuid::new_v4());
         let _ = tx.try_send(UiEvent::TransferStarted {
             id: transfer_id.clone(),
             is_upload: false,
-            file_name: file_name.clone(),
+            file_name: display_name,
             local_path: dest.display().to_string(),
         });
 
@@ -989,6 +1031,7 @@ impl GpuiBackend {
             .to_owned();
         let remote_root = format!("{}/{}", remote_parent.trim_end_matches('/'), root_name);
 
+        let (_, concurrency) = self.read_sftp_prefs();
         self.rt.spawn(async move {
             let Ok(sftp) = ssh.open_sftp(session_id.clone()).await else {
                 let _ = tx.try_send(UiEvent::SftpError {
@@ -996,54 +1039,99 @@ impl GpuiBackend {
                 });
                 return;
             };
-            let _ = sftp.mkdir(&remote_root).await;
-            let mut dirs_to_walk = vec![(local_dir, remote_root.clone())];
-            let mut uploaded_files = 0usize;
-            while let Some((cur_local, cur_remote)) = dirs_to_walk.pop() {
-                let Ok(read_dir) = std::fs::read_dir(&cur_local) else {
-                    continue;
-                };
-                for item in read_dir.flatten() {
-                    let path = item.path();
-                    let Some(name) = path.file_name().and_then(|n| n.to_str()).map(str::to_owned)
-                    else {
+            let sftp = Arc::new(sftp);
+            let root_remote_for_walk = remote_root.clone();
+            let walk_res = tokio::task::spawn_blocking(move || {
+                let mut dirs = vec![root_remote_for_walk.clone()];
+                let mut files: Vec<(PathBuf, String, String)> = Vec::new();
+                let mut stack = vec![(local_dir, root_remote_for_walk)];
+                while let Some((cur_local, cur_remote)) = stack.pop() {
+                    let Ok(read_dir) = std::fs::read_dir(&cur_local) else {
                         continue;
                     };
-                    let remote_target = format!("{}/{}", cur_remote.trim_end_matches('/'), name);
-                    if path.is_dir() {
-                        let _ = sftp.mkdir(&remote_target).await;
-                        dirs_to_walk.push((path, remote_target));
-                    } else if path.is_file() {
-                        let transfer_id = format!("ul-{}", uuid::Uuid::new_v4());
-                        let _ = tx.try_send(UiEvent::TransferStarted {
-                            id: transfer_id.clone(),
-                            is_upload: true,
-                            file_name: format!("{root_name}/{name}"),
-                            local_path: path.display().to_string(),
-                        });
-                        let (cancel, _guard) = transfers.register(transfer_id.clone());
-                        let sink: Arc<dyn TransferEventSink> =
-                            Arc::new(GpuiTransferSink { tx: tx.clone() });
-                        if sftp
-                            .pipelined_upload(
-                                &transfer_id,
-                                &path,
-                                &remote_target,
-                                TransferOptions::default(),
-                                cancel,
-                                sink,
-                            )
-                            .await
-                            .is_ok()
-                        {
-                            uploaded_files += 1;
+                    for item in read_dir.flatten() {
+                        let Ok(ft) = item.file_type() else {
+                            continue;
+                        };
+                        if ft.is_symlink() {
+                            continue;
+                        }
+                        let path = item.path();
+                        let Some(name) = path.file_name().and_then(|n| n.to_str()).map(str::to_owned)
+                        else {
+                            continue;
+                        };
+                        let remote_target = format!("{}/{}", cur_remote.trim_end_matches('/'), name);
+                        if ft.is_dir() {
+                            dirs.push(remote_target.clone());
+                            stack.push((path, remote_target));
+                        } else if ft.is_file() {
+                            files.push((path, remote_target, name));
                         }
                     }
                 }
+                (dirs, files)
+            })
+            .await;
+            let Ok((dirs_to_create, files_to_upload)) = walk_res else {
+                let _ = tx.try_send(UiEvent::SftpError {
+                    message: "扫描本地文件夹失败".to_owned(),
+                });
+                return;
+            };
+            for dir in dirs_to_create {
+                let _ = sftp.mkdir(&dir).await;
             }
-            let _ = tx.try_send(UiEvent::StatusNotice(format!(
-                "文件夹 {root_name} 上传完成（共 {uploaded_files} 个文件）"
-            )));
+            let sem = Arc::new(tokio::sync::Semaphore::new(concurrency));
+            let mut join_set = tokio::task::JoinSet::new();
+            for (path, remote_target, name) in files_to_upload {
+                let sem_c = Arc::clone(&sem);
+                let sftp_c = Arc::clone(&sftp);
+                let transfers_c = transfers.clone();
+                let tx_c = tx.clone();
+                let root_c = root_name.clone();
+                join_set.spawn(async move {
+                    let Ok(_permit) = sem_c.acquire_owned().await else {
+                        return false;
+                    };
+                    let transfer_id = format!("ul-{}", uuid::Uuid::new_v4());
+                    let _ = tx_c.try_send(UiEvent::TransferStarted {
+                        id: transfer_id.clone(),
+                        is_upload: true,
+                        file_name: format!("{root_c}/{name}"),
+                        local_path: path.display().to_string(),
+                    });
+                    let (cancel, _guard) = transfers_c.register(transfer_id.clone());
+                    let sink: Arc<dyn TransferEventSink> =
+                        Arc::new(GpuiTransferSink { tx: tx_c });
+                    sftp_c
+                        .pipelined_upload(
+                            &transfer_id,
+                            &path,
+                            &remote_target,
+                            TransferOptions::default(),
+                            cancel,
+                            sink,
+                        )
+                        .await
+                        .is_ok()
+                });
+            }
+            let mut uploaded_files = 0usize;
+            let mut failed_files = 0usize;
+            while let Some(res) = join_set.join_next().await {
+                if matches!(res, Ok(true)) {
+                    uploaded_files += 1;
+                } else {
+                    failed_files += 1;
+                }
+            }
+            let summary = if failed_files > 0 {
+                format!("文件夹 {root_name} 上传完成（成功 {uploaded_files}，失败 {failed_files}）")
+            } else {
+                format!("文件夹 {root_name} 上传完成（共 {uploaded_files} 个文件）")
+            };
+            let _ = tx.try_send(UiEvent::StatusNotice(summary));
             if let Ok(entries) = sftp.list_dir(&remote_parent).await {
                 let _ = tx.try_send(UiEvent::SftpEntries {
                     session_id,
@@ -1085,6 +1173,12 @@ impl GpuiBackend {
             });
             return;
         }
+        let (pref_strategy, concurrency) = self.read_sftp_prefs();
+        let batch_strategy = if pref_strategy == "ask" {
+            "rename".to_owned()
+        } else {
+            pref_strategy
+        };
 
         self.rt.spawn(async move {
             let Ok(sftp) = ssh.open_sftp(session_id).await else {
@@ -1093,9 +1187,11 @@ impl GpuiBackend {
                 });
                 return;
             };
-            let _ = std::fs::create_dir_all(&local_root);
+            let sftp = Arc::new(sftp);
+            let _ = tokio::fs::create_dir_all(&local_root).await;
             let mut dirs_to_walk = vec![(remote_dir, local_root.clone())];
-            let mut downloaded_files = 0usize;
+            let mut files_to_download: Vec<(String, PathBuf, String)> = Vec::new();
+            let mut skipped_files = 0usize;
             while let Some((cur_remote, cur_local)) = dirs_to_walk.pop() {
                 let Ok(entries) = sftp.list_dir(&cur_remote).await else {
                     continue;
@@ -1109,39 +1205,71 @@ impl GpuiBackend {
                         continue;
                     }
                     if entry.is_dir {
-                        let _ = std::fs::create_dir_all(&child_local);
-                        dirs_to_walk.push((entry.path, child_local));
-                    } else {
-                        let transfer_id = format!("dl-{}", uuid::Uuid::new_v4());
-                        let _ = tx.try_send(UiEvent::TransferStarted {
-                            id: transfer_id.clone(),
-                            is_upload: false,
-                            file_name: format!("{root_name}/{}", entry.name),
-                            local_path: child_local.display().to_string(),
-                        });
-                        let (cancel, _guard) = transfers.register(transfer_id.clone());
-                        let sink: Arc<dyn TransferEventSink> =
-                            Arc::new(GpuiTransferSink { tx: tx.clone() });
-                        if sftp
-                            .pipelined_download(
-                                &transfer_id,
-                                &entry.path,
-                                &child_local,
-                                TransferOptions::default(),
-                                cancel,
-                                sink,
-                            )
-                            .await
-                            .is_ok()
-                        {
-                            downloaded_files += 1;
+                        if !entry.is_symlink {
+                            let _ = tokio::fs::create_dir_all(&child_local).await;
+                            dirs_to_walk.push((entry.path, child_local));
                         }
+                    } else if let Some(resolved) =
+                        resolve_download_dest(&child_local, &batch_strategy)
+                    {
+                        files_to_download.push((entry.path, resolved, entry.name));
+                    } else {
+                        skipped_files += 1;
                     }
                 }
             }
-            let _ = tx.try_send(UiEvent::StatusNotice(format!(
-                "文件夹 {root_name} 下载完成（共 {downloaded_files} 个文件）"
-            )));
+            let sem = Arc::new(tokio::sync::Semaphore::new(concurrency));
+            let mut join_set = tokio::task::JoinSet::new();
+            for (rpath, ldest, name) in files_to_download {
+                let sem_c = Arc::clone(&sem);
+                let sftp_c = Arc::clone(&sftp);
+                let transfers_c = transfers.clone();
+                let tx_c = tx.clone();
+                let root_c = root_name.clone();
+                join_set.spawn(async move {
+                    let Ok(_permit) = sem_c.acquire_owned().await else {
+                        return false;
+                    };
+                    let transfer_id = format!("dl-{}", uuid::Uuid::new_v4());
+                    let _ = tx_c.try_send(UiEvent::TransferStarted {
+                        id: transfer_id.clone(),
+                        is_upload: false,
+                        file_name: format!("{root_c}/{name}"),
+                        local_path: ldest.display().to_string(),
+                    });
+                    let (cancel, _guard) = transfers_c.register(transfer_id.clone());
+                    let sink: Arc<dyn TransferEventSink> =
+                        Arc::new(GpuiTransferSink { tx: tx_c });
+                    sftp_c
+                        .pipelined_download(
+                            &transfer_id,
+                            &rpath,
+                            &ldest,
+                            TransferOptions::default(),
+                            cancel,
+                            sink,
+                        )
+                        .await
+                        .is_ok()
+                });
+            }
+            let mut downloaded_files = 0usize;
+            let mut failed_files = 0usize;
+            while let Some(res) = join_set.join_next().await {
+                if matches!(res, Ok(true)) {
+                    downloaded_files += 1;
+                } else {
+                    failed_files += 1;
+                }
+            }
+            let summary = if failed_files > 0 || skipped_files > 0 {
+                format!(
+                    "文件夹 {root_name} 下载完成（成功 {downloaded_files}，跳过 {skipped_files}，失败 {failed_files}）"
+                )
+            } else {
+                format!("文件夹 {root_name} 下载完成（共 {downloaded_files} 个文件）")
+            };
+            let _ = tx.try_send(UiEvent::StatusNotice(summary));
         });
     }
 
@@ -1225,6 +1353,38 @@ async fn run_connect(
     }
 }
 
+pub fn resolve_download_dest(
+    dest: &std::path::Path,
+    strategy: &str,
+) -> Option<std::path::PathBuf> {
+    if !dest.exists() {
+        return Some(dest.to_path_buf());
+    }
+    match strategy {
+        "skip" => None,
+        "rename" => {
+            let parent = dest.parent().unwrap_or_else(|| std::path::Path::new("."));
+            let stem = dest
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("file");
+            let ext = dest.extension().and_then(|e| e.to_str());
+            for n in 1..=9999u32 {
+                let candidate_name = match ext {
+                    Some(e) if !e.is_empty() => format!("{stem} ({n}).{e}"),
+                    _ => format!("{stem} ({n})"),
+                };
+                let candidate = parent.join(candidate_name);
+                if !candidate.exists() {
+                    return Some(candidate);
+                }
+            }
+            Some(dest.to_path_buf())
+        }
+        _ => Some(dest.to_path_buf()),
+    }
+}
+
 fn sanitize_single_filename(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
@@ -1279,4 +1439,48 @@ async fn load_sftp_chain_listings(
         }
     }
     Ok((canonical_target, listings))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_download_conflicts_for_all_strategies() -> Result<(), Box<dyn std::error::Error>> {
+        struct TempDir(PathBuf);
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let dir_path = std::env::temp_dir().join(format!(
+            "lc-sftp-conflict-test-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir_path)?;
+        let dir = TempDir(dir_path);
+        let target = dir.0.join("report.txt");
+        assert_eq!(resolve_download_dest(&target, "skip"), Some(target.clone()));
+        assert_eq!(
+            resolve_download_dest(&target, "rename"),
+            Some(target.clone())
+        );
+
+        std::fs::write(&target, b"existing")?;
+        assert_eq!(resolve_download_dest(&target, "skip"), None);
+        assert_eq!(
+            resolve_download_dest(&target, "overwrite"),
+            Some(target.clone())
+        );
+        assert_eq!(
+            resolve_download_dest(&target, "rename"),
+            Some(dir.0.join("report (1).txt"))
+        );
+        std::fs::write(dir.0.join("report (1).txt"), b"dup")?;
+        assert_eq!(
+            resolve_download_dest(&target, "rename"),
+            Some(dir.0.join("report (2).txt"))
+        );
+        Ok(())
+    }
 }

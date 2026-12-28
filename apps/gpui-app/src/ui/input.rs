@@ -36,6 +36,7 @@ pub struct TextInput {
     monospace: bool,
     compact: bool,
     borderless: bool,
+    scroll_x: f32,
     last_bounds: Bounds<Pixels>,
 }
 
@@ -56,6 +57,7 @@ impl TextInput {
             monospace: false,
             compact: false,
             borderless: false,
+            scroll_x: 0.0,
             last_bounds: Bounds::default(),
         }
     }
@@ -506,6 +508,38 @@ impl Render for TextInput {
         let view_entity = cx.entity();
         let focus_handle = self.focus_handle.clone();
 
+        let visible_w = (f32::from(self.last_bounds.size.width) - 24.0).max(40.0);
+        if !self.multiline {
+            if show_placeholder {
+                self.scroll_x = 0.0;
+            } else {
+                let caret_byte = clamp_char_boundary(&self.value, self.selected_range.end);
+                let prefix = if self.masked {
+                    ""
+                } else {
+                    &self.value[..caret_byte]
+                };
+                let caret_units = if self.masked {
+                    f32::from(u16::try_from(self.value[..caret_byte].chars().count()).unwrap_or(u16::MAX))
+                } else {
+                    estimate_text_cols(prefix)
+                };
+                let total_units = if self.masked {
+                    f32::from(u16::try_from(self.value.chars().count()).unwrap_or(u16::MAX))
+                } else {
+                    estimate_text_cols(&self.value)
+                };
+                let char_w = font_sz * if self.monospace { 0.60 } else { 0.56 };
+                self.scroll_x = compute_single_line_scroll_x(
+                    self.scroll_x,
+                    caret_units * char_w,
+                    total_units * char_w,
+                    visible_w,
+                );
+            }
+        }
+        let scroll_offset_x = self.scroll_x;
+
         let text_content = if self.multiline {
             self.render_multiline_content(focused, &display)
         } else if show_placeholder {
@@ -533,6 +567,7 @@ impl Render for TextInput {
             div()
                 .flex()
                 .items_center()
+                .ml(px(-scroll_offset_x))
                 .text_color(text_primary())
                 .when(!before.is_empty(), |d| d.child(before))
                 .when(has_sel, |d| {
@@ -552,6 +587,7 @@ impl Render for TextInput {
             div()
                 .flex()
                 .items_center()
+                .ml(px(-scroll_offset_x))
                 .text_color(text_primary())
                 .child(display)
                 .when(focused, |d| {
@@ -761,6 +797,36 @@ fn range_to_utf16(text: &str, range: &Range<usize>) -> Range<usize> {
     offset_to_utf16(text, range.start)..offset_to_utf16(text, range.end)
 }
 
+fn estimate_text_cols(text: &str) -> f32 {
+    text.chars().fold(0.0_f32, |acc, ch| {
+        if ch.is_ascii() {
+            acc + 1.0
+        } else {
+            acc + 1.85
+        }
+    })
+}
+
+fn compute_single_line_scroll_x(
+    current: f32,
+    caret_x: f32,
+    total_w: f32,
+    visible_w: f32,
+) -> f32 {
+    let pad = 8.0_f32.min(visible_w * 0.25);
+    let max_scroll = (total_w - visible_w + pad).max(0.0);
+    if max_scroll <= 0.0 {
+        return 0.0;
+    }
+    let mut next = current.clamp(0.0, max_scroll);
+    if caret_x > next + visible_w - pad {
+        next = caret_x - (visible_w - pad);
+    } else if caret_x < next + pad {
+        next = caret_x - pad;
+    }
+    next.clamp(0.0, max_scroll)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -789,6 +855,15 @@ mod tests {
         assert_eq!(prev_char_boundary(s, 6), 3);
         assert_eq!(next_char_boundary(s, 3), 6);
         assert_eq!(next_char_boundary(s, s.len()), s.len());
+    }
+
+    #[test]
+    fn scrolls_single_line_input_to_keep_caret_visible() {
+        assert!((compute_single_line_scroll_x(0.0, 20.0, 60.0, 100.0) - 0.0).abs() < f32::EPSILON);
+        let scrolled = compute_single_line_scroll_x(0.0, 180.0, 200.0, 100.0);
+        assert!(scrolled > 80.0);
+        let back = compute_single_line_scroll_x(scrolled, 4.0, 200.0, 100.0);
+        assert!((back - 0.0).abs() < f32::EPSILON);
     }
 
     #[test]

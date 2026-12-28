@@ -138,6 +138,13 @@ pub(crate) struct DockerExecPane {
     pub(crate) terminal: GpuiTerminal,
 }
 
+pub(crate) struct SftpConflictModal {
+    pub(crate) session_id: SessionId,
+    pub(crate) remote_path: String,
+    pub(crate) download_dir: std::path::PathBuf,
+    pub(crate) file_name: String,
+}
+
 #[allow(clippy::struct_excessive_bools)]
 pub(crate) struct OpenSession {
     pub(crate) session_id: SessionId,
@@ -149,6 +156,8 @@ pub(crate) struct OpenSession {
     pub(crate) pwd_tracker: TerminalPwdTracker,
     pub(crate) disconnected: bool,
     pub(crate) disconnect_reason: Option<String>,
+    pub(crate) reconnect_attempt: u8,
+    pub(crate) auto_reconnecting: bool,
     pub(crate) sftp_dir: String,
     pub(crate) sftp_entries: Vec<SftpEntry>,
     pub(crate) sftp_tree_cache: HashMap<String, Vec<SftpEntry>>,
@@ -214,7 +223,7 @@ pub(crate) struct ConnectionModal {
 #[allow(clippy::struct_excessive_bools)]
 pub struct LiteConnectGpuiApp {
     pub(crate) backend: Arc<GpuiBackend>,
-    focus_handle: FocusHandle,
+    pub(crate) focus_handle: FocusHandle,
     pub(crate) app_mode: AppMode,
     pub(crate) home_active: bool,
     pub(crate) show_settings: bool,
@@ -356,6 +365,7 @@ pub struct LiteConnectGpuiApp {
     pub(crate) sftp_more_menu_open: bool,
     pub(crate) sftp_global_bookmarks: Vec<String>,
     pub(crate) sftp_dir_sync_modal: Option<SftpDirSyncModal>,
+    pub(crate) sftp_conflict_modal: Option<SftpConflictModal>,
     pub(crate) sftp_context_menu: Option<SftpContextTarget>,
     pub(crate) sftp_props_modal: Option<SftpPropertiesModal>,
     pub(crate) sftp_mkdir_open: bool,
@@ -492,6 +502,14 @@ impl LiteConnectGpuiApp {
                         }
                         let sync_editor = matches!(&ev, UiEvent::SftpFileLoaded { .. });
                         let sync_mcp = matches!(&ev, UiEvent::McpStatusUpdated(_));
+                        let auto_reconnect_sid = match &ev {
+                            UiEvent::TerminalClosed { session_id, reason }
+                                if reason != "closed by user" && app.prefs.auto_reconnect =>
+                            {
+                                Some(session_id.clone())
+                            }
+                            _ => None,
+                        };
                         app.handle_ui_event(ev);
                         if sync_editor && let Some(ed) = &app.sftp_editor {
                             let content = ed.content.clone();
@@ -500,6 +518,39 @@ impl LiteConnectGpuiApp {
                         if sync_mcp {
                             let port = app.mcp_port_draft.clone();
                             app.set_input_value(InputId::McpPort, port, cx);
+                        }
+                        if let Some(sid) = auto_reconnect_sid
+                            && let Some(sess) =
+                                app.sessions.iter_mut().find(|s| s.session_id == sid)
+                            && sess.disconnected
+                            && !sess.connection_id.starts_with("adhoc:")
+                            && sess.reconnect_attempt < 3
+                        {
+                            sess.reconnect_attempt = sess.reconnect_attempt.saturating_add(1);
+                            sess.auto_reconnecting = true;
+                            let attempt = sess.reconnect_attempt;
+                            let delay = 1u64 << attempt;
+                            app.status_line = format!(
+                                "连接已断开，将在 {delay}s 后自动重连（第 {attempt}/3 次）…"
+                            );
+                            let weak_app = this.clone();
+                            cx.spawn(async move |_, cx| {
+                                cx.background_executor()
+                                    .timer(Duration::from_secs(delay))
+                                    .await;
+                                let _ = weak_app.update(cx, |a, cx| {
+                                    if let Some(idx) = a.sessions.iter().position(|s| {
+                                        s.session_id == sid
+                                            && s.disconnected
+                                            && s.auto_reconnecting
+                                    }) {
+                                        a.sessions[idx].auto_reconnecting = false;
+                                        a.reconnect_terminal(idx);
+                                        cx.notify();
+                                    }
+                                });
+                            })
+                            .detach();
                         }
                     }
                     cx.notify();
@@ -512,11 +563,15 @@ impl LiteConnectGpuiApp {
         .detach();
 
         // Periodic OS WorkingSet sampler (every 2s).
-        let mem_backend = Arc::clone(&backend);
+            let mem_backend = Arc::clone(&backend);
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(2)).await;
-                let bytes = mem_backend.sample_self_memory_bytes();
+                let b = Arc::clone(&mem_backend);
+                let bytes = cx
+                    .background_executor()
+                    .spawn(async move { b.sample_self_memory_bytes() })
+                    .await;
                 if this
                     .update(cx, |app, cx| {
                         app.self_mem_bytes = bytes;
@@ -711,6 +766,7 @@ impl LiteConnectGpuiApp {
             sftp_more_menu_open: false,
             sftp_global_bookmarks,
             sftp_dir_sync_modal: None,
+            sftp_conflict_modal: None,
             sftp_context_menu: None,
             sftp_props_modal: None,
             sftp_mkdir_open: false,
@@ -770,6 +826,8 @@ impl LiteConnectGpuiApp {
                         sess.session_id = snapshot.session_id;
                         sess.disconnected = false;
                         sess.disconnect_reason = None;
+                        sess.reconnect_attempt = 0;
+                        sess.auto_reconnecting = false;
                         sess.pwd_tracker = TerminalPwdTracker::new();
                         sess.terminal.reconnected();
                         sess.sftp_tree_cache.clear();
@@ -820,6 +878,8 @@ impl LiteConnectGpuiApp {
                     pwd_tracker: TerminalPwdTracker::new(),
                     disconnected: false,
                     disconnect_reason: None,
+                    reconnect_attempt: 0,
+                    auto_reconnecting: false,
                     sftp_dir: String::new(),
                     sftp_entries: Vec::new(),
                     sftp_tree_cache: HashMap::new(),
@@ -1557,6 +1617,10 @@ impl LiteConnectGpuiApp {
             if self.sftp_more_menu_open {
                 self.sftp_more_menu_open = false;
                 cx.notify();
+                return;
+            }
+            if self.sftp_conflict_modal.is_some() {
+                self.sftp_conflict_modal = None;
                 return;
             }
             if self.sftp_dir_sync_modal.is_some() {
@@ -3887,6 +3951,7 @@ impl LiteConnectGpuiApp {
             || self.group_context_menu.is_some()
             || self.sftp_props_modal.is_some()
             || self.sftp_dir_sync_modal.is_some()
+            || self.sftp_conflict_modal.is_some()
             || mods.alt
             || mods.platform
         {
@@ -5067,7 +5132,42 @@ impl LiteConnectGpuiApp {
                                         .gap(px(8.0))
                                         .pt(px(2.0))
                                         .when(is_saved_conn, |row| {
-                                            row.child(
+                                            let auto_rec = self
+                                                .sessions
+                                                .get(sess_idx)
+                                                .is_some_and(|s| s.auto_reconnecting);
+                                            row.when(auto_rec, |r| {
+                                                r.child(
+                                                    div()
+                                                        .id(("overlay-cancel-autorec", sess_idx))
+                                                        .px(px(12.0))
+                                                        .py(px(6.0))
+                                                        .rounded(px(6.0))
+                                                        .bg(bg_tertiary())
+                                                        .border_1()
+                                                        .border_color(border_color())
+                                                        .text_size(px(12.0))
+                                                        .text_color(text_secondary())
+                                                        .cursor_pointer()
+                                                        .hover(|s| s.bg(bg_hover()))
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                cx.stop_propagation();
+                                                                if let Some(s) =
+                                                                    this.sessions.get_mut(sess_idx)
+                                                                {
+                                                                    s.auto_reconnecting = false;
+                                                                }
+                                                                "已取消自动重连".clone_into(
+                                                                    &mut this.status_line,
+                                                                );
+                                                                cx.notify();
+                                                            },
+                                                        ))
+                                                        .child("取消自动重连"),
+                                                )
+                                            })
+                                            .child(
                                                 div()
                                                     .id(("overlay-reconnect-btn", sess_idx))
                                                     .px(px(18.0))
@@ -5081,6 +5181,11 @@ impl LiteConnectGpuiApp {
                                                     .hover(|s| s.opacity(0.9))
                                                     .on_click(cx.listener(move |this, _, _, cx| {
                                                         cx.stop_propagation();
+                                                        if let Some(s) =
+                                                            this.sessions.get_mut(sess_idx)
+                                                        {
+                                                            s.auto_reconnecting = false;
+                                                        }
                                                         this.reconnect_terminal(sess_idx);
                                                         cx.notify();
                                                     }))
@@ -5395,6 +5500,9 @@ impl Render for LiteConnectGpuiApp {
         }
         if let Some(sync) = &self.sftp_dir_sync_modal {
             root = root.child(Self::render_sftp_dir_sync_modal(sync, cx));
+        }
+        if let Some(conflict) = &self.sftp_conflict_modal {
+            root = root.child(Self::render_sftp_conflict_modal(conflict, cx));
         }
         if let Some(ctx_target) = &self.sftp_context_menu {
             root =

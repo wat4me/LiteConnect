@@ -20,6 +20,11 @@ impl LiteConnectGpuiApp {
             && self.sftp_context_menu.is_none()
             && self.sftp_props_modal.is_none()
             && self.sftp_dir_sync_modal.is_none()
+            && self.sftp_conflict_modal.is_none()
+            && self.tab_context_menu.is_none()
+            && self.tool_context_menu.is_none()
+            && self.term_context_menu.is_none()
+            && !self.ai_knowledge_open
             && self.active_session_idx.is_some()
     }
 
@@ -29,8 +34,11 @@ impl LiteConnectGpuiApp {
         }
         let i = self.focused_idx()?;
         let session = self.sessions.get_mut(i)?;
-        if session.disconnected || session.docker_selected {
+        if session.disconnected {
             return None;
+        }
+        if session.docker_selected {
+            return session.docker_exec.as_mut().map(|e| &mut e.terminal);
         }
         Some(&mut session.terminal)
     }
@@ -86,13 +94,13 @@ impl EntityInputHandler for LiteConnectGpuiApp {
     }
 
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
-        let len = self
-            .sessions
-            .get(self.focused_idx()?)?
-            .terminal
-            .composition
-            .encode_utf16()
-            .count();
+        let session = self.sessions.get(self.focused_idx()?)?;
+        let term = if session.docker_selected {
+            &session.docker_exec.as_ref()?.terminal
+        } else {
+            &session.terminal
+        };
+        let len = term.composition.encode_utf16().count();
         (len > 0).then_some(0..len)
     }
 
@@ -129,6 +137,9 @@ impl EntityInputHandler for LiteConnectGpuiApp {
         cx: &mut Context<Self>,
     ) {
         if let Some(term) = self.ime_terminal() {
+            if !text.is_empty() {
+                term.reset_scroll();
+            }
             let len = text.encode_utf16().count();
             term.composition_cursor = selection.map_or(len, |r| r.end.min(len));
             text.clone_into(&mut term.composition);

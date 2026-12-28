@@ -642,7 +642,7 @@ impl LiteConnectGpuiApp {
 
                 if db_expanded {
                     let mut tbl_list = div().flex().flex_col().pl(px(18.0)).gap(px(1.0));
-                    for (ti, tbl) in matching_tables.into_iter().enumerate() {
+                    for (_ti, tbl) in matching_tables.into_iter().enumerate() {
                         let is_view = tbl.kind.eq_ignore_ascii_case("view");
                         let cid_t = conn.id.clone();
                         let cid_t_ctx = conn.id.clone();
