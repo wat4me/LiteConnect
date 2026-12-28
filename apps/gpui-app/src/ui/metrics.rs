@@ -48,23 +48,58 @@ pub fn mono_font() -> SharedString {
         .map_or_else(|_| SharedString::from(MONO_FONT), |g| g.clone())
 }
 
-pub fn set_ui_font(name: &str) {
-    let trimmed = name.trim();
-    if trimmed.is_empty() {
-        return;
+/// Extracts the first concrete font family from a CSS font-family stack
+/// (e.g. `"Consolas, monospace"` -> `Some("Consolas")`).
+pub fn normalize_font_family(raw: &str) -> Option<String> {
+    const GENERICS: &[&str] = &[
+        "monospace",
+        "sans-serif",
+        "serif",
+        "system-ui",
+        "-apple-system",
+        "blinkmacsystemfont",
+        "ui-sans-serif",
+        "ui-monospace",
+        "cursive",
+        "fantasy",
+        "emoji",
+        "math",
+        "fangsong",
+    ];
+    for part in raw.split(',') {
+        let mut s = part.trim();
+        if s.len() >= 2
+            && ((s.starts_with('"') && s.ends_with('"'))
+                || (s.starts_with('\'') && s.ends_with('\'')))
+        {
+            s = s[1..s.len() - 1].trim();
+        }
+        if s.is_empty() {
+            continue;
+        }
+        if GENERICS.iter().any(|g| g.eq_ignore_ascii_case(s)) {
+            continue;
+        }
+        return Some(s.to_owned());
     }
+    None
+}
+
+pub fn set_ui_font(name: &str) {
+    let Some(normalized) = normalize_font_family(name) else {
+        return;
+    };
     if let Ok(mut g) = ui_font_slot().write() {
-        *g = SharedString::from(trimmed.to_owned());
+        *g = SharedString::from(normalized);
     }
 }
 
 pub fn set_mono_font(name: &str) {
-    let trimmed = name.trim();
-    if trimmed.is_empty() {
+    let Some(normalized) = normalize_font_family(name) else {
         return;
-    }
+    };
     if let Ok(mut g) = mono_font_slot().write() {
-        *g = SharedString::from(trimmed.to_owned());
+        *g = SharedString::from(normalized);
     }
 }
 
@@ -172,5 +207,23 @@ mod tests {
         set_mono_font("   ");
         assert_eq!(mono_font().as_ref(), "JetBrains Mono");
         set_mono_font(MONO_FONT);
+    }
+
+    #[test]
+    fn normalizes_css_font_family_stacks() {
+        assert_eq!(
+            normalize_font_family("Consolas, monospace").as_deref(),
+            Some("Consolas")
+        );
+        assert_eq!(
+            normalize_font_family("  \"Cascadia Mono\", 'Courier New', monospace ").as_deref(),
+            Some("Cascadia Mono")
+        );
+        assert_eq!(
+            normalize_font_family("system-ui, -apple-system, 'Segoe UI', sans-serif").as_deref(),
+            Some("Segoe UI")
+        );
+        assert_eq!(normalize_font_family("monospace, sans-serif"), None);
+        assert_eq!(normalize_font_family("   "), None);
     }
 }

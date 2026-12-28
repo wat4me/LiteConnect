@@ -842,18 +842,16 @@ impl GpuiBackend {
         if let Some(ff) = v
             .get("terminalFontFamily")
             .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+            .and_then(crate::ui::metrics::normalize_font_family)
         {
-            ff.clone_into(&mut prefs.terminal_font_family);
+            prefs.terminal_font_family = ff;
         }
         if let Some(uf) = v
             .get("uiFontFamily")
             .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+            .and_then(crate::ui::metrics::normalize_font_family)
         {
-            uf.clone_into(&mut prefs.ui_font_family);
+            prefs.ui_font_family = uf;
         }
         if let Some(spacing @ (140 | 160 | 180)) = v.get("gpuiLineSpacing").and_then(Value::as_u64) {
             prefs.line_spacing = u16::try_from(spacing).unwrap_or(160);
