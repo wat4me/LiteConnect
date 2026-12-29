@@ -447,6 +447,9 @@ pub struct LiteConnectGpuiApp {
     pub(crate) sftp_global_bookmarks: Vec<String>,
     pub(crate) sftp_dir_sync_modal: Option<SftpDirSyncModal>,
     pub(crate) sftp_conflict_modal: Option<SftpConflictModal>,
+    /// Conflicts that arrived while `sftp_conflict_modal` was already showing
+    /// (e.g. multi-select download); shown one by one.
+    pub(crate) sftp_conflict_queue: std::collections::VecDeque<SftpConflictModal>,
     pub(crate) sftp_context_menu: Option<SftpContextTarget>,
     pub(crate) sftp_props_modal: Option<SftpPropertiesModal>,
     pub(crate) sftp_mkdir_open: bool,
@@ -945,6 +948,7 @@ impl LiteConnectGpuiApp {
             sftp_global_bookmarks,
             sftp_dir_sync_modal: None,
             sftp_conflict_modal: None,
+            sftp_conflict_queue: std::collections::VecDeque::new(),
             sftp_context_menu: None,
             sftp_props_modal: None,
             sftp_mkdir_open: false,
@@ -1307,6 +1311,24 @@ impl LiteConnectGpuiApp {
             },
             UiEvent::SftpError { message } => {
                 self.status_line = format!("SFTP 错误: {message}");
+            }
+            UiEvent::SftpDownloadConflict {
+                session_id,
+                remote_path,
+                download_dir,
+                file_name,
+            } => {
+                let conflict = SftpConflictModal {
+                    session_id,
+                    remote_path,
+                    download_dir,
+                    file_name,
+                };
+                if self.sftp_conflict_modal.is_some() {
+                    self.sftp_conflict_queue.push_back(conflict);
+                } else {
+                    self.sftp_conflict_modal = Some(conflict);
+                }
             }
             UiEvent::TransferUpdate { event } => match event {
                 TransferEvent::Progress {
@@ -1943,7 +1965,8 @@ impl LiteConnectGpuiApp {
                 return;
             }
             if self.sftp_conflict_modal.is_some() {
-                self.sftp_conflict_modal = None;
+                self.advance_sftp_conflict();
+                cx.notify();
                 return;
             }
             if self.sftp_dir_sync_modal.is_some() {
@@ -3395,6 +3418,11 @@ impl LiteConnectGpuiApp {
             sess.sftp_selected_files.clear();
             sess.sftp_last_clicked = None;
         }
+    }
+
+    /// Close the current download-conflict prompt and show the next queued one.
+    pub(crate) fn advance_sftp_conflict(&mut self) {
+        self.sftp_conflict_modal = self.sftp_conflict_queue.pop_front();
     }
 
     pub(crate) fn sftp_download_selected(&mut self, idx: usize) {
@@ -6014,7 +6042,8 @@ impl Render for LiteConnectGpuiApp {
             root = root.child(Self::render_sftp_dir_sync_modal(sync, cx));
         }
         if let Some(conflict) = &self.sftp_conflict_modal {
-            root = root.child(Self::render_sftp_conflict_modal(conflict, cx));
+            let pending = self.sftp_conflict_queue.len();
+            root = root.child(Self::render_sftp_conflict_modal(conflict, pending, cx));
         }
         if let Some(ctx_target) = &self.sftp_context_menu {
             root =

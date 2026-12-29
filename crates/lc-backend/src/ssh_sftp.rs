@@ -898,7 +898,7 @@ impl GpuiBackend {
                     .or_else(|| v.get("sftpConflictStrategy"))
             })
             .and_then(serde_json::Value::as_str)
-            .unwrap_or("overwrite")
+            .unwrap_or("ask")
             .to_owned();
         let conc = prefs
             .as_ref()
@@ -946,6 +946,15 @@ impl GpuiBackend {
         }
         let (pref_strategy, _) = self.read_sftp_prefs();
         let effective = strategy_override.unwrap_or(&pref_strategy);
+        if effective == "ask" && raw_dest.exists() {
+            let _ = tx.try_send(UiEvent::SftpDownloadConflict {
+                session_id,
+                remote_path,
+                download_dir: download_dir.to_path_buf(),
+                file_name,
+            });
+            return;
+        }
         let Some(dest) = resolve_download_dest(&raw_dest, effective) else {
             let _ = tx.try_send(UiEvent::StatusNotice(format!(
                 "文件已存在，已跳过：{file_name}"

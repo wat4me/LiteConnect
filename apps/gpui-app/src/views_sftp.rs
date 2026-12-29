@@ -2687,35 +2687,17 @@ impl LiteConnectGpuiApp {
                         let sid_c = sid_dl_to.clone();
                         let path_c = path_dl_to.clone();
                         let strategy = this.prefs.sftp_conflict_strategy.clone();
-                        cx.spawn(async move |entity, cx| {
+                        cx.spawn(async move |_entity, _cx| {
                             if let Ok(Ok(Some(mut dirs))) = rx.await
                                 && let Some(dest) = dirs.pop()
                             {
-                                let fname = path_c
-                                    .rsplit('/')
-                                    .next()
-                                    .filter(|s| !s.is_empty())
-                                    .unwrap_or("download.bin")
-                                    .to_owned();
-                                if strategy == "ask" && dest.join(&fname).exists() {
-                                    let _ = entity.update(cx, |app, cx| {
-                                        app.sftp_conflict_modal =
-                                            Some(crate::app::SftpConflictModal {
-                                                session_id: sid_c,
-                                                remote_path: path_c,
-                                                download_dir: dest,
-                                                file_name: fname,
-                                            });
-                                        cx.notify();
-                                    });
-                                } else {
-                                    backend.download_sftp_file_to(
-                                        sid_c,
-                                        path_c,
-                                        &dest,
-                                        Some(&strategy),
-                                    );
-                                }
+                                // The backend raises `SftpDownloadConflict` for `ask`.
+                                backend.download_sftp_file_to(
+                                    sid_c,
+                                    path_c,
+                                    &dest,
+                                    Some(&strategy),
+                                );
                             }
                         })
                         .detach();
@@ -3257,6 +3239,7 @@ impl LiteConnectGpuiApp {
 
     pub(crate) fn render_sftp_conflict_modal(
         conflict: &crate::app::SftpConflictModal,
+        pending: usize,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let sid_ov = conflict.session_id.clone();
@@ -3266,6 +3249,11 @@ impl LiteConnectGpuiApp {
         let path_rn = conflict.remote_path.clone();
         let dir_rn = conflict.download_dir.clone();
         let name = conflict.file_name.clone();
+        let message = if pending > 0 {
+            format!("目标目录中已存在同名文件：{name}（还有 {pending} 个冲突待处理）")
+        } else {
+            format!("目标目录中已存在同名文件：{name}")
+        };
         crate::ui::modal_backdrop("sftp-conflict-backdrop").child(
             crate::ui::modal_card(
                 "sftp-conflict-card",
@@ -3273,7 +3261,7 @@ impl LiteConnectGpuiApp {
                 420.0,
                 "本地文件已存在",
                 cx.listener(|this, _, _, cx| {
-                    this.sftp_conflict_modal = None;
+                    this.advance_sftp_conflict();
                     cx.notify();
                 }),
             )
@@ -3281,7 +3269,7 @@ impl LiteConnectGpuiApp {
                 div()
                     .text_size(spx(12.5))
                     .text_color(text_secondary())
-                    .child(format!("目标目录中已存在同名文件：{name}")),
+                    .child(message),
             )
             .child(
                 crate::ui::modal_footer()
@@ -3289,7 +3277,7 @@ impl LiteConnectGpuiApp {
                         crate::ui::Button::new("sftp-conflict-skip", "跳过")
                             .variant(crate::ui::ButtonVariant::Ghost)
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.sftp_conflict_modal = None;
+                                this.advance_sftp_conflict();
                                 "已跳过下载".clone_into(&mut this.status_line);
                                 cx.notify();
                             })),
@@ -3302,7 +3290,7 @@ impl LiteConnectGpuiApp {
                                 crate::ui::Button::new("sftp-conflict-rename", "自动重命名")
                                     .variant(crate::ui::ButtonVariant::Secondary)
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.sftp_conflict_modal = None;
+                                        this.advance_sftp_conflict();
                                         this.backend.download_sftp_file_to(
                                             sid_rn.clone(),
                                             path_rn.clone(),
@@ -3316,7 +3304,7 @@ impl LiteConnectGpuiApp {
                                 crate::ui::Button::new("sftp-conflict-overwrite", "覆盖")
                                     .variant(crate::ui::ButtonVariant::Danger)
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.sftp_conflict_modal = None;
+                                        this.advance_sftp_conflict();
                                         this.backend.download_sftp_file_to(
                                             sid_ov.clone(),
                                             path_ov.clone(),

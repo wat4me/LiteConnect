@@ -310,6 +310,15 @@ pub enum UiEvent {
     SftpError {
         message: String,
     },
+    /// A single-file download hit an existing local file while the conflict
+    /// strategy is `ask`; the UI must let the user choose before retrying with
+    /// an explicit strategy.
+    SftpDownloadConflict {
+        session_id: SessionId,
+        remote_path: String,
+        download_dir: PathBuf,
+        file_name: String,
+    },
     TransferUpdate {
         event: TransferEvent,
     },
