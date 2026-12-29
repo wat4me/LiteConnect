@@ -89,11 +89,7 @@ pub(crate) fn start_drag(provider: Arc<dyn VirtualFileProvider>) -> Result<DragO
 struct VirtualDropSource;
 
 impl IDropSource_Impl for VirtualDropSource_Impl {
-    fn QueryContinueDrag(
-        &self,
-        fescapepressed: BOOL,
-        grfkeystate: MODIFIERKEYS_FLAGS,
-    ) -> HRESULT {
+    fn QueryContinueDrag(&self, fescapepressed: BOOL, grfkeystate: MODIFIERKEYS_FLAGS) -> HRESULT {
         if fescapepressed.as_bool() {
             return DRAGDROP_S_CANCEL;
         }
@@ -200,12 +196,8 @@ impl IDataObject_Impl for VirtualDataObject_Impl {
                 warn!("VirtualFileProvider::open_stream({index}) failed: {err}");
                 Error::from_hresult(E_FAIL)
             })?;
-            let stream: IStream = VirtualFileStream::new(
-                reader,
-                entry.size,
-                entry.relative_path.clone(),
-            )
-            .into();
+            let stream: IStream =
+                VirtualFileStream::new(reader, entry.size, entry.relative_path.clone()).into();
             return Ok(STGMEDIUM {
                 tymed: TYMED_ISTREAM.0 as u32,
                 u: STGMEDIUM_0 {
@@ -245,7 +237,11 @@ impl IDataObject_Impl for VirtualDataObject_Impl {
         Err(Error::from_hresult(DV_E_FORMATETC))
     }
 
-    fn GetDataHere(&self, _pformatetc: *const FORMATETC, _pmedium: *mut STGMEDIUM) -> WinResult<()> {
+    fn GetDataHere(
+        &self,
+        _pformatetc: *const FORMATETC,
+        _pmedium: *mut STGMEDIUM,
+    ) -> WinResult<()> {
         Err(Error::from_hresult(E_NOTIMPL))
     }
 
@@ -429,7 +425,8 @@ impl IDataObject_Impl for VirtualDataObject_Impl {
 
 impl IDataObjectAsyncCapability_Impl for VirtualDataObject_Impl {
     fn SetAsyncMode(&self, fdoopasync: BOOL) -> WinResult<()> {
-        self.async_mode.store(fdoopasync.as_bool(), Ordering::SeqCst);
+        self.async_mode
+            .store(fdoopasync.as_bool(), Ordering::SeqCst);
         Ok(())
     }
 
@@ -457,9 +454,7 @@ impl IDataObjectAsyncCapability_Impl for VirtualDataObject_Impl {
         let succeeded = hresult.is_ok() && dweffects != 0;
         debug!(
             hr = format!("0x{:08X}", hresult.0),
-            dweffects,
-            succeeded,
-            "Windows Shell finished async virtual drag-out operation"
+            dweffects, succeeded, "Windows Shell finished async virtual drag-out operation"
         );
         self.provider.on_async_finished(succeeded);
         Ok(())
@@ -552,11 +547,7 @@ impl ISequentialStream_Impl for VirtualFileStream_Impl {
                 *pcbread = u32::try_from(filled).unwrap_or(u32::MAX);
             }
         }
-        if filled == target_len {
-            S_OK
-        } else {
-            S_FALSE
-        }
+        if filled == target_len { S_OK } else { S_FALSE }
     }
 
     fn Write(&self, _pv: *const c_void, _cb: u32, _pcbwritten: *mut u32) -> HRESULT {
@@ -573,8 +564,7 @@ impl IStream_Impl for VirtualFileStream_Impl {
     ) -> WinResult<()> {
         let state = self.state.lock().map_err(|_| Error::from_hresult(E_FAIL))?;
         let ok = (dworigin == STREAM_SEEK_CUR && dlibmove == 0)
-            || (dworigin == STREAM_SEEK_SET
-                && u64::try_from(dlibmove).ok() == Some(state.pos));
+            || (dworigin == STREAM_SEEK_SET && u64::try_from(dlibmove).ok() == Some(state.pos));
         if ok {
             if !plibnewposition.is_null() {
                 unsafe {
@@ -620,13 +610,7 @@ impl IStream_Impl for VirtualFileStream_Impl {
             remaining = remaining.saturating_sub(u64::from(got));
 
             let mut written = 0u32;
-            let whr = unsafe {
-                dest.Write(
-                    chunk.as_ptr().cast(),
-                    got,
-                    Some(&raw mut written),
-                )
-            };
+            let whr = unsafe { dest.Write(chunk.as_ptr().cast(), got, Some(&raw mut written)) };
             if whr.is_err() {
                 return Err(Error::from_hresult(whr));
             }
@@ -678,7 +662,11 @@ impl IStream_Impl for VirtualFileStream_Impl {
         };
 
         if (grfstatflag.0 & STATFLAG_NONAME.0) == 0 {
-            let wide: Vec<u16> = state.name.encode_utf16().chain(core::iter::once(0)).collect();
+            let wide: Vec<u16> = state
+                .name
+                .encode_utf16()
+                .chain(core::iter::once(0))
+                .collect();
             let byte_len = wide.len().saturating_mul(size_of::<u16>());
             let mem = unsafe { CoTaskMemAlloc(byte_len) };
             if !mem.is_null() {
@@ -740,10 +728,8 @@ fn build_file_descriptor(entry: &VirtualFileEntry) -> Option<FILEDESCRIPTORW> {
 }
 
 fn build_file_group_descriptor_hglobal(entries: &[VirtualFileEntry]) -> WinResult<HGLOBAL> {
-    let descriptors: Vec<FILEDESCRIPTORW> = entries
-        .iter()
-        .filter_map(build_file_descriptor)
-        .collect();
+    let descriptors: Vec<FILEDESCRIPTORW> =
+        entries.iter().filter_map(build_file_descriptor).collect();
     let count = u32::try_from(descriptors.len()).map_err(|_| Error::from_hresult(E_OUTOFMEMORY))?;
 
     let header_size = offset_of!(FILEGROUPDESCRIPTORW, fgd);
@@ -925,7 +911,10 @@ mod tests {
             lindex: 1,
             tymed: TYMED_ISTREAM.0 as u32,
         };
-        assert_eq!(unsafe { data_obj.QueryGetData(&raw const content_fmt) }, S_OK);
+        assert_eq!(
+            unsafe { data_obj.QueryGetData(&raw const content_fmt) },
+            S_OK
+        );
 
         let mut content_med = unsafe { data_obj.GetData(&raw const content_fmt) }
             .expect("FILECONTENTS GetData should succeed");
@@ -949,9 +938,17 @@ mod tests {
         // Async capability check
         let async_cap: IDataObjectAsyncCapability =
             windows_core::Interface::cast(&data_obj).expect("should support async capability");
-        assert!(unsafe { async_cap.GetAsyncMode() }.expect("GetAsyncMode").as_bool());
+        assert!(
+            unsafe { async_cap.GetAsyncMode() }
+                .expect("GetAsyncMode")
+                .as_bool()
+        );
         unsafe { async_cap.StartOperation(None) }.expect("StartOperation");
-        assert!(unsafe { async_cap.InOperation() }.expect("InOperation").as_bool());
+        assert!(
+            unsafe { async_cap.InOperation() }
+                .expect("InOperation")
+                .as_bool()
+        );
         unsafe { async_cap.EndOperation(S_OK, None, DROPEFFECT_COPY.0) }.expect("EndOperation");
         assert!(finished.load(Ordering::SeqCst));
     }

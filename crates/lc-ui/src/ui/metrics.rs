@@ -140,9 +140,7 @@ pub fn filter_available_fonts(
     candidates
         .iter()
         .filter_map(|&(family, label)| {
-            let is_builtin = builtin
-                .iter()
-                .any(|b| b.eq_ignore_ascii_case(family));
+            let is_builtin = builtin.iter().any(|b| b.eq_ignore_ascii_case(family));
             let is_installed = installed
                 .iter()
                 .any(|name| name.eq_ignore_ascii_case(family));

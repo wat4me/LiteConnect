@@ -396,7 +396,9 @@ pub async fn dispatch_tool_call_with_context(
     match name {
         "list_connections" => {
             let bridge = host_bridge.ok_or_else(|| {
-                LcError::NotFound("list_connections is unavailable in standalone MCP mode".to_owned())
+                LcError::NotFound(
+                    "list_connections is unavailable in standalone MCP mode".to_owned(),
+                )
             })?;
             bridge.list_connections()
         }
@@ -449,7 +451,10 @@ pub async fn dispatch_tool_call_with_context(
                     "FORBIDDEN_COMMAND: {reason}"
                 )));
             }
-            let stdin = args.get("stdin").and_then(Value::as_str).map(|s| s.as_bytes().to_vec());
+            let stdin = args
+                .get("stdin")
+                .and_then(Value::as_str)
+                .map(|s| s.as_bytes().to_vec());
             if let Some(ref bytes) = stdin
                 && bytes.len() > MAX_STDIN_BYTES
             {
@@ -462,14 +467,14 @@ pub async fn dispatch_tool_call_with_context(
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             if background {
-                let job_timeout_ms = args
-                    .get("jobTimeoutMs")
-                    .and_then(Value::as_u64)
-                    .or_else(|| {
-                        args.get("jobTimeoutSec")
-                            .and_then(Value::as_u64)
-                            .map(|s| s.saturating_mul(1000))
-                    });
+                let job_timeout_ms =
+                    args.get("jobTimeoutMs")
+                        .and_then(Value::as_u64)
+                        .or_else(|| {
+                            args.get("jobTimeoutSec")
+                                .and_then(Value::as_u64)
+                                .map(|s| s.saturating_mul(1000))
+                        });
                 let summary = jobs
                     .start_background_job(
                         ssh_registry.clone(),

@@ -1,9 +1,10 @@
-use crate::ui::metrics::spx;
 use crate::theme::{bg_panel, border_color, border_subtle, text_primary};
 use crate::ui::IconButton;
 use crate::ui::metrics;
+use crate::ui::metrics::spx;
 use gpui::{
-    App, ClickEvent, Div, ElementId, MouseButton, SharedString, Stateful, Window, div, prelude::*, rgba,
+    App, ClickEvent, Div, ElementId, MouseButton, SharedString, Stateful, Window, div, prelude::*,
+    rgba,
 };
 
 pub fn modal_backdrop(id: impl Into<ElementId>) -> Stateful<Div> {

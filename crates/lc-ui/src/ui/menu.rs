@@ -1,9 +1,9 @@
-use crate::ui::metrics::spx;
 use crate::theme::{
     bg_hover, bg_primary, border_color, border_subtle, danger, icon_muted, text_primary,
     text_secondary,
 };
 use crate::ui::metrics;
+use crate::ui::metrics::spx;
 use gpui::{
     App, ClickEvent, Div, ElementId, Hsla, MouseButton, Pixels, Point, SharedString, Stateful,
     Window, div, prelude::*, px, svg,

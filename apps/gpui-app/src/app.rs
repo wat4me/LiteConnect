@@ -1,6 +1,5 @@
 #[path = "terminal_input.rs"]
 mod terminal_input;
-use crate::ui::spx;
 use crate::backend::{
     AiChatSegment, AiKnowledgeDoc, AiKnowledgeMode, AiProviderProfile, AiTargetHost,
     AiToolPermission, AiToolRunStatus, AppPreferences, GpuiBackend, LoadedAiMessage,
@@ -14,6 +13,7 @@ use crate::theme::{
     border_color, border_subtle, danger, icon_muted, set_theme_by_id, success, text_primary,
     text_secondary,
 };
+use crate::ui::spx;
 use crate::ui::{IconButton, TextInput, make_tooltip, metrics};
 use crate::views_ai::{AiChatBubble, AiThreadSummary};
 use crate::views_batch_mcp::{BatchExecOutput, McpClientTab};
@@ -244,10 +244,7 @@ impl AiTextSelection {
         let a = self.anchor.min(len);
         let b = self.head.min(len);
         let (start, end) = if a <= b { (a, b) } else { (b, a) };
-        if start >= end
-            || !self.text.is_char_boundary(start)
-            || !self.text.is_char_boundary(end)
-        {
+        if start >= end || !self.text.is_char_boundary(start) || !self.text.is_char_boundary(end) {
             return None;
         }
         Some(start..end)
@@ -645,9 +642,7 @@ impl LiteConnectGpuiApp {
                                     .await;
                                 let _ = weak_app.update(cx, |a, cx| {
                                     if let Some(idx) = a.sessions.iter().position(|s| {
-                                        s.session_id == sid
-                                            && s.disconnected
-                                            && s.auto_reconnecting
+                                        s.session_id == sid && s.disconnected && s.auto_reconnecting
                                     }) {
                                         a.sessions[idx].auto_reconnecting = false;
                                         a.reconnect_terminal(idx);
@@ -694,9 +689,8 @@ impl LiteConnectGpuiApp {
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(2)).await;
-                let visible = this.read_with(cx, |app, _| {
-                    app.show_settings || app.show_resources_popup
-                });
+                let visible =
+                    this.read_with(cx, |app, _| app.show_settings || app.show_resources_popup);
                 match visible {
                     Ok(false) => continue,
                     Err(_) => break,
@@ -913,20 +907,12 @@ impl LiteConnectGpuiApp {
             ai_history_limit: 20,
             ai_threads_scroll: gpui::ScrollHandle::new(),
             ai_ws_list: {
-                let s = gpui::ListState::new(
-                    ai_msg_count,
-                    gpui::ListAlignment::Top,
-                    px(420.0),
-                );
+                let s = gpui::ListState::new(ai_msg_count, gpui::ListAlignment::Top, px(420.0));
                 s.set_follow_mode(gpui::FollowMode::Tail);
                 s
             },
             ai_drawer_list: {
-                let s = gpui::ListState::new(
-                    ai_msg_count,
-                    gpui::ListAlignment::Top,
-                    px(420.0),
-                );
+                let s = gpui::ListState::new(ai_msg_count, gpui::ListAlignment::Top, px(420.0));
                 s.set_follow_mode(gpui::FollowMode::Tail);
                 s
             },
@@ -1760,12 +1746,7 @@ impl LiteConnectGpuiApp {
         }
     }
 
-    pub(crate) fn set_ui_scale(
-        &mut self,
-        scale: f32,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn set_ui_scale(&mut self, scale: f32, window: &mut Window, cx: &mut Context<Self>) {
         let clamped = metrics::clamp_ui_scale(scale);
         self.prefs.ui_scale = clamped;
         window.set_rem_size(px(metrics::BASE_REM_SIZE * clamped));
@@ -3261,18 +3242,13 @@ impl LiteConnectGpuiApp {
                 .as_millis(),
         )
         .unwrap_or(0);
-        let existing_default_qdb = self
-            .db_ui
-            .modal
-            .editing_id
-            .as_deref()
-            .and_then(|eid| {
-                self.db_ui
-                    .connections
-                    .iter()
-                    .find(|c| c.id == eid)
-                    .and_then(|c| c.default_query_database.clone())
-            });
+        let existing_default_qdb = self.db_ui.modal.editing_id.as_deref().and_then(|eid| {
+            self.db_ui
+                .connections
+                .iter()
+                .find(|c| c.id == eid)
+                .and_then(|c| c.default_query_database.clone())
+        });
         let cfg = DbConnectionConfig {
             id: self
                 .db_ui
@@ -3504,7 +3480,12 @@ impl LiteConnectGpuiApp {
         }
     }
 
-    pub(crate) fn open_sftp_rename(&mut self, session_id: SessionId, path: String, current_name: String) {
+    pub(crate) fn open_sftp_rename(
+        &mut self,
+        session_id: SessionId,
+        path: String,
+        current_name: String,
+    ) {
         let parent_dir = path
             .rsplit_once('/')
             .map(|(p, _)| if p.is_empty() { "/" } else { p })
@@ -3529,7 +3510,8 @@ impl LiteConnectGpuiApp {
                 path,
                 value,
             } => {
-                self.backend.sftp_rename(session_id, parent_dir, path, value);
+                self.backend
+                    .sftp_rename(session_id, parent_dir, path, value);
             }
         }
     }
@@ -3585,7 +3567,8 @@ impl LiteConnectGpuiApp {
         let sid = sess.session_id.clone();
         if self.is_panel_active(DockPanel::Sftp) {
             if sess.sftp_dir.is_empty() {
-                self.backend.load_sftp_path_chain(sid.clone(), String::new());
+                self.backend
+                    .load_sftp_path_chain(sid.clone(), String::new());
             } else if sess.sftp_follow_cwd
                 && let Some(pwd) = sess.pwd_tracker.current_pwd()
                 && sess.sftp_dir != pwd
@@ -3736,8 +3719,8 @@ impl LiteConnectGpuiApp {
             updated.group.clone_from(&self.conn_modal.group_id);
             updated.note = (!self.conn_modal.note.trim().is_empty())
                 .then(|| self.conn_modal.note.trim().to_owned());
-            updated.color_tag = (!self.conn_modal.color_tag.is_empty())
-                .then(|| self.conn_modal.color_tag.clone());
+            updated.color_tag =
+                (!self.conn_modal.color_tag.is_empty()).then(|| self.conn_modal.color_tag.clone());
             updated.updated_at = now;
             updated
         } else {
@@ -4662,8 +4645,12 @@ impl LiteConnectGpuiApp {
         let connection_id = sess.connection_id.clone();
         let docker_active = sess.docker_selected;
         let focused_idx = self.focused_idx().unwrap_or(idx);
-        let left_tools = self.workspace_layout.tools_on(crate::ui::WorkspaceEdge::Left);
-        let right_tools = self.workspace_layout.tools_on(crate::ui::WorkspaceEdge::Right);
+        let left_tools = self
+            .workspace_layout
+            .tools_on(crate::ui::WorkspaceEdge::Left);
+        let right_tools = self
+            .workspace_layout
+            .tools_on(crate::ui::WorkspaceEdge::Right);
 
         let mut left_toolbar = div()
             .id("session-tools-left")
@@ -4694,7 +4681,8 @@ impl LiteConnectGpuiApp {
                     .bg(border_subtle()),
             );
         for tool in left_tools {
-            left_toolbar = left_toolbar.child(self.render_tool_icon_btn(idx, tool, docker_active, cx));
+            left_toolbar =
+                left_toolbar.child(self.render_tool_icon_btn(idx, tool, docker_active, cx));
         }
 
         let right_rail = (!right_tools.is_empty()).then(|| {
@@ -4730,14 +4718,14 @@ impl LiteConnectGpuiApp {
 
         let left_drawer = (!docker_active && self.left_dock_panel != DockPanel::None)
             .then(|| self.render_drawer_panel(idx, &connection_id, self.left_dock_panel, cx));
-        let left_drawer_resizer = left_drawer.is_some().then(|| {
-            self.render_drawer_resizer(self.left_dock_panel, false, cx)
-        });
+        let left_drawer_resizer = left_drawer
+            .is_some()
+            .then(|| self.render_drawer_resizer(self.left_dock_panel, false, cx));
         let right_drawer = (!docker_active && self.right_dock_panel != DockPanel::None)
             .then(|| self.render_drawer_panel(idx, &connection_id, self.right_dock_panel, cx));
-        let right_drawer_resizer = right_drawer.is_some().then(|| {
-            self.render_drawer_resizer(self.right_dock_panel, true, cx)
-        });
+        let right_drawer_resizer = right_drawer
+            .is_some()
+            .then(|| self.render_drawer_resizer(self.right_dock_panel, true, cx));
 
         // 3. SubTabBar + Terminal/Docker main area.
         let sid_sub_docker = session_id.clone();
@@ -4832,12 +4820,11 @@ impl LiteConnectGpuiApp {
                             .size(spx(11.5))
                             .text_color(if is_cur { accent() } else { icon_muted() }),
                     )
-                    .child(
-                        div()
-                            .size(spx(5.5))
-                            .rounded_full()
-                            .bg(if is_disc { danger() } else { success() }),
-                    )
+                    .child(div().size(spx(5.5)).rounded_full().bg(if is_disc {
+                        danger()
+                    } else {
+                        success()
+                    }))
                     .child(format!("终端 {tab_no}"))
                     .when(self.session_has_ai_background_task(&sess.session_id), |d| {
                         d.child(
@@ -4932,16 +4919,13 @@ impl LiteConnectGpuiApp {
                                     this.backend.load_docker(sid_sub_docker.clone());
                                     cx.notify();
                                 }))
-                                .child(
-                                    svg()
-                                        .path("icons/docker.svg")
-                                        .size(spx(12.0))
-                                        .text_color(if docker_active {
-                                            accent()
-                                        } else {
-                                            icon_muted()
-                                        }),
-                                )
+                                .child(svg().path("icons/docker.svg").size(spx(12.0)).text_color(
+                                    if docker_active {
+                                        accent()
+                                    } else {
+                                        icon_muted()
+                                    },
+                                ))
                                 .child("Docker"),
                         )
                     })
@@ -6050,11 +6034,7 @@ impl Render for LiteConnectGpuiApp {
                 root.child(self.render_sftp_context_menu(ctx_target, window.viewport_size(), cx));
         }
         if let Some(gmenu) = &self.group_context_menu {
-            root = root.child(self.render_group_context_menu(
-                gmenu,
-                window.viewport_size(),
-                cx,
-            ));
+            root = root.child(self.render_group_context_menu(gmenu, window.viewport_size(), cx));
         }
         if let Some(menu) = &self.conn_context_menu {
             root = root.child(self.render_conn_context_menu(menu, window.viewport_size(), cx));
@@ -6131,7 +6111,12 @@ impl Render for LiteConnectGpuiApp {
                     .shadow_lg()
                     .text_size(spx(11.5))
                     .text_color(text_primary())
-                    .child(svg().path(drag.tool.icon()).size(spx(12.5)).text_color(accent()))
+                    .child(
+                        svg()
+                            .path(drag.tool.icon())
+                            .size(spx(12.5))
+                            .text_color(accent()),
+                    )
                     .child(hint),
             );
         }
@@ -6243,7 +6228,10 @@ impl LiteConnectGpuiApp {
             crate::ui::WorkspaceTool::Sync => {
                 !docker_active && (self.sync_input_open || self.sync_input_enabled)
             }
-            _ => !docker_active && Self::panel_for_tool(tool).is_some_and(|p| self.is_panel_active(p)),
+            _ => {
+                !docker_active
+                    && Self::panel_for_tool(tool).is_some_and(|p| self.is_panel_active(p))
+            }
         }
     }
 
@@ -6295,8 +6283,16 @@ impl LiteConnectGpuiApp {
             Vec::new()
         };
         let has_others = !other_sids.is_empty();
-        let close_label = if is_host { "关闭此主机连接" } else { "关闭当前终端" };
-        let others_label = if is_host { "关闭其他主机" } else { "关闭其他终端" };
+        let close_label = if is_host {
+            "关闭此主机连接"
+        } else {
+            "关闭当前终端"
+        };
+        let others_label = if is_host {
+            "关闭其他主机"
+        } else {
+            "关闭其他终端"
+        };
 
         let mut card = crate::ui::menu_container("ssh-tab-ctx-menu", 176.0, viewport)
             .child(crate::ui::menu_item(
@@ -6424,11 +6420,11 @@ impl LiteConnectGpuiApp {
     ) -> impl IntoElement + use<> {
         let active = self.is_tool_active(tool, docker_active);
         let locked = self.workspace_layout.locked;
-        let marker = self
-            .tool_drag
-            .as_ref()
-            .filter(|d| d.active)
-            .and_then(|d| d.drop_marker.filter(|(id, _)| *id == tool).map(|(_, after)| after));
+        let marker = self.tool_drag.as_ref().filter(|d| d.active).and_then(|d| {
+            d.drop_marker
+                .filter(|(id, _)| *id == tool)
+                .map(|(_, after)| after)
+        });
         let bounds_cell =
             std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::<gpui::Pixels>::default()));
         let bounds_move = bounds_cell.clone();
@@ -6658,11 +6654,7 @@ impl LiteConnectGpuiApp {
                 div()
                     .w(px(if resizing { 2.0 } else { 1.0 }))
                     .h_full()
-                    .bg(if resizing {
-                        accent()
-                    } else {
-                        border_subtle()
-                    })
+                    .bg(if resizing { accent() } else { border_subtle() })
                     .group_hover(grp, |s| s.w(px(2.0)).bg(accent())),
             )
     }
@@ -6731,10 +6723,14 @@ impl LiteConnectGpuiApp {
                     this.workspace_layout.move_tool(tool, opp, None);
                     this.relocate_active_panel_for_tool(tool, opp);
                     this.persist_workspace_layout();
-                    this.status_line = format!("已将「{}」移到{}", tool.label(), match opp {
-                        crate::ui::WorkspaceEdge::Left => "左侧",
-                        crate::ui::WorkspaceEdge::Right => "右侧",
-                    });
+                    this.status_line = format!(
+                        "已将「{}」移到{}",
+                        tool.label(),
+                        match opp {
+                            crate::ui::WorkspaceEdge::Left => "左侧",
+                            crate::ui::WorkspaceEdge::Right => "右侧",
+                        }
+                    );
                     cx.notify();
                 }),
             ));
@@ -6744,7 +6740,11 @@ impl LiteConnectGpuiApp {
             .child(crate::ui::menu_item(
                 "tool-ctx-lock",
                 "icons/lock.svg",
-                if locked { "解锁工具栏布局" } else { "锁定工具栏布局" },
+                if locked {
+                    "解锁工具栏布局"
+                } else {
+                    "锁定工具栏布局"
+                },
                 false,
                 cx.listener(move |this, _, _, cx| {
                     this.tool_context_menu = None;
@@ -6805,7 +6805,8 @@ impl LiteConnectGpuiApp {
                 .find(|&t| t != drag.tool)
         });
         let old_edge = self.workspace_layout.edge_of(drag.tool);
-        self.workspace_layout.move_tool(drag.tool, target_edge, before);
+        self.workspace_layout
+            .move_tool(drag.tool, target_edge, before);
         if old_edge != target_edge {
             self.relocate_active_panel_for_tool(drag.tool, target_edge);
         }
@@ -7382,9 +7383,7 @@ impl LiteConnectGpuiApp {
                 (AiTaskFloatEdge::Top, y),
                 (AiTaskFloatEdge::Bottom, max_y - y),
             ];
-            let nearest = distances
-                .into_iter()
-                .min_by(|a, b| a.1.total_cmp(&b.1));
+            let nearest = distances.into_iter().min_by(|a, b| a.1.total_cmp(&b.1));
             self.ai_task_float_x_ratio = if max_x > 0.0 {
                 (x / max_x).clamp(0.0, 1.0)
             } else {

@@ -1,4 +1,3 @@
-use crate::ui::spx;
 use crate::app::{COLOR_TAG_SWATCHES, LiteConnectGpuiApp, SftpEditorModal};
 use crate::backend::PendingHostKey;
 use crate::inputs::InputId;
@@ -7,6 +6,7 @@ use crate::theme::{
     text_secondary, warning,
 };
 use crate::ui::metrics;
+use crate::ui::spx;
 use gpui::{Context, div, prelude::*, rgb, svg};
 use lc_protocol::SshConnectRequest;
 

@@ -1,4 +1,3 @@
-use crate::ui::spx;
 use super::{
     DbNavContextMenu, DbNavScope, DbTablePanel, engine_badge, format_row_count, is_system_database,
 };
@@ -8,6 +7,7 @@ use crate::theme::{
     accent, bg_active_pill, bg_hover, bg_panel, bg_primary, bg_secondary, bg_tertiary,
     border_subtle, danger, icon_muted, success, text_primary, text_secondary, warning,
 };
+use crate::ui::spx;
 use crate::ui::{IconButton, badge_pill, empty_state, metrics};
 use gpui::{Context, MouseButton, MouseDownEvent, div, prelude::*, px, svg};
 use lc_db::DbConnectionConfig;
@@ -33,10 +33,11 @@ impl LiteConnectGpuiApp {
             .filter(|c| match scope {
                 DbNavScope::All => true,
                 DbNavScope::Online => {
-                    db_ui.live_sessions.contains_key(&c.id)
-                        || db_ui.connecting_ids.contains(&c.id)
+                    db_ui.live_sessions.contains_key(&c.id) || db_ui.connecting_ids.contains(&c.id)
                 }
-                DbNavScope::Current => db_ui.focused_connection_id.as_deref() == Some(c.id.as_str()),
+                DbNavScope::Current => {
+                    db_ui.focused_connection_id.as_deref() == Some(c.id.as_str())
+                }
             })
             .filter(|c| {
                 if !has_filter {
@@ -48,7 +49,9 @@ impl LiteConnectGpuiApp {
                     || c.group
                         .as_deref()
                         .is_some_and(|g| g.to_ascii_lowercase().contains(&search_q))
-                    || engine_badge(c.engine).to_ascii_lowercase().contains(&search_q);
+                    || engine_badge(c.engine)
+                        .to_ascii_lowercase()
+                        .contains(&search_q);
                 if base_match {
                     return true;
                 }
@@ -77,8 +80,7 @@ impl LiteConnectGpuiApp {
             (false, true) => std::cmp::Ordering::Less,
             _ => a.to_lowercase().cmp(&b.to_lowercase()),
         });
-        let show_groups =
-            scope != DbNavScope::Current && group_order.iter().any(|g| !g.is_empty());
+        let show_groups = scope != DbNavScope::Current && group_order.iter().any(|g| !g.is_empty());
 
         let mut tree = div()
             .id("db-nav-tree-scroll")
@@ -114,9 +116,8 @@ impl LiteConnectGpuiApp {
                 let Some(items) = grouped.get(&gname) else {
                     continue;
                 };
-                let is_expanded = !show_groups
-                    || has_filter
-                    || !db_ui.collapsed_groups.contains(&gname);
+                let is_expanded =
+                    !show_groups || has_filter || !db_ui.collapsed_groups.contains(&gname);
                 if show_groups {
                     let gkey = gname.clone();
                     let label = if gname.is_empty() {
@@ -173,13 +174,9 @@ impl LiteConnectGpuiApp {
 
                 if is_expanded {
                     for conn in items {
-                        tree = tree.child(self.render_db_nav_conn_block(
-                            key_seq,
-                            conn,
-                            &search_q,
-                            has_filter,
-                            cx,
-                        ));
+                        tree = tree.child(
+                            self.render_db_nav_conn_block(key_seq, conn, &search_q, has_filter, cx),
+                        );
                         key_seq += 1;
                     }
                 }
@@ -340,7 +337,9 @@ impl LiteConnectGpuiApp {
                     } else {
                         gpui::transparent_black()
                     })
-                    .when(enabled, |d| d.cursor_pointer().hover(|s| s.text_color(text_primary())))
+                    .when(enabled, |d| {
+                        d.cursor_pointer().hover(|s| s.text_color(text_primary()))
+                    })
                     .when(!enabled, |d| d.opacity(0.45))
                     .text_size(spx(11.0))
                     .text_color(if active {
@@ -373,8 +372,7 @@ impl LiteConnectGpuiApp {
         let is_online = db_ui.live_sessions.contains_key(&conn.id);
         let is_connecting = db_ui.connecting_ids.contains(&conn.id);
         let is_focused = db_ui.focused_connection_id.as_deref() == Some(conn.id.as_str());
-        let is_expanded = db_ui.expanded_conn_ids.contains(&conn.id)
-            || (has_filter && is_online);
+        let is_expanded = db_ui.expanded_conn_ids.contains(&conn.id) || (has_filter && is_online);
 
         let cid_click = conn.id.clone();
         let cid_disc = conn.id.clone();
@@ -453,15 +451,16 @@ impl LiteConnectGpuiApp {
                         .child(conn.name.clone()),
                 )
                 .when(is_online, |d| {
-                    d.child(div().size(spx(6.0)).rounded(spx(99.0)).flex_shrink_0().bg(success()))
-                })
-                .when(!is_online && is_connecting, |d| {
                     d.child(
                         div()
-                            .text_size(spx(10.0))
-                            .text_color(accent())
-                            .child("…"),
+                            .size(spx(6.0))
+                            .rounded(spx(99.0))
+                            .flex_shrink_0()
+                            .bg(success()),
                     )
+                })
+                .when(!is_online && is_connecting, |d| {
+                    d.child(div().text_size(spx(10.0)).text_color(accent()).child("…"))
                 })
                 .when(has_tunnel, |d| d.child(badge_pill("SSH", accent())))
                 .child(
@@ -538,9 +537,7 @@ impl LiteConnectGpuiApp {
                 let matching_tables: Vec<&lc_db::DbTableInfo> = tables_vec
                     .map(|ts| {
                         ts.iter()
-                            .filter(|t| {
-                                db_hit || t.name.to_ascii_lowercase().contains(search_q)
-                            })
+                            .filter(|t| db_hit || t.name.to_ascii_lowercase().contains(search_q))
                             .collect()
                     })
                     .unwrap_or_default();
@@ -659,7 +656,8 @@ impl LiteConnectGpuiApp {
                                     && d.table == tbl.name
                         );
                         let row_badge = tbl.rows.and_then(format_row_count);
-                        let tbl_row_id = key_seq.saturating_mul(100_000).saturating_add(tbl_row_seq);
+                        let tbl_row_id =
+                            key_seq.saturating_mul(100_000).saturating_add(tbl_row_seq);
                         tbl_row_seq = tbl_row_seq.saturating_add(1);
 
                         tbl_list = tbl_list.child(
@@ -709,11 +707,7 @@ impl LiteConnectGpuiApp {
                                         })
                                         .size(spx(11.5))
                                         .flex_shrink_0()
-                                        .text_color(if is_view {
-                                            warning()
-                                        } else {
-                                            accent()
-                                        }),
+                                        .text_color(if is_view { warning() } else { accent() }),
                                 )
                                 .child(
                                     div()
@@ -750,8 +744,7 @@ impl LiteConnectGpuiApp {
                             .text_size(spx(10.5))
                             .text_color(text_secondary())
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(live) =
-                                    this.db_ui.live_sessions.get_mut(&cid_db_reload)
+                                if let Some(live) = this.db_ui.live_sessions.get_mut(&cid_db_reload)
                                 {
                                     live.loading_dbs.insert(db_reload.clone());
                                 }

@@ -2,11 +2,11 @@ use super::{
     AiChatSegment, AiKnowledgeDoc, AiKnowledgeMode, AiProviderGroup, AiProviderProfile,
     AiToolRunItem, AiToolRunStatus, AppPreferences, GpuiBackend, LoadedAiMessage,
 };
-use lc_store::AppDatabase;
 use crate::AiThreadSummary;
 use lc_ai::{AiProtocol, AiRole};
 use lc_db::DbConnectionConfig;
 use lc_protocol::{Connection, Group, KnownHostEntry, LcError, LcResult};
+use lc_store::AppDatabase;
 use lc_store::{ElectronCompatibleProtector, SecretProtector};
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -59,21 +59,80 @@ const KNOWLEDGE_MAX_BYTES: usize = 200_000;
 #[allow(clippy::many_single_char_names, clippy::similar_names)]
 pub(crate) fn sha256_hex(data: &[u8]) -> String {
     const K: [u32; 64] = [
-        0x428a_2f98, 0x7137_4491, 0xb5c0_fbcf, 0xe9b5_dba5, 0x3956_c25b, 0x59f1_11f1,
-        0x923f_82a4, 0xab1c_5ed5, 0xd807_aa98, 0x1283_5b01, 0x2431_85be, 0x550c_7dc3,
-        0x72be_5d74, 0x80de_b1fe, 0x9bdc_06a7, 0xc19b_f174, 0xe49b_69c1, 0xefbe_4786,
-        0x0fc1_9dc6, 0x240c_a1cc, 0x2de9_2c6f, 0x4a74_84aa, 0x5cb0_a9dc, 0x76f9_88da,
-        0x983e_5152, 0xa831_c66d, 0xb003_27c8, 0xbf59_7fc7, 0xc6e0_0bf3, 0xd5a7_9147,
-        0x06ca_6351, 0x1429_2967, 0x27b7_0a85, 0x2e1b_2138, 0x4d2c_6dfc, 0x5338_0d13,
-        0x650a_7354, 0x766a_0abb, 0x81c2_c92e, 0x9272_2c85, 0xa2bf_e8a1, 0xa81a_664b,
-        0xc24b_8b70, 0xc76c_51a3, 0xd192_e819, 0xd699_0624, 0xf40e_3585, 0x106a_a070,
-        0x19a4_c116, 0x1e37_6c08, 0x2748_774c, 0x34b0_bcb5, 0x391c_0cb3, 0x4ed8_aa4a,
-        0x5b9c_ca4f, 0x682e_6ff3, 0x748f_82ee, 0x78a5_636f, 0x84c8_7814, 0x8cc7_0208,
-        0x90be_fffa, 0xa450_6ceb, 0xbef9_a3f7, 0xc671_78f2,
+        0x428a_2f98,
+        0x7137_4491,
+        0xb5c0_fbcf,
+        0xe9b5_dba5,
+        0x3956_c25b,
+        0x59f1_11f1,
+        0x923f_82a4,
+        0xab1c_5ed5,
+        0xd807_aa98,
+        0x1283_5b01,
+        0x2431_85be,
+        0x550c_7dc3,
+        0x72be_5d74,
+        0x80de_b1fe,
+        0x9bdc_06a7,
+        0xc19b_f174,
+        0xe49b_69c1,
+        0xefbe_4786,
+        0x0fc1_9dc6,
+        0x240c_a1cc,
+        0x2de9_2c6f,
+        0x4a74_84aa,
+        0x5cb0_a9dc,
+        0x76f9_88da,
+        0x983e_5152,
+        0xa831_c66d,
+        0xb003_27c8,
+        0xbf59_7fc7,
+        0xc6e0_0bf3,
+        0xd5a7_9147,
+        0x06ca_6351,
+        0x1429_2967,
+        0x27b7_0a85,
+        0x2e1b_2138,
+        0x4d2c_6dfc,
+        0x5338_0d13,
+        0x650a_7354,
+        0x766a_0abb,
+        0x81c2_c92e,
+        0x9272_2c85,
+        0xa2bf_e8a1,
+        0xa81a_664b,
+        0xc24b_8b70,
+        0xc76c_51a3,
+        0xd192_e819,
+        0xd699_0624,
+        0xf40e_3585,
+        0x106a_a070,
+        0x19a4_c116,
+        0x1e37_6c08,
+        0x2748_774c,
+        0x34b0_bcb5,
+        0x391c_0cb3,
+        0x4ed8_aa4a,
+        0x5b9c_ca4f,
+        0x682e_6ff3,
+        0x748f_82ee,
+        0x78a5_636f,
+        0x84c8_7814,
+        0x8cc7_0208,
+        0x90be_fffa,
+        0xa450_6ceb,
+        0xbef9_a3f7,
+        0xc671_78f2,
     ];
     let mut h: [u32; 8] = [
-        0x6a09_e667, 0xbb67_ae85, 0x3c6e_f372, 0xa54f_f53a, 0x510e_527f, 0x9b05_688c,
-        0x1f83_d9ab, 0x5be0_cd19,
+        0x6a09_e667,
+        0xbb67_ae85,
+        0x3c6e_f372,
+        0xa54f_f53a,
+        0x510e_527f,
+        0x9b05_688c,
+        0x1f83_d9ab,
+        0x5be0_cd19,
     ];
     let bit_len = (data.len() as u64).wrapping_mul(8);
     let mut msg = data.to_vec();
@@ -140,7 +199,10 @@ pub(crate) fn sha256_hex(data: &[u8]) -> String {
 /// Exact match for Electron's `knowledgeStorageKey` (`electron/ai/knowledge/knowledgeIdentity.ts`).
 pub fn knowledge_storage_key(connection_id: &str, host: &str, port: u16, username: &str) -> String {
     let identity = json!([host.trim().to_ascii_lowercase(), port, username]).to_string();
-    format!("ai-knowledge:{connection_id}:{}", sha256_hex(identity.as_bytes()))
+    format!(
+        "ai-knowledge:{connection_id}:{}",
+        sha256_hex(identity.as_bytes())
+    )
 }
 
 fn knowledge_record_id(scope: &str, doc_id: &str) -> String {
@@ -613,7 +675,10 @@ fn serialize_tool_runs(runs: &[AiToolRunItem]) -> Value {
             if !r.host_label.is_empty()
                 && let Some(m) = obj.as_object_mut()
             {
-                m.insert("targetLabel".to_owned(), Value::String(r.host_label.clone()));
+                m.insert(
+                    "targetLabel".to_owned(),
+                    Value::String(r.host_label.clone()),
+                );
             }
             obj
         })
@@ -677,13 +742,12 @@ fn parse_usage(item: &Value) -> Option<lc_ai::AiUsage> {
         .get("completionTokens")
         .or_else(|| u.get("outputTokens"))
         .and_then(Value::as_u64);
-    let total_tokens = u
-        .get("totalTokens")
-        .and_then(Value::as_u64)
-        .or_else(|| match (input_tokens, output_tokens) {
+    let total_tokens = u.get("totalTokens").and_then(Value::as_u64).or_else(|| {
+        match (input_tokens, output_tokens) {
             (Some(i), Some(o)) => Some(i.saturating_add(o)),
             _ => None,
-        });
+        }
+    });
     if input_tokens.is_none() && output_tokens.is_none() && total_tokens.is_none() {
         return None;
     }
@@ -735,7 +799,11 @@ fn parse_electron_threads(
     };
     let mut out = Vec::new();
     for thread in threads {
-        let Some(id) = thread.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+        let Some(id) = thread
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
             continue;
         };
         let msg_count = thread
@@ -767,7 +835,10 @@ fn parse_electron_threads(
             .filter(|&v| v > 0)
             .or_else(|| thread.get("createdAt").and_then(Value::as_i64))
             .unwrap_or(0);
-        let pinned = thread.get("pinned").and_then(Value::as_bool).unwrap_or(false);
+        let pinned = thread
+            .get("pinned")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let archived = thread
             .get("archived")
             .and_then(Value::as_bool)
@@ -960,10 +1031,14 @@ impl GpuiBackend {
             let s = lc_ui::ui::metrics::clamp_ui_scale(scale as f32);
             prefs.ui_scale = s;
         }
-        if let Some(spacing @ (140 | 160 | 180)) = v.get("gpuiLineSpacing").and_then(Value::as_u64) {
+        if let Some(spacing @ (140 | 160 | 180)) = v.get("gpuiLineSpacing").and_then(Value::as_u64)
+        {
             prefs.line_spacing = u16::try_from(spacing).unwrap_or(160);
         }
-        prefs.compact_connections = v.get("gpuiCompactConnections").and_then(Value::as_bool).unwrap_or(false);
+        prefs.compact_connections = v
+            .get("gpuiCompactConnections")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         if let Some(ka) = v.get("keepaliveInterval").and_then(Value::as_u64) {
             prefs.keepalive_secs = u32::try_from(ka).unwrap_or(30);
         }
@@ -1064,7 +1139,10 @@ impl GpuiBackend {
                     ))),
                 );
                 obj.insert("gpuiLineSpacing".to_owned(), json!(prefs.line_spacing));
-                obj.insert("gpuiCompactConnections".to_owned(), json!(prefs.compact_connections));
+                obj.insert(
+                    "gpuiCompactConnections".to_owned(),
+                    json!(prefs.compact_connections),
+                );
                 obj.insert("keepaliveInterval".to_owned(), json!(prefs.keepalive_secs));
                 obj.insert(
                     "downloadPath".to_owned(),
@@ -1104,12 +1182,24 @@ impl GpuiBackend {
                     "sftpConflictStrategy".to_owned(),
                     Value::String(prefs.sftp_conflict_strategy.clone()),
                 );
-                obj.insert("dirTransferConcurrency".to_owned(), json!(prefs.sftp_concurrency));
-                obj.insert("sftpDirConcurrency".to_owned(), json!(prefs.sftp_concurrency));
-                obj.insert("autoReconnectEnabled".to_owned(), json!(prefs.auto_reconnect));
+                obj.insert(
+                    "dirTransferConcurrency".to_owned(),
+                    json!(prefs.sftp_concurrency),
+                );
+                obj.insert(
+                    "sftpDirConcurrency".to_owned(),
+                    json!(prefs.sftp_concurrency),
+                );
+                obj.insert(
+                    "autoReconnectEnabled".to_owned(),
+                    json!(prefs.auto_reconnect),
+                );
                 obj.insert("autoReconnect".to_owned(), json!(prefs.auto_reconnect));
                 obj.insert("monitorEnabled".to_owned(), json!(prefs.monitor_enabled));
-                obj.insert("x11AutoStartEnabled".to_owned(), json!(prefs.x11_auto_start));
+                obj.insert(
+                    "x11AutoStartEnabled".to_owned(),
+                    json!(prefs.x11_auto_start),
+                );
                 obj.insert("x11AutoStart".to_owned(), json!(prefs.x11_auto_start));
                 obj.insert(
                     "x11ServerPath".to_owned(),
@@ -1233,7 +1323,10 @@ impl GpuiBackend {
                     .find(|p| p.get("id").and_then(Value::as_str) == active_id)
                     .or_else(|| arr.first())
             });
-        let Some(models) = provider.and_then(|p| p.get("models")).and_then(Value::as_array) else {
+        let Some(models) = provider
+            .and_then(|p| p.get("models"))
+            .and_then(Value::as_array)
+        else {
             return Vec::new();
         };
         let mut out = Vec::new();
@@ -1299,7 +1392,8 @@ impl GpuiBackend {
                     }
                 }
             }
-            let is_active = active_id.is_some_and(|aid| aid == id) || (active_id.is_none() && idx == 0);
+            let is_active =
+                active_id.is_some_and(|aid| aid == id) || (active_id.is_none() && idx == 0);
             groups.push(AiProviderGroup {
                 id,
                 name,
@@ -1463,8 +1557,7 @@ impl GpuiBackend {
                         let models = p_obj.entry("models").or_insert_with(|| json!([]));
                         if let Some(m_arr) = models.as_array_mut() {
                             let has_model = m_arr.iter().any(|m| {
-                                m.as_str()
-                                    .or_else(|| m.get("id").and_then(Value::as_str))
+                                m.as_str().or_else(|| m.get("id").and_then(Value::as_str))
                                     == Some(model_id)
                             });
                             if !has_model {
@@ -1482,7 +1575,10 @@ impl GpuiBackend {
                         "apiKeyEncrypted": is_enc,
                         "models": [{ "id": model_id }]
                     }));
-                    obj.insert("activeProviderId".to_owned(), Value::String("default".to_owned()));
+                    obj.insert(
+                        "activeProviderId".to_owned(),
+                        Value::String("default".to_owned()),
+                    );
                 }
             }
         }
@@ -1560,7 +1656,12 @@ impl GpuiBackend {
                 } else {
                     label_parts.join("、")
                 };
-                items.extend(parse_electron_threads(&raw, &scope_id, &host_label, &conn_ids));
+                items.extend(parse_electron_threads(
+                    &raw,
+                    &scope_id,
+                    &host_label,
+                    &conn_ids,
+                ));
             }
         }
 
@@ -1576,11 +1677,7 @@ impl GpuiBackend {
         items
     }
 
-    pub fn load_ai_thread_messages(
-        &self,
-        scope_id: &str,
-        thread_id: &str,
-    ) -> Vec<LoadedAiMessage> {
+    pub fn load_ai_thread_messages(&self, scope_id: &str, thread_id: &str) -> Vec<LoadedAiMessage> {
         let Ok(db) = self.db.lock() else {
             return Vec::new();
         };
@@ -1630,7 +1727,10 @@ impl GpuiBackend {
         };
         obj.entry("version").or_insert_with(|| json!(1));
         obj.insert("storageVersion".to_owned(), json!(2));
-        obj.insert("activeThreadId".to_owned(), Value::String(thread_id.to_owned()));
+        obj.insert(
+            "activeThreadId".to_owned(),
+            Value::String(thread_id.to_owned()),
+        );
         let threads_val = obj.entry("threads").or_insert_with(|| json!([]));
         let Some(threads) = threads_val.as_array_mut() else {
             return;
@@ -1730,7 +1830,10 @@ impl GpuiBackend {
                             );
                         }
                         if !item.tool_runs.is_empty() {
-                            m_obj.insert("toolRuns".to_owned(), serialize_tool_runs(&item.tool_runs));
+                            m_obj.insert(
+                                "toolRuns".to_owned(),
+                                serialize_tool_runs(&item.tool_runs),
+                            );
                         }
                         if !item.segments.is_empty() {
                             m_obj.insert("segments".to_owned(), serialize_segments(&item.segments));
@@ -1870,7 +1973,11 @@ impl GpuiBackend {
         }
     }
 
-    pub fn ensure_ai_scope_for_hosts(&self, host_ids: &[String], connections: &[Connection]) -> String {
+    pub fn ensure_ai_scope_for_hosts(
+        &self,
+        host_ids: &[String],
+        connections: &[Connection],
+    ) -> String {
         match host_ids {
             [] => "global".to_owned(),
             [single] => connections
@@ -2097,7 +2204,8 @@ mod tests {
                 }
             ]
         });
-        let threads = parse_electron_threads(&sample, "host-v1:22:10.0.0.1", "prod-1", &["c1".to_owned()]);
+        let threads =
+            parse_electron_threads(&sample, "host-v1:22:10.0.0.1", "prod-1", &["c1".to_owned()]);
         assert_eq!(threads.len(), 1);
         assert_eq!(threads[0].title, "磁盘排查");
         assert!(threads[0].pinned);
@@ -2249,10 +2357,22 @@ mod tests {
 
     #[test]
     fn parses_and_serializes_electron_knowledge_modes() {
-        assert_eq!(AiKnowledgeMode::from_str_lossy("readonly"), AiKnowledgeMode::Read);
-        assert_eq!(AiKnowledgeMode::from_str_lossy("read"), AiKnowledgeMode::Read);
-        assert_eq!(AiKnowledgeMode::from_str_lossy("readwrite"), AiKnowledgeMode::ReadWrite);
-        assert_eq!(AiKnowledgeMode::from_str_lossy("read-write"), AiKnowledgeMode::ReadWrite);
+        assert_eq!(
+            AiKnowledgeMode::from_str_lossy("readonly"),
+            AiKnowledgeMode::Read
+        );
+        assert_eq!(
+            AiKnowledgeMode::from_str_lossy("read"),
+            AiKnowledgeMode::Read
+        );
+        assert_eq!(
+            AiKnowledgeMode::from_str_lossy("readwrite"),
+            AiKnowledgeMode::ReadWrite
+        );
+        assert_eq!(
+            AiKnowledgeMode::from_str_lossy("read-write"),
+            AiKnowledgeMode::ReadWrite
+        );
         assert_eq!(AiKnowledgeMode::from_str_lossy("off"), AiKnowledgeMode::Off);
         assert_eq!(AiKnowledgeMode::Read.as_str(), "readonly");
         assert_eq!(AiKnowledgeMode::ReadWrite.as_str(), "readwrite");

@@ -3,9 +3,7 @@ use axum::body::Body;
 use axum::http::header::CONTENT_TYPE;
 use axum::response::Response;
 use axum::routing::post;
-use lc_ai::{
-    AiEventSink, AiMessage, AiProtocol, AiStreamEvent, AiStreamRequest, HttpAiClient,
-};
+use lc_ai::{AiEventSink, AiMessage, AiProtocol, AiStreamEvent, AiStreamRequest, HttpAiClient};
 use std::sync::{Arc, Mutex};
 use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;

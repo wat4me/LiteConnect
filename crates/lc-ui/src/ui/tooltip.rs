@@ -1,5 +1,5 @@
-use crate::ui::metrics::spx;
 use crate::theme::{bg_tertiary, border_color, text_primary};
+use crate::ui::metrics::spx;
 use gpui::{AnyView, App, Context, Render, SharedString, Window, div, prelude::*, px};
 
 struct TooltipView {

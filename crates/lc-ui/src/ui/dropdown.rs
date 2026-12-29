@@ -7,8 +7,8 @@ use crate::theme::{
     accent, bg_active_pill, bg_hover, bg_primary, bg_tertiary, border_color, border_subtle,
     icon_muted, text_primary, text_secondary,
 };
-use crate::ui::metrics;
 use crate::ui::ScrollContainer;
+use crate::ui::metrics;
 use crate::ui::tooltip::make_tooltip;
 use gpui::{
     Anchor, App, Bounds, ClickEvent, DispatchPhase, ElementId, FontWeight, Hsla, IntoElement,
@@ -72,7 +72,11 @@ pub enum DropdownPlacement {
 impl DropdownPlacement {
     fn anchor_spec(self) -> (Anchor, Anchor, gpui::Point<Pixels>) {
         match self {
-            Self::BottomLeft => (Anchor::BottomLeft, Anchor::TopLeft, point(px(0.0), px(MENU_GAP))),
+            Self::BottomLeft => (
+                Anchor::BottomLeft,
+                Anchor::TopLeft,
+                point(px(0.0), px(MENU_GAP)),
+            ),
             Self::BottomRight => (
                 Anchor::BottomRight,
                 Anchor::TopRight,
@@ -320,23 +324,21 @@ impl Dropdown {
         is_open: bool,
         bounds_cell: Rc<Cell<Bounds<Pixels>>>,
     ) -> gpui::Stateful<gpui::Div> {
-        let label_fg = self.label_color.unwrap_or_else(|| match self.trigger_style {
-            DropdownTriggerStyle::Outline | DropdownTriggerStyle::Compact => text_primary(),
-            DropdownTriggerStyle::Ghost => {
-                if is_open {
-                    text_primary()
-                } else {
-                    text_secondary()
+        let label_fg = self
+            .label_color
+            .unwrap_or_else(|| match self.trigger_style {
+                DropdownTriggerStyle::Outline | DropdownTriggerStyle::Compact => text_primary(),
+                DropdownTriggerStyle::Ghost => {
+                    if is_open {
+                        text_primary()
+                    } else {
+                        text_secondary()
+                    }
                 }
-            }
-        });
-        let icon_fg = self.leading_icon_color.unwrap_or_else(|| {
-            if is_open {
-                accent()
-            } else {
-                icon_muted()
-            }
-        });
+            });
+        let icon_fg = self
+            .leading_icon_color
+            .unwrap_or_else(|| if is_open { accent() } else { icon_muted() });
         let chevron_fg = if is_open { accent() } else { icon_muted() };
 
         let mut btn = div()
@@ -446,7 +448,11 @@ impl Dropdown {
         btn
     }
 
-    fn render_option(dropdown_id: &SharedString, idx: usize, opt: DropdownOption) -> impl IntoElement {
+    fn render_option(
+        dropdown_id: &SharedString,
+        idx: usize,
+        opt: DropdownOption,
+    ) -> impl IntoElement {
         let opt_id = SharedString::from(format!("{dropdown_id}::opt-{idx}"));
         let is_selected = opt.selected;
         let is_disabled = opt.disabled;
@@ -458,20 +464,11 @@ impl Dropdown {
                 text_primary()
             }
         });
-        let leading_fg = opt.accent_color.unwrap_or_else(|| {
-            if is_selected {
-                accent()
-            } else {
-                icon_muted()
-            }
-        });
+        let leading_fg = opt
+            .accent_color
+            .unwrap_or_else(|| if is_selected { accent() } else { icon_muted() });
 
-        let mut left = div()
-            .flex()
-            .items_center()
-            .gap(spx(6.0))
-            .min_w_0()
-            .flex_1();
+        let mut left = div().flex().items_center().gap(spx(6.0)).min_w_0().flex_1();
 
         if let Some(swatch) = opt.swatch {
             left = left.child(
@@ -529,7 +526,9 @@ impl Dropdown {
             .py(spx(if has_desc { 6.5 } else { 5.5 }))
             .rounded(spx(metrics::RADIUS))
             .when(is_selected, |d| d.bg(bg_active_pill()))
-            .when(!is_disabled, |d| d.cursor_pointer().hover(|s| s.bg(bg_hover())))
+            .when(!is_disabled, |d| {
+                d.cursor_pointer().hover(|s| s.bg(bg_hover()))
+            })
             .when(is_disabled, |d| d.opacity(0.5))
             .child(header_row);
 
@@ -653,21 +652,20 @@ impl Dropdown {
         card = card.child(list);
 
         let (target_corner, menu_corner, offset) = self.placement.anchor_spec();
-        let anchor_el = if trigger_bounds.size.width > px(0.0)
-            && trigger_bounds.size.height > px(0.0)
-        {
-            anchored()
-                .attach(trigger_bounds, target_corner)
-                .anchor(menu_corner)
-                .offset(offset)
-                .snap_to_window_with_margin(px(MENU_VIEWPORT_MARGIN))
-                .child(card)
-        } else {
-            anchored()
-                .anchor(menu_corner)
-                .snap_to_window_with_margin(px(MENU_VIEWPORT_MARGIN))
-                .child(card)
-        };
+        let anchor_el =
+            if trigger_bounds.size.width > px(0.0) && trigger_bounds.size.height > px(0.0) {
+                anchored()
+                    .attach(trigger_bounds, target_corner)
+                    .anchor(menu_corner)
+                    .offset(offset)
+                    .snap_to_window_with_margin(px(MENU_VIEWPORT_MARGIN))
+                    .child(card)
+            } else {
+                anchored()
+                    .anchor(menu_corner)
+                    .snap_to_window_with_margin(px(MENU_VIEWPORT_MARGIN))
+                    .child(card)
+            };
 
         deferred(anchor_el).with_priority(DROPDOWN_DEFERRED_PRIORITY)
     }
@@ -677,7 +675,9 @@ impl RenderOnce for Dropdown {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let bounds_state_id = ElementId::Name(SharedString::from(format!("{}::bounds", self.id)));
         let bounds_cell = window
-            .use_keyed_state(bounds_state_id, cx, |_, _| Rc::new(Cell::new(Bounds::default())))
+            .use_keyed_state(bounds_state_id, cx, |_, _| {
+                Rc::new(Cell::new(Bounds::default()))
+            })
             .read(cx)
             .clone();
 

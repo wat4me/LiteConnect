@@ -1,9 +1,9 @@
-use crate::ui::metrics::spx;
-use crate::theme::{accent, bg_hover, bg_primary, danger, icon_muted, success, text_primary, warning};
-use crate::ui::metrics;
-use gpui::{
-    AnyElement, App, Hsla, MouseButton, Window, div, prelude::*, px, svg,
+use crate::theme::{
+    accent, bg_hover, bg_primary, danger, icon_muted, success, text_primary, warning,
 };
+use crate::ui::metrics;
+use crate::ui::metrics::spx;
+use gpui::{AnyElement, App, Hsla, MouseButton, Window, div, prelude::*, px, svg};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToastTone {
@@ -50,8 +50,19 @@ pub fn infer_toast_tone(message: &str) -> Option<ToastTone> {
     }
 
     if [
-        "请先", "请填写", "请输入", "请至少", "只读", "禁止", "暂不支持", "尚未", "未找到", "暂无",
-        "已取消", "已停止", "已断开",
+        "请先",
+        "请填写",
+        "请输入",
+        "请至少",
+        "只读",
+        "禁止",
+        "暂不支持",
+        "尚未",
+        "未找到",
+        "暂无",
+        "已取消",
+        "已停止",
+        "已断开",
     ]
     .iter()
     .any(|prefix| trimmed.starts_with(prefix))
@@ -187,18 +198,48 @@ mod tests {
 
     #[test]
     fn classifies_success_warning_error_and_info() {
-        assert_eq!(infer_toast_tone("已保存数据库连接 prod"), Some(ToastTone::Success));
-        assert_eq!(infer_toast_tone("连接成功 · 8.0.32 (12 ms)"), Some(ToastTone::Success));
-        assert_eq!(infer_toast_tone("数据库列表已刷新"), Some(ToastTone::Success));
+        assert_eq!(
+            infer_toast_tone("已保存数据库连接 prod"),
+            Some(ToastTone::Success)
+        );
+        assert_eq!(
+            infer_toast_tone("连接成功 · 8.0.32 (12 ms)"),
+            Some(ToastTone::Success)
+        );
+        assert_eq!(
+            infer_toast_tone("数据库列表已刷新"),
+            Some(ToastTone::Success)
+        );
 
-        assert_eq!(infer_toast_tone("请先连接一个数据库"), Some(ToastTone::Warning));
-        assert_eq!(infer_toast_tone("只读模式下禁止执行写操作 SQL"), Some(ToastTone::Warning));
-        assert_eq!(infer_toast_tone("已断开数据库连接 prod"), Some(ToastTone::Warning));
-        assert_eq!(infer_toast_tone("已取消执行 SQL 脚本"), Some(ToastTone::Warning));
+        assert_eq!(
+            infer_toast_tone("请先连接一个数据库"),
+            Some(ToastTone::Warning)
+        );
+        assert_eq!(
+            infer_toast_tone("只读模式下禁止执行写操作 SQL"),
+            Some(ToastTone::Warning)
+        );
+        assert_eq!(
+            infer_toast_tone("已断开数据库连接 prod"),
+            Some(ToastTone::Warning)
+        );
+        assert_eq!(
+            infer_toast_tone("已取消执行 SQL 脚本"),
+            Some(ToastTone::Warning)
+        );
 
-        assert_eq!(infer_toast_tone("数据库连接失败: timeout"), Some(ToastTone::Error));
-        assert_eq!(infer_toast_tone("SQL 错误: syntax error"), Some(ToastTone::Error));
-        assert_eq!(infer_toast_tone("无效的数据库连接 JSON 格式"), Some(ToastTone::Error));
+        assert_eq!(
+            infer_toast_tone("数据库连接失败: timeout"),
+            Some(ToastTone::Error)
+        );
+        assert_eq!(
+            infer_toast_tone("SQL 错误: syntax error"),
+            Some(ToastTone::Error)
+        );
+        assert_eq!(
+            infer_toast_tone("无效的数据库连接 JSON 格式"),
+            Some(ToastTone::Error)
+        );
 
         assert_eq!(infer_toast_tone("提示：刷新后生效"), Some(ToastTone::Info));
     }

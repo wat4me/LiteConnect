@@ -334,7 +334,11 @@ pub async fn insert_row(
     let fq = format!("{}.{}", quote_pg_ident(schema), quote_pg_ident(tbl));
     let cols: Vec<String> = values.keys().map(|k| quote_pg_ident(k)).collect();
     let vals: Vec<String> = values.values().map(format_sql_value).collect();
-    let sql = format!("INSERT INTO {fq} ({}) VALUES ({})", cols.join(", "), vals.join(", "));
+    let sql = format!(
+        "INSERT INTO {fq} ({}) VALUES ({})",
+        cols.join(", "),
+        vals.join(", ")
+    );
     let done = sqlx::query(&sql)
         .execute(pool)
         .await
@@ -371,7 +375,11 @@ pub async fn update_row(
             }
         })
         .collect();
-    let sql = format!("UPDATE {fq} SET {} WHERE {}", sets.join(", "), preds.join(" AND "));
+    let sql = format!(
+        "UPDATE {fq} SET {} WHERE {}",
+        sets.join(", "),
+        preds.join(" AND ")
+    );
     let done = sqlx::query(&sql)
         .execute(pool)
         .await

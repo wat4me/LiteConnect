@@ -1,5 +1,3 @@
-use crate::ui::spx;
-use crate::ui::metrics;
 use crate::app::LiteConnectGpuiApp;
 use crate::inputs::InputId;
 use crate::theme::{
@@ -7,6 +5,8 @@ use crate::theme::{
     bg_secondary, bg_tertiary, border_color, border_subtle, danger, icon_muted, success,
     text_primary, text_secondary, warning,
 };
+use crate::ui::metrics;
+use crate::ui::spx;
 use gpui::{ClipboardItem, Context, SharedString, div, prelude::*, px, rgb, svg};
 
 #[derive(Debug, Clone)]

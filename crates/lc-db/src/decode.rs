@@ -48,18 +48,18 @@ fn decode_mysql_cell(row: &MySqlRow, idx: usize, type_name: &str) -> Value {
         "FLOAT" | "DOUBLE" => row
             .try_get::<f64, _>(idx)
             .map_or_else(|_| fallback_mysql_text(row, idx), |n| json!(n)),
-        "DATE" => row
-            .try_get::<NaiveDate, _>(idx)
-            .map_or_else(|_| fallback_mysql_text(row, idx), |d| Value::String(d.to_string())),
-        "TIME" => row
-            .try_get::<NaiveTime, _>(idx)
-            .map_or_else(|_| fallback_mysql_text(row, idx), |t| Value::String(t.to_string())),
-        "DATETIME" => row
-            .try_get::<NaiveDateTime, _>(idx)
-            .map_or_else(
-                |_| fallback_mysql_text(row, idx),
-                |dt| Value::String(dt.format("%Y-%m-%d %H:%M:%S%.f").to_string()),
-            ),
+        "DATE" => row.try_get::<NaiveDate, _>(idx).map_or_else(
+            |_| fallback_mysql_text(row, idx),
+            |d| Value::String(d.to_string()),
+        ),
+        "TIME" => row.try_get::<NaiveTime, _>(idx).map_or_else(
+            |_| fallback_mysql_text(row, idx),
+            |t| Value::String(t.to_string()),
+        ),
+        "DATETIME" => row.try_get::<NaiveDateTime, _>(idx).map_or_else(
+            |_| fallback_mysql_text(row, idx),
+            |dt| Value::String(dt.format("%Y-%m-%d %H:%M:%S%.f").to_string()),
+        ),
         "TIMESTAMP" => row
             .try_get::<DateTime<Utc>, _>(idx)
             .map(|dt| Value::String(dt.to_rfc3339()))
@@ -140,21 +140,22 @@ fn decode_pg_cell(row: &PgRow, idx: usize, type_name: &str) -> Value {
         "INT8" => row.try_get::<i64, _>(idx).map_or(Value::Null, Value::from),
         "FLOAT4" => row.try_get::<f32, _>(idx).map_or(Value::Null, |n| json!(n)),
         "FLOAT8" => row.try_get::<f64, _>(idx).map_or(Value::Null, |n| json!(n)),
-        "DATE" => row
-            .try_get::<NaiveDate, _>(idx)
-            .map_or_else(|_| fallback_pg_text(row, idx), |d| Value::String(d.to_string())),
-        "TIME" | "TIMETZ" => row
-            .try_get::<NaiveTime, _>(idx)
-            .map_or_else(|_| fallback_pg_text(row, idx), |t| Value::String(t.to_string())),
-        "TIMESTAMP" => row
-            .try_get::<NaiveDateTime, _>(idx)
-            .map_or_else(
-                |_| fallback_pg_text(row, idx),
-                |dt| Value::String(dt.format("%Y-%m-%d %H:%M:%S%.f").to_string()),
-            ),
-        "TIMESTAMPTZ" => row
-            .try_get::<DateTime<Utc>, _>(idx)
-            .map_or_else(|_| fallback_pg_text(row, idx), |dt| Value::String(dt.to_rfc3339())),
+        "DATE" => row.try_get::<NaiveDate, _>(idx).map_or_else(
+            |_| fallback_pg_text(row, idx),
+            |d| Value::String(d.to_string()),
+        ),
+        "TIME" | "TIMETZ" => row.try_get::<NaiveTime, _>(idx).map_or_else(
+            |_| fallback_pg_text(row, idx),
+            |t| Value::String(t.to_string()),
+        ),
+        "TIMESTAMP" => row.try_get::<NaiveDateTime, _>(idx).map_or_else(
+            |_| fallback_pg_text(row, idx),
+            |dt| Value::String(dt.format("%Y-%m-%d %H:%M:%S%.f").to_string()),
+        ),
+        "TIMESTAMPTZ" => row.try_get::<DateTime<Utc>, _>(idx).map_or_else(
+            |_| fallback_pg_text(row, idx),
+            |dt| Value::String(dt.to_rfc3339()),
+        ),
         "JSON" | "JSONB" => row
             .try_get::<Value, _>(idx)
             .unwrap_or_else(|_| fallback_pg_text(row, idx)),
@@ -207,7 +208,9 @@ const MAX_ORACLE_CLOB_BYTES: usize = 1024 * 1024;
 const MAX_ORACLE_BLOB_PREVIEW: usize = 64;
 
 /// Dynamically decodes an arbitrary slice of `oracledb::Row` into `(column_names, row_map)`.
-pub fn decode_oracle_rows(mut rows: Vec<oracledb::Row>) -> (Vec<String>, Vec<BTreeMap<String, Value>>) {
+pub fn decode_oracle_rows(
+    mut rows: Vec<oracledb::Row>,
+) -> (Vec<String>, Vec<BTreeMap<String, Value>>) {
     let Some(first) = rows.first() else {
         return (Vec::new(), Vec::new());
     };
@@ -294,7 +297,9 @@ fn decode_oracle_cell(
             .get::<Option<Vec<u8>>>(idx)
             .ok()
             .flatten()
-            .map_or(Value::Null, |b| Value::String(format!("0x{}", hex_preview(&b))));
+            .map_or(Value::Null, |b| {
+                Value::String(format!("0x{}", hex_preview(&b)))
+            });
     }
     if db_type == oracledb::DB_TYPE_CLOB || db_type == oracledb::DB_TYPE_NCLOB {
         return match row.take::<Option<oracledb::Lob>>(idx) {
@@ -417,7 +422,9 @@ fn fallback_oracle_text(row: &oracledb::Row, idx: usize) -> Value {
         return opt.map_or(Value::Null, Value::Bool);
     }
     if let Ok(opt) = row.get::<Option<Vec<u8>>>(idx) {
-        return opt.map_or(Value::Null, |b| Value::String(format!("0x{}", hex_preview(&b))));
+        return opt.map_or(Value::Null, |b| {
+            Value::String(format!("0x{}", hex_preview(&b)))
+        });
     }
     Value::Null
 }

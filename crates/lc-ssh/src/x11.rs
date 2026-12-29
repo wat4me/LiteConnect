@@ -475,7 +475,11 @@ pub async fn ensure_managed_x11(
                     stop_managed_x11();
                     let msg = format!(
                         "X11 服务安全校验失败：accepted {}",
-                        if wrong_ok { "invalid cookie" } else { "anonymous client" }
+                        if wrong_ok {
+                            "invalid cookie"
+                        } else {
+                            "anonymous client"
+                        }
                     );
                     set_start_failure(&msg);
                     return Err(msg);

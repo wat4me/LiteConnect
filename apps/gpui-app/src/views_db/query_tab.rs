@@ -1,4 +1,3 @@
-use crate::ui::spx;
 use super::{
     DbHistoryStatusFilter, DbOutputTab, DbQueryTabState, DbSavedQuery, engine_label,
     format_cell_value, now_ms, serialize_grid_csv, serialize_grid_json,
@@ -10,6 +9,7 @@ use crate::theme::{
     bg_secondary, bg_tertiary, border_color, border_subtle, danger, icon_muted, success,
     text_primary, text_secondary, warning,
 };
+use crate::ui::spx;
 use crate::ui::{IconButton, badge_pill, empty_state, metrics, pill_btn};
 use gpui::{ClipboardItem, Context, MouseButton, MouseDownEvent, div, prelude::*, px, svg};
 use serde_json::Value;
@@ -71,11 +71,7 @@ impl LiteConnectGpuiApp {
                                     .child(format!("{line_count} 行 · {char_count} 字符"))
                                     .child(engine_label(dialect))
                                     .when(tab.loading, |d| {
-                                        d.child(
-                                            div()
-                                                .text_color(accent())
-                                                .child("正在执行查询…"),
-                                        )
+                                        d.child(div().text_color(accent()).child("正在执行查询…"))
                                     }),
                             )
                             .child(
@@ -128,9 +124,7 @@ impl LiteConnectGpuiApp {
                             .h(px(if resizing { 2.0 } else { 1.0 }))
                             .w_full()
                             .bg(if resizing { accent() } else { border_color() })
-                            .group_hover("db-query-editor-resizer", |s| {
-                                s.h(px(2.0)).bg(accent())
-                            }),
+                            .group_hover("db-query-editor-resizer", |s| s.h(px(2.0)).bg(accent())),
                     )
             })
             .child(self.render_db_query_output(tab, cx))
@@ -208,7 +202,12 @@ impl LiteConnectGpuiApp {
                                 }
                                 cx.notify();
                             }))
-                            .child(svg().path("icons/stop.svg").size(spx(11.0)).text_color(accent_text()))
+                            .child(
+                                svg()
+                                    .path("icons/stop.svg")
+                                    .size(spx(11.0))
+                                    .text_color(accent_text()),
+                            )
                             .child("取消")
                             .into_any_element()
                     } else {
@@ -229,7 +228,12 @@ impl LiteConnectGpuiApp {
                                 this.execute_current_sql();
                                 cx.notify();
                             }))
-                            .child(svg().path("icons/play.svg").size(spx(11.0)).text_color(accent_text()))
+                            .child(
+                                svg()
+                                    .path("icons/play.svg")
+                                    .size(spx(11.0))
+                                    .text_color(accent_text()),
+                            )
                             .child("执行")
                             .into_any_element()
                     })
@@ -249,12 +253,11 @@ impl LiteConnectGpuiApp {
                             .flex()
                             .items_center()
                             .gap(spx(5.0))
-                            .child(
-                                div()
-                                    .size(spx(6.0))
-                                    .rounded(spx(99.0))
-                                    .bg(if alive { success() } else { text_secondary() }),
-                            )
+                            .child(div().size(spx(6.0)).rounded(spx(99.0)).bg(if alive {
+                                success()
+                            } else {
+                                text_secondary()
+                            }))
                             .child(
                                 div()
                                     .text_size(spx(11.5))
@@ -262,7 +265,12 @@ impl LiteConnectGpuiApp {
                                     .child(conn_name),
                             ),
                     )
-                    .child(div().text_size(spx(11.5)).text_color(text_secondary()).child("/"))
+                    .child(
+                        div()
+                            .text_size(spx(11.5))
+                            .text_color(text_secondary())
+                            .child("/"),
+                    )
                     .child(
                         div()
                             .id("db-q-db-picker-btn")
@@ -302,7 +310,12 @@ impl LiteConnectGpuiApp {
                                 cx.notify();
                             }))
                             .child(db_label)
-                            .child(svg().path("icons/chevron-down.svg").size(spx(10.0)).text_color(icon_muted())),
+                            .child(
+                                svg()
+                                    .path("icons/chevron-down.svg")
+                                    .size(spx(10.0))
+                                    .text_color(icon_muted()),
+                            ),
                     ),
             )
             .child(
@@ -355,27 +368,25 @@ impl LiteConnectGpuiApp {
                                     .text_color(text_secondary())
                                     .child("自动提交"),
                             )
-                            .child(
-                                pill_btn("db-q-tx-begin", "开启事务", false).on_click(
-                                    cx.listener(move |this, _, _, cx| {
-                                        if let Some(q) = this.db_ui.active_query_tab_mut()
-                                            && q.read_only
-                                        {
-                                            "只读模式下不可开启事务".clone_into(&mut this.status_line);
-                                            cx.notify();
-                                            return;
-                                        }
-                                        if let Some(live) = this.db_ui.live_sessions.get(&tx_cid) {
-                                            this.backend.begin_db_tx(
-                                                tab_id_tx.clone(),
-                                                live.session.session_id.clone(),
-                                                tx_db.clone(),
-                                            );
-                                        }
+                            .child(pill_btn("db-q-tx-begin", "开启事务", false).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    if let Some(q) = this.db_ui.active_query_tab_mut()
+                                        && q.read_only
+                                    {
+                                        "只读模式下不可开启事务".clone_into(&mut this.status_line);
                                         cx.notify();
-                                    }),
-                                ),
-                            )
+                                        return;
+                                    }
+                                    if let Some(live) = this.db_ui.live_sessions.get(&tx_cid) {
+                                        this.backend.begin_db_tx(
+                                            tab_id_tx.clone(),
+                                            live.session.session_id.clone(),
+                                            tx_db.clone(),
+                                        );
+                                    }
+                                    cx.notify();
+                                }),
+                            ))
                             .into_any_element()
                     })
                     .child(
@@ -461,16 +472,18 @@ impl LiteConnectGpuiApp {
     }
 
     pub(super) fn save_active_query_to_favorites(&mut self) {
-        let Some((sql, cid, db, title, existing_id)) = self.db_ui.active_tab().and_then(|t| match t {
-            super::DbTab::Query(q) => Some((
-                q.sql.trim().to_owned(),
-                q.connection_id.clone(),
-                q.database.clone().unwrap_or_default(),
-                q.title.clone(),
-                q.saved_query_id.clone(),
-            )),
-            super::DbTab::Data(_) => None,
-        }) else {
+        let Some((sql, cid, db, title, existing_id)) =
+            self.db_ui.active_tab().and_then(|t| match t {
+                super::DbTab::Query(q) => Some((
+                    q.sql.trim().to_owned(),
+                    q.connection_id.clone(),
+                    q.database.clone().unwrap_or_default(),
+                    q.title.clone(),
+                    q.saved_query_id.clone(),
+                )),
+                super::DbTab::Data(_) => None,
+            })
+        else {
             return;
         };
         if sql.is_empty() {
@@ -569,11 +582,13 @@ impl LiteConnectGpuiApp {
                             .flex_1()
                             .truncate()
                             .text_size(spx(11.0))
-                            .text_color(if tab.output_tab == DbOutputTab::Result && tab.error.is_some() {
-                                danger()
-                            } else {
-                                text_secondary()
-                            })
+                            .text_color(
+                                if tab.output_tab == DbOutputTab::Result && tab.error.is_some() {
+                                    danger()
+                                } else {
+                                    text_secondary()
+                                },
+                            )
                             .child(if tab.output_tab == DbOutputTab::History {
                                 format!("共 {history_count} 条执行记录")
                             } else {
@@ -591,62 +606,71 @@ impl LiteConnectGpuiApp {
                             .items_center()
                             .gap(spx(6.0))
                             .flex_shrink_0()
-                            .child(div().w(spx(180.0)).child(self.input_view(InputId::DbResultFilter)))
                             .child(
-                                pill_btn("db-q-copy-csv", "复制 CSV", false).on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        if let Some(super::DbTab::Query(q)) =
-                                            this.db_ui.active_tab()
-                                            && let Some(res) = &q.result
-                                        {
-                                            let idxs = q.visible_indices(res);
-                                            let csv =
-                                                serialize_grid_csv(&res.columns, &res.rows, &idxs);
-                                            cx.write_to_clipboard(ClipboardItem::new_string(csv));
-                                            "已复制 CSV".clone_into(&mut this.status_line);
-                                        }
-                                        cx.notify();
-                                    }),
-                                ),
+                                div()
+                                    .w(spx(180.0))
+                                    .child(self.input_view(InputId::DbResultFilter)),
                             )
-                            .child(
-                                pill_btn("db-q-exp-csv", "导出 CSV", false).on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        let payload = match this.db_ui.active_tab() {
-                                            Some(super::DbTab::Query(q)) => q.result.as_ref().map(|res| {
+                            .child(pill_btn("db-q-copy-csv", "复制 CSV", false).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    if let Some(super::DbTab::Query(q)) = this.db_ui.active_tab()
+                                        && let Some(res) = &q.result
+                                    {
+                                        let idxs = q.visible_indices(res);
+                                        let csv =
+                                            serialize_grid_csv(&res.columns, &res.rows, &idxs);
+                                        cx.write_to_clipboard(ClipboardItem::new_string(csv));
+                                        "已复制 CSV".clone_into(&mut this.status_line);
+                                    }
+                                    cx.notify();
+                                }),
+                            ))
+                            .child(pill_btn("db-q-exp-csv", "导出 CSV", false).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    let payload = match this.db_ui.active_tab() {
+                                        Some(super::DbTab::Query(q)) => {
+                                            q.result.as_ref().map(|res| {
                                                 let idxs = q.visible_indices(res);
                                                 (
                                                     "query-result.csv".to_owned(),
-                                                    serialize_grid_csv(&res.columns, &res.rows, &idxs),
+                                                    serialize_grid_csv(
+                                                        &res.columns,
+                                                        &res.rows,
+                                                        &idxs,
+                                                    ),
                                                 )
-                                            }),
-                                            _ => None,
-                                        };
-                                        if let Some((name, content)) = payload {
-                                            this.prompt_save_text_file(name, content, cx);
+                                            })
                                         }
-                                    }),
-                                ),
-                            )
-                            .child(
-                                pill_btn("db-q-exp-json", "导出 JSON", false).on_click(
-                                    cx.listener(|this, _, _, cx| {
-                                        let payload = match this.db_ui.active_tab() {
-                                            Some(super::DbTab::Query(q)) => q.result.as_ref().map(|res| {
+                                        _ => None,
+                                    };
+                                    if let Some((name, content)) = payload {
+                                        this.prompt_save_text_file(name, content, cx);
+                                    }
+                                }),
+                            ))
+                            .child(pill_btn("db-q-exp-json", "导出 JSON", false).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    let payload = match this.db_ui.active_tab() {
+                                        Some(super::DbTab::Query(q)) => {
+                                            q.result.as_ref().map(|res| {
                                                 let idxs = q.visible_indices(res);
                                                 (
                                                     "query-result.json".to_owned(),
-                                                    serialize_grid_json(&res.columns, &res.rows, &idxs),
+                                                    serialize_grid_json(
+                                                        &res.columns,
+                                                        &res.rows,
+                                                        &idxs,
+                                                    ),
                                                 )
-                                            }),
-                                            _ => None,
-                                        };
-                                        if let Some((name, content)) = payload {
-                                            this.prompt_save_text_file(name, content, cx);
+                                            })
                                         }
-                                    }),
-                                ),
-                            ),
+                                        _ => None,
+                                    };
+                                    if let Some((name, content)) = payload {
+                                        this.prompt_save_text_file(name, content, cx);
+                                    }
+                                }),
+                            )),
                     )
                 },
             );
@@ -703,28 +727,25 @@ impl LiteConnectGpuiApp {
         let _ = self;
         let visible = tab.visible_indices(res);
         let visible_len = visible.len();
-        let total_w = 44.0 + f32::from(u16::try_from(res.columns.len()).unwrap_or(u16::MAX)) * 160.0;
+        let total_w =
+            44.0 + f32::from(u16::try_from(res.columns.len()).unwrap_or(u16::MAX)) * 160.0;
         let scroll_handle = tab.grid_scroll.clone();
         let base_scroll = scroll_handle.0.borrow().base_handle.clone();
         let scroll_x = base_scroll.offset().x;
 
-        let mut hdr = div()
-            .flex()
-            .w(spx(total_w))
-            .ml(scroll_x)
-            .child(
-                div()
-                    .w(spx(44.0))
-                    .flex_shrink_0()
-                    .flex()
-                    .justify_end()
-                    .px(spx(8.0))
-                    .py(spx(6.0))
-                    .border_r_1()
-                    .border_color(border_subtle())
-                    .text_color(text_secondary())
-                    .child("#"),
-            );
+        let mut hdr = div().flex().w(spx(total_w)).ml(scroll_x).child(
+            div()
+                .w(spx(44.0))
+                .flex_shrink_0()
+                .flex()
+                .justify_end()
+                .px(spx(8.0))
+                .py(spx(6.0))
+                .border_r_1()
+                .border_color(border_subtle())
+                .text_color(text_secondary())
+                .child("#"),
+        );
         for (ci, col) in res.columns.iter().enumerate() {
             let sorted = tab.sort_col == Some(ci);
             let label = if sorted {
@@ -745,7 +766,11 @@ impl LiteConnectGpuiApp {
                     .py(spx(6.0))
                     .border_r_1()
                     .border_color(border_subtle())
-                    .bg(if sorted { bg_active_pill() } else { bg_secondary() })
+                    .bg(if sorted {
+                        bg_active_pill()
+                    } else {
+                        bg_secondary()
+                    })
                     .hover(|s| s.bg(bg_hover()))
                     .cursor_pointer()
                     .truncate()
@@ -820,7 +845,11 @@ impl LiteConnectGpuiApp {
                             .items_center()
                             .h(spx(28.0))
                             .w(spx(total_w))
-                            .bg(if di % 2 == 0 { bg_primary() } else { bg_panel() })
+                            .bg(if di % 2 == 0 {
+                                bg_primary()
+                            } else {
+                                bg_panel()
+                            })
                             .border_b_1()
                             .border_color(border_subtle())
                             .child(
@@ -902,7 +931,10 @@ impl LiteConnectGpuiApp {
                     "db-q-grid-vsb",
                     base_scroll.clone(),
                 ))
-                .child(crate::ui::horizontal_scrollbar("db-q-grid-hsb", base_scroll))
+                .child(crate::ui::horizontal_scrollbar(
+                    "db-q-grid-hsb",
+                    base_scroll,
+                ))
                 .into_any_element()
         };
 
@@ -969,12 +1001,20 @@ impl LiteConnectGpuiApp {
                     .px(spx(7.0))
                     .py(px(2.0))
                     .rounded(spx(4.0))
-                    .bg(if active { bg_active_pill() } else { bg_primary() })
+                    .bg(if active {
+                        bg_active_pill()
+                    } else {
+                        bg_primary()
+                    })
                     .border_1()
                     .border_color(if active { accent() } else { border_subtle() })
                     .cursor_pointer()
                     .text_size(spx(10.5))
-                    .text_color(if active { text_primary() } else { text_secondary() })
+                    .text_color(if active {
+                        text_primary()
+                    } else {
+                        text_secondary()
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.db_ui.history_status_filter = val;
                         cx.notify();
@@ -990,7 +1030,11 @@ impl LiteConnectGpuiApp {
                 .child(
                     pill_btn(
                         "db-hist-only-cur",
-                        if only_cur { "仅当前连接 ✓" } else { "全部连接" },
+                        if only_cur {
+                            "仅当前连接 ✓"
+                        } else {
+                            "全部连接"
+                        },
                         only_cur,
                     )
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -998,14 +1042,16 @@ impl LiteConnectGpuiApp {
                         cx.notify();
                     })),
                 )
-                .child(pill_btn("db-hist-clear", "清空", false).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.db_ui.query_history.clear();
-                        this.backend.save_db_query_history(&[]);
-                        "已清空查询历史".clone_into(&mut this.status_line);
-                        cx.notify();
-                    },
-                ))),
+                .child(
+                    pill_btn("db-hist-clear", "清空", false).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.db_ui.query_history.clear();
+                            this.backend.save_db_query_history(&[]);
+                            "已清空查询历史".clone_into(&mut this.status_line);
+                            cx.notify();
+                        },
+                    )),
+                ),
         );
 
         let mut list = div()
@@ -1182,7 +1228,11 @@ impl LiteConnectGpuiApp {
                     .px(spx(8.0))
                     .py(spx(5.0))
                     .rounded(spx(4.0))
-                    .bg(if active { bg_active_pill() } else { bg_primary() })
+                    .bg(if active {
+                        bg_active_pill()
+                    } else {
+                        bg_primary()
+                    })
                     .hover(|s| s.bg(bg_hover()))
                     .cursor_pointer()
                     .font_family(metrics::mono_font())
@@ -1351,16 +1401,14 @@ impl LiteConnectGpuiApp {
         let mut rows_row = div().flex().gap(spx(4.0));
         for n in [200usize, 500, 1000, 5000] {
             let active = tab.max_rows == n;
-            rows_row = rows_row.child(
-                pill_btn(("db-set-mr", n), format!("{n}"), active).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        if let Some(q) = this.db_ui.active_query_tab_mut() {
-                            q.max_rows = n;
-                        }
-                        cx.notify();
-                    },
-                )),
-            );
+            rows_row = rows_row.child(pill_btn(("db-set-mr", n), format!("{n}"), active).on_click(
+                cx.listener(move |this, _, _, cx| {
+                    if let Some(q) = this.db_ui.active_query_tab_mut() {
+                        q.max_rows = n;
+                    }
+                    cx.notify();
+                }),
+            ));
         }
         let mut to_row = div().flex().gap(spx(4.0));
         for secs in [15u64, 30, 60, 120] {
@@ -1421,10 +1469,18 @@ fn editor_size_btn(
         .px(spx(6.0))
         .py(px(1.0))
         .rounded(spx(3.0))
-        .bg(if active { bg_active_pill() } else { bg_secondary() })
+        .bg(if active {
+            bg_active_pill()
+        } else {
+            bg_secondary()
+        })
         .cursor_pointer()
         .text_size(spx(10.0))
-        .text_color(if active { text_primary() } else { text_secondary() })
+        .text_color(if active {
+            text_primary()
+        } else {
+            text_secondary()
+        })
         .on_click(cx.listener(move |this, _, _, cx| {
             if let Some(q) = this.db_ui.active_query_tab_mut() {
                 q.editor_height = target_h;
@@ -1451,7 +1507,11 @@ fn output_tab_pill(
         .border_color(if active { accent() } else { border_subtle() })
         .cursor_pointer()
         .text_size(spx(11.0))
-        .text_color(if active { accent_text() } else { text_secondary() })
+        .text_color(if active {
+            accent_text()
+        } else {
+            text_secondary()
+        })
         .on_click(cx.listener(move |this, _, _, cx| {
             if let Some(q) = this.db_ui.active_query_tab_mut() {
                 q.output_tab = target;

@@ -275,7 +275,9 @@ pub fn is_read_only_sql(sql: &str) -> bool {
     if stmts.is_empty() {
         return false;
     }
-    stmts.iter().all(|(_, stmt)| is_single_statement_read_only(stmt))
+    stmts
+        .iter()
+        .all(|(_, stmt)| is_single_statement_read_only(stmt))
 }
 
 fn sql_keywords(stmt: &str) -> Vec<String> {
@@ -368,15 +370,12 @@ fn is_single_statement_read_only(sql: &str) -> bool {
     };
     let has_select_into = first == "SELECT"
         && tokens.windows(2).any(|w| {
-            w[0] == "INTO"
-                || (w[0] == "FOR" && matches!(w[1].as_str(), "UPDATE" | "SHARE"))
+            w[0] == "INTO" || (w[0] == "FOR" && matches!(w[1].as_str(), "UPDATE" | "SHARE"))
         });
     match first {
         "SHOW" | "DESCRIBE" | "DESC" | "TABLE" | "VALUES" => true,
         "SELECT" => !has_select_into,
-        "EXPLAIN" => {
-            !tokens.iter().any(|t| t == "ANALYZE") && !has_mutating_keyword(&tokens[1..])
-        }
+        "EXPLAIN" => !tokens.iter().any(|t| t == "ANALYZE") && !has_mutating_keyword(&tokens[1..]),
         "WITH" => !has_mutating_keyword(&tokens[1..]),
         _ => false,
     }
@@ -551,10 +550,14 @@ mod tests {
         assert!(is_read_only_sql("  -- c\n  /* b */ SHOW TABLES"));
         assert!(is_read_only_sql("EXPLAIN SELECT 1"));
         assert!(is_read_only_sql("WITH cte AS (SELECT 1) SELECT * FROM cte"));
-        assert!(!is_read_only_sql("WITH cte AS (SELECT 1) DELETE FROM users"));
+        assert!(!is_read_only_sql(
+            "WITH cte AS (SELECT 1) DELETE FROM users"
+        ));
         assert!(!is_read_only_sql("SELECT 1; DELETE FROM users;"));
         assert!(!is_read_only_sql("EXPLAIN ANALYZE DELETE FROM users"));
-        assert!(!is_read_only_sql("SELECT * INTO OUTFILE '/tmp/x' FROM users"));
+        assert!(!is_read_only_sql(
+            "SELECT * INTO OUTFILE '/tmp/x' FROM users"
+        ));
         assert!(!is_read_only_sql("SELECT * FROM users FOR UPDATE"));
         assert!(!is_read_only_sql("UPDATE users SET a = 1"));
         assert!(!is_read_only_sql("INSERT INTO users VALUES (1)"));
@@ -570,10 +573,7 @@ mod tests {
             quote_sql_literal_for(DbEngine::Mysql, "\\' OR 1=1 -- "),
             r"'\\'' OR 1=1 -- '"
         );
-        assert_eq!(
-            quote_sql_literal_for(DbEngine::Mysql, "a\0b"),
-            r"'a\0b'"
-        );
+        assert_eq!(quote_sql_literal_for(DbEngine::Mysql, "a\0b"), r"'a\0b'");
         assert_eq!(quote_oracle_ident("EMP\"1"), "\"EMP\"\"1\"");
         assert_eq!(split_oracle_table("HR", "EMPLOYEES"), ("HR", "EMPLOYEES"));
         assert_eq!(split_oracle_table("HR", "SCOTT.EMP"), ("SCOTT", "EMP"));

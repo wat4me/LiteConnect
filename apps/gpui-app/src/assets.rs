@@ -401,9 +401,15 @@ mod tests {
         let s0 = EmbeddedAssets.load("icons/ctx-ring/0.svg");
         let s47 = EmbeddedAssets.load("icons/ctx-ring/47.svg");
         let s100 = EmbeddedAssets.load("icons/ctx-ring/100.svg");
-        assert!(matches!(s0, Ok(Some(ref b)) if b.starts_with(b"<svg") && !String::from_utf8_lossy(b).contains("<path")));
-        assert!(matches!(s47, Ok(Some(ref b)) if String::from_utf8_lossy(b).contains("A8.5 8.5 0 0 1")));
-        assert!(matches!(s100, Ok(Some(ref b)) if String::from_utf8_lossy(b).contains(r#"<circle cx="12" cy="12" r="8.5"/>"#)));
+        assert!(
+            matches!(s0, Ok(Some(ref b)) if b.starts_with(b"<svg") && !String::from_utf8_lossy(b).contains("<path"))
+        );
+        assert!(
+            matches!(s47, Ok(Some(ref b)) if String::from_utf8_lossy(b).contains("A8.5 8.5 0 0 1"))
+        );
+        assert!(
+            matches!(s100, Ok(Some(ref b)) if String::from_utf8_lossy(b).contains(r#"<circle cx="12" cy="12" r="8.5"/>"#))
+        );
     }
 }
 
@@ -411,9 +417,7 @@ pub const BUILTIN_MONO_FONTS: &[&str] = &["JetBrains Mono", "Fira Code"];
 
 pub fn embedded_fonts() -> Vec<Cow<'static, [u8]>> {
     vec![
-        Cow::Borrowed(include_bytes!(
-            "../assets/fonts/JetBrainsMono-Regular.ttf"
-        )),
+        Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf")),
         Cow::Borrowed(include_bytes!("../assets/fonts/JetBrainsMono-Bold.ttf")),
         Cow::Borrowed(include_bytes!("../assets/fonts/FiraCode-Regular.ttf")),
         Cow::Borrowed(include_bytes!("../assets/fonts/FiraCode-Bold.ttf")),

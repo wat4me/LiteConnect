@@ -212,14 +212,11 @@ impl GpuiBackend {
                 return;
             };
             let (x11_auto_start, x11_executable, global_keepalive) = {
-                let prefs = db
-                    .lock()
-                    .ok()
-                    .and_then(|d| {
-                        d.get_singleton::<serde_json::Value>(lc_store::Singletons::SETTINGS)
-                            .ok()
-                            .flatten()
-                    });
+                let prefs = db.lock().ok().and_then(|d| {
+                    d.get_singleton::<serde_json::Value>(lc_store::Singletons::SETTINGS)
+                        .ok()
+                        .flatten()
+                });
                 let auto = prefs
                     .as_ref()
                     .and_then(|v| {
@@ -1066,11 +1063,13 @@ impl GpuiBackend {
                             continue;
                         }
                         let path = item.path();
-                        let Some(name) = path.file_name().and_then(|n| n.to_str()).map(str::to_owned)
+                        let Some(name) =
+                            path.file_name().and_then(|n| n.to_str()).map(str::to_owned)
                         else {
                             continue;
                         };
-                        let remote_target = format!("{}/{}", cur_remote.trim_end_matches('/'), name);
+                        let remote_target =
+                            format!("{}/{}", cur_remote.trim_end_matches('/'), name);
                         if ft.is_dir() {
                             dirs.push(remote_target.clone());
                             stack.push((path, remote_target));
@@ -1111,8 +1110,7 @@ impl GpuiBackend {
                         local_path: path.display().to_string(),
                     });
                     let (cancel, _guard) = transfers_c.register(transfer_id.clone());
-                    let sink: Arc<dyn TransferEventSink> =
-                        Arc::new(GpuiTransferSink { tx: tx_c });
+                    let sink: Arc<dyn TransferEventSink> = Arc::new(GpuiTransferSink { tx: tx_c });
                     sftp_c
                         .pipelined_upload(
                             &transfer_id,
@@ -1579,10 +1577,7 @@ async fn run_connect(
     }
 }
 
-pub fn resolve_download_dest(
-    dest: &std::path::Path,
-    strategy: &str,
-) -> Option<std::path::PathBuf> {
+pub fn resolve_download_dest(dest: &std::path::Path, strategy: &str) -> Option<std::path::PathBuf> {
     if !dest.exists() {
         return Some(dest.to_path_buf());
     }
@@ -1590,10 +1585,7 @@ pub fn resolve_download_dest(
         "skip" => None,
         "rename" => {
             let parent = dest.parent().unwrap_or_else(|| std::path::Path::new("."));
-            let stem = dest
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("file");
+            let stem = dest.file_stem().and_then(|s| s.to_str()).unwrap_or("file");
             let ext = dest.extension().and_then(|e| e.to_str());
             for n in 1..=9999u32 {
                 let candidate_name = match ext {
@@ -1679,10 +1671,8 @@ mod tests {
                 let _ = std::fs::remove_dir_all(&self.0);
             }
         }
-        let dir_path = std::env::temp_dir().join(format!(
-            "lc-sftp-conflict-test-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let dir_path =
+            std::env::temp_dir().join(format!("lc-sftp-conflict-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir_path)?;
         let dir = TempDir(dir_path);
         let target = dir.0.join("report.txt");

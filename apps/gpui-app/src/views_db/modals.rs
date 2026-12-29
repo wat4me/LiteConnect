@@ -1,4 +1,3 @@
-use crate::ui::spx;
 use super::{
     DbCellContextMenu, DbConfirmDropModal, DbCreateDbModal, DbDangerousSqlModal, DbModalTab,
     DbNavContextMenu, DbTablePanel, DropTargetKind, engine_label, is_system_database,
@@ -9,6 +8,7 @@ use crate::theme::{
     accent, accent_text, bg_active_pill, bg_hover, bg_panel, bg_primary, bg_secondary,
     border_color, border_subtle, danger, icon_muted, success, text_primary, text_secondary,
 };
+use crate::ui::spx;
 use crate::ui::{
     Button, ButtonVariant, context_menu, form_field, menu_container, menu_divider, menu_header,
     menu_item, metrics, modal_backdrop, modal_card, modal_footer,
@@ -53,17 +53,15 @@ impl LiteConnectGpuiApp {
                     .h(spx(30.0))
                     .rounded(spx(metrics::RADIUS))
                     .border_1()
-                    .border_color(if active {
-                        accent()
-                    } else {
-                        border_subtle()
-                    })
+                    .border_color(if active { accent() } else { border_subtle() })
                     .bg(if active {
                         bg_active_pill()
                     } else {
                         bg_primary()
                     })
-                    .when(!is_editing, |d| d.cursor_pointer().hover(|s| s.bg(bg_hover())))
+                    .when(!is_editing, |d| {
+                        d.cursor_pointer().hover(|s| s.bg(bg_hover()))
+                    })
                     .when(is_editing && !active, |d| d.opacity(0.45))
                     .text_size(spx(12.0))
                     .text_color(if active {
@@ -141,7 +139,11 @@ impl LiteConnectGpuiApp {
                     .min_w_0()
                     .gap(spx(6.0))
                     .child(stacked_field("数据库类型", "", eng_row))
-                    .child(stacked_field("连接名称", "", self.input_view(InputId::DbModalName))),
+                    .child(stacked_field(
+                        "连接名称",
+                        "",
+                        self.input_view(InputId::DbModalName),
+                    )),
             );
 
         let mut tab_bar = div()
@@ -263,26 +265,16 @@ impl LiteConnectGpuiApp {
                         div()
                             .flex()
                             .gap(spx(10.0))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(stacked_field(
-                                        "主机",
-                                        host_hint,
-                                        self.input_view(InputId::DbModalHost),
-                                    )),
-                            )
-                            .child(
-                                div()
-                                    .w(spx(110.0))
-                                    .flex_shrink_0()
-                                    .child(stacked_field(
-                                        "端口",
-                                        "",
-                                        self.input_view(InputId::DbModalPort),
-                                    )),
-                            ),
+                            .child(div().flex_1().min_w_0().child(stacked_field(
+                                "主机",
+                                host_hint,
+                                self.input_view(InputId::DbModalHost),
+                            )))
+                            .child(div().w(spx(110.0)).flex_shrink_0().child(stacked_field(
+                                "端口",
+                                "",
+                                self.input_view(InputId::DbModalPort),
+                            ))),
                     )
                     .child(stacked_field(
                         db_opt_label,
@@ -336,11 +328,7 @@ impl LiteConnectGpuiApp {
                                         this.db_ui.modal.show_password =
                                             !this.db_ui.modal.show_password;
                                         let masked = !this.db_ui.modal.show_password;
-                                        this.set_input_masked(
-                                            InputId::DbModalPassword,
-                                            masked,
-                                            cx,
-                                        );
+                                        this.set_input_masked(InputId::DbModalPassword, masked, cx);
                                         cx.notify();
                                     }))
                                     .child(if show_pw { "隐藏" } else { "显示" }),
@@ -380,11 +368,7 @@ impl LiteConnectGpuiApp {
                     bg_primary()
                 })
                 .border_1()
-                .border_color(if is_direct {
-                    accent()
-                } else {
-                    border_subtle()
-                })
+                .border_color(if is_direct { accent() } else { border_subtle() })
                 .cursor_pointer()
                 .hover(|s| s.bg(bg_hover()))
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -409,10 +393,7 @@ impl LiteConnectGpuiApp {
             }
             let summary = format!(
                 "{} · {}@{}:{}",
-                conn.profile.name,
-                conn.profile.username,
-                conn.profile.host,
-                conn.profile.port
+                conn.profile.name, conn.profile.username, conn.profile.host, conn.profile.port
             );
             list = list.child(
                 div()
@@ -628,8 +609,7 @@ impl LiteConnectGpuiApp {
     pub(crate) fn apply_db_modal_url_import(&mut self, cx: &mut Context<Self>) {
         let raw = self.db_ui.modal.url_import.trim().to_owned();
         if raw.is_empty() {
-            self.db_ui.modal.url_import_hint =
-                Some(("请先粘贴数据库连接 URL".to_owned(), false));
+            self.db_ui.modal.url_import_hint = Some(("请先粘贴数据库连接 URL".to_owned(), false));
             cx.notify();
             return;
         }
@@ -675,9 +655,10 @@ impl LiteConnectGpuiApp {
         if !host.trim().is_empty() {
             self.db_ui.modal.host = host.trim().to_owned();
         }
-        self.db_ui.modal.port = port
-            .filter(|p| !p.trim().is_empty())
-            .map_or_else(|| engine.default_port().to_string(), |p| p.trim().to_owned());
+        self.db_ui.modal.port = port.filter(|p| !p.trim().is_empty()).map_or_else(
+            || engine.default_port().to_string(),
+            |p| p.trim().to_owned(),
+        );
         if !path.trim().is_empty() {
             self.db_ui.modal.database = path.trim().to_owned();
         }
@@ -695,7 +676,11 @@ impl LiteConnectGpuiApp {
 
     fn render_db_modal_footer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let testing = self.db_ui.modal.testing;
-        let test_label = if testing { "测试中…" } else { "测试连接" };
+        let test_label = if testing {
+            "测试中…"
+        } else {
+            "测试连接"
+        };
         modal_footer()
             .child(
                 Button::new("db-modal-test", test_label)
@@ -753,7 +738,11 @@ impl LiteConnectGpuiApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let _ = self;
-        let title = format!("在 {} 新建数据库 ({})", m.connection_name, engine_label(m.engine));
+        let title = format!(
+            "在 {} 新建数据库 ({})",
+            m.connection_name,
+            engine_label(m.engine)
+        );
         modal_backdrop("db-create-db-backdrop").child(
             modal_card(
                 "db-create-db-card",
@@ -765,7 +754,10 @@ impl LiteConnectGpuiApp {
                     cx.notify();
                 }),
             )
-            .child(form_field("数据库名称", self.input_view(InputId::DbCreateDbName)))
+            .child(form_field(
+                "数据库名称",
+                self.input_view(InputId::DbCreateDbName),
+            ))
             .child(
                 modal_footer().child(div()).child(
                     div()
@@ -812,12 +804,9 @@ impl LiteConnectGpuiApp {
                     cx.notify();
                 }),
             )
-            .child(
-                div()
-                    .text_size(spx(12.5))
-                    .text_color(danger())
-                    .child("检测到 DROP / TRUNCATE / ALTER 或无 WHERE 的 DELETE/UPDATE 语句，是否继续执行？"),
-            )
+            .child(div().text_size(spx(12.5)).text_color(danger()).child(
+                "检测到 DROP / TRUNCATE / ALTER 或无 WHERE 的 DELETE/UPDATE 语句，是否继续执行？",
+            ))
             .child(
                 div()
                     .p(spx(8.0))
@@ -1130,8 +1119,8 @@ impl LiteConnectGpuiApp {
             } => {
                 let engine = self.db_ui.dialect_of(connection_id);
                 let protected = is_system_database(engine, database);
-                let is_def =
-                    self.db_ui.default_query_db_of(connection_id).as_deref() == Some(database.as_str());
+                let is_def = self.db_ui.default_query_db_of(connection_id).as_deref()
+                    == Some(database.as_str());
                 let cid_q = connection_id.clone();
                 let cid_imp = connection_id.clone();
                 let cid_reload = connection_id.clone();
@@ -1247,7 +1236,9 @@ impl LiteConnectGpuiApp {
                             this.db_ui.drop_confirm_modal = Some(DbConfirmDropModal {
                                 connection_id: cid_drop.clone(),
                                 label: format!("数据库 {db_drop}"),
-                                detail: format!("此操作不可撤销，将永久删除数据库 {db_drop} 及其全部数据！"),
+                                detail: format!(
+                                    "此操作不可撤销，将永久删除数据库 {db_drop} 及其全部数据！"
+                                ),
                                 target: DropTargetKind::Database {
                                     database: db_drop.clone(),
                                 },
@@ -1281,13 +1272,17 @@ impl LiteConnectGpuiApp {
                         let (s, t) = split_pg_table(&table.name);
                         let qs = lc_db::sql_util::quote_sql_literal_for(engine, s);
                         let qt = lc_db::sql_util::quote_sql_literal_for(engine, t);
-                        format!("SELECT column_name, data_type, is_nullable FROM information_schema.columns WHERE table_schema = {qs} AND table_name = {qt};")
+                        format!(
+                            "SELECT column_name, data_type, is_nullable FROM information_schema.columns WHERE table_schema = {qs} AND table_name = {qt};"
+                        )
                     }
                     DbEngine::Oracle => {
                         let (s, t) = lc_db::sql_util::split_oracle_table(database, &table.name);
                         let qs = lc_db::sql_util::quote_sql_literal_for(engine, s);
                         let qt = lc_db::sql_util::quote_sql_literal_for(engine, t);
-                        format!("SELECT column_name, data_type, nullable FROM all_tab_columns WHERE owner = {qs} AND table_name = {qt} ORDER BY column_id;")
+                        format!(
+                            "SELECT column_name, data_type, nullable FROM all_tab_columns WHERE owner = {qs} AND table_name = {qt} ORDER BY column_id;"
+                        )
                     }
                 };
                 let cid_d = connection_id.clone();
@@ -1508,7 +1503,11 @@ impl LiteConnectGpuiApp {
         let vne = val_str.clone();
 
         let card = menu_container("db-cell-ctx-card", 220.0, viewport)
-            .child(menu_header(format!("{} = {}", menu.column, truncate_str(&val_str, 24))))
+            .child(menu_header(format!(
+                "{} = {}",
+                menu.column,
+                truncate_str(&val_str, 24)
+            )))
             .child(menu_item(
                 "db-cc-copy",
                 "icons/copy.svg",
@@ -1525,7 +1524,11 @@ impl LiteConnectGpuiApp {
             .child(menu_item(
                 "db-cc-eq",
                 "icons/search.svg",
-                if is_null { "筛选: IS NULL" } else { "筛选: 等于此值 (=)" },
+                if is_null {
+                    "筛选: IS NULL"
+                } else {
+                    "筛选: 等于此值 (=)"
+                },
                 false,
                 cx.listener(move |this, _, _, cx| {
                     this.db_ui.cell_menu = None;
@@ -1549,7 +1552,11 @@ impl LiteConnectGpuiApp {
             .child(menu_item(
                 "db-cc-ne",
                 "icons/search.svg",
-                if is_null { "筛选: IS NOT NULL" } else { "筛选: 不等于此值 (!=)" },
+                if is_null {
+                    "筛选: IS NOT NULL"
+                } else {
+                    "筛选: 不等于此值 (!=)"
+                },
                 false,
                 cx.listener(move |this, _, _, cx| {
                     this.db_ui.cell_menu = None;
@@ -1631,23 +1638,27 @@ fn apply_quick_filter(app: &mut LiteConnectGpuiApp, tab_id: &str, filter: DbColu
 
 fn qualify_table(engine: DbEngine, database: &str, table: &str) -> String {
     match engine {
-        DbEngine::Mysql => format!("{}.{}", quote_mysql_ident(database), quote_mysql_ident(table)),
+        DbEngine::Mysql => format!(
+            "{}.{}",
+            quote_mysql_ident(database),
+            quote_mysql_ident(table)
+        ),
         DbEngine::Postgres => {
             let (schema, tbl) = split_pg_table(table);
             format!("{}.{}", quote_pg_ident(schema), quote_pg_ident(tbl))
         }
         DbEngine::Oracle => {
             let (owner, tbl) = lc_db::sql_util::split_oracle_table(database, table);
-            format!("{}.{}", lc_db::sql_util::quote_oracle_ident(owner), lc_db::sql_util::quote_oracle_ident(tbl))
+            format!(
+                "{}.{}",
+                lc_db::sql_util::quote_oracle_ident(owner),
+                lc_db::sql_util::quote_oracle_ident(tbl)
+            )
         }
     }
 }
 
-fn stacked_field(
-    label: &'static str,
-    hint: &'static str,
-    control: impl IntoElement,
-) -> gpui::Div {
+fn stacked_field(label: &'static str, hint: &'static str, control: impl IntoElement) -> gpui::Div {
     div()
         .flex()
         .flex_col()

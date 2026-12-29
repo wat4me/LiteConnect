@@ -1,8 +1,8 @@
-use crate::ui::spx;
 use crate::app::LiteConnectGpuiApp;
 use crate::inputs::InputId;
 use crate::theme::*;
 use crate::ui::metrics;
+use crate::ui::spx;
 use crate::views_connections::conn_matches_query;
 use gpui::{Context, MouseButton, Pixels, ScrollHandle, Window, div, prelude::*, px, svg};
 use lc_protocol::SessionId;

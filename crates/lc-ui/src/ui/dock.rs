@@ -306,11 +306,22 @@ mod tests {
     #[test]
     fn move_tool_reorders_and_switches_edges() {
         let mut layout = WorkspaceDockLayout::default();
-        layout.move_tool(WorkspaceTool::Docker, WorkspaceEdge::Left, Some(WorkspaceTool::Ai));
-        assert_eq!(layout.tools_on(WorkspaceEdge::Left)[0], WorkspaceTool::Docker);
+        layout.move_tool(
+            WorkspaceTool::Docker,
+            WorkspaceEdge::Left,
+            Some(WorkspaceTool::Ai),
+        );
+        assert_eq!(
+            layout.tools_on(WorkspaceEdge::Left)[0],
+            WorkspaceTool::Docker
+        );
 
         layout.move_tool(WorkspaceTool::Ai, WorkspaceEdge::Right, None);
-        layout.move_tool(WorkspaceTool::Monitor, WorkspaceEdge::Right, Some(WorkspaceTool::Ai));
+        layout.move_tool(
+            WorkspaceTool::Monitor,
+            WorkspaceEdge::Right,
+            Some(WorkspaceTool::Ai),
+        );
         assert_eq!(
             layout.tools_on(WorkspaceEdge::Right),
             vec![WorkspaceTool::Monitor, WorkspaceTool::Ai]

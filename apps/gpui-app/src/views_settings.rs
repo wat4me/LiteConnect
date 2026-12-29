@@ -1,4 +1,3 @@
-use crate::ui::spx;
 use crate::app::{AppMode, LiteConnectGpuiApp};
 use crate::inputs::InputId;
 use crate::theme::{
@@ -7,6 +6,7 @@ use crate::theme::{
     success, text_primary, text_secondary,
 };
 use crate::ui::metrics;
+use crate::ui::spx;
 use gpui::{Context, PathPromptOptions, SharedString, div, prelude::*, px, rgb, svg};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -359,7 +359,12 @@ impl LiteConnectGpuiApp {
         let scale_pct = metrics::ui_scale_percent(self.prefs.ui_scale);
         let at_min_scale = scale_pct <= metrics::ui_scale_percent(metrics::UI_SCALE_MIN);
         let at_max_scale = scale_pct >= metrics::ui_scale_percent(metrics::UI_SCALE_MAX);
-        let mut scale_controls = div().flex().flex_wrap().items_center().gap(spx(6.0)).justify_end();
+        let mut scale_controls = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(spx(6.0))
+            .justify_end();
         for (pi, &(preset_scale, preset_label)) in metrics::UI_SCALE_PRESETS.iter().enumerate() {
             let preset_pct = metrics::ui_scale_percent(preset_scale);
             let active = scale_pct == preset_pct;
@@ -1358,19 +1363,14 @@ impl LiteConnectGpuiApp {
     fn render_settings_network(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let ka_entity = cx.entity().downgrade();
         let ka_control = crate::ui::segmented_control(
-            [
-                (0u32, "关闭"),
-                (15, "15s"),
-                (30, "30s"),
-                (60, "60s"),
-            ]
-            .into_iter()
-            .map(|(secs, label)| crate::ui::SegmentedOption {
-                id: format!("net-ka-{secs}").into(),
-                label: label.into(),
-                value: secs,
-            })
-            .collect(),
+            [(0u32, "关闭"), (15, "15s"), (30, "30s"), (60, "60s")]
+                .into_iter()
+                .map(|(secs, label)| crate::ui::SegmentedOption {
+                    id: format!("net-ka-{secs}").into(),
+                    label: label.into(),
+                    value: secs,
+                })
+                .collect(),
             &self.prefs.keepalive_secs,
             move |secs, _, cx| {
                 let _ = ka_entity.update(cx, |app, cx| {
@@ -1494,8 +1494,16 @@ impl LiteConnectGpuiApp {
                                     .child("X11 图形转发"),
                             )
                             .child(crate::ui::badge_pill(
-                                if x11_found { "已就绪" } else { "未检测到" },
-                                if x11_found { success() } else { text_secondary() },
+                                if x11_found {
+                                    "已就绪"
+                                } else {
+                                    "未检测到"
+                                },
+                                if x11_found {
+                                    success()
+                                } else {
+                                    text_secondary()
+                                },
                             )),
                     )
                     .child(
@@ -2080,10 +2088,13 @@ impl LiteConnectGpuiApp {
             .items_center()
             .justify_center()
             .bg(gpui::rgba(0x0c0a_08a0))
-            .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| {
-                this.show_shortcuts = false;
-                cx.notify();
-            }))
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.show_shortcuts = false;
+                    cx.notify();
+                }),
+            )
             .child(
                 div()
                     .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -2278,11 +2289,14 @@ impl LiteConnectGpuiApp {
             .justify_center()
             .pt(spx(90.0))
             .bg(gpui::rgba(0x0c0a_0890))
-            .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, window, cx| {
-                this.jump_open = false;
-                this.blur_inputs(window, cx);
-                cx.notify();
-            }))
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.jump_open = false;
+                    this.blur_inputs(window, cx);
+                    cx.notify();
+                }),
+            )
             .child(
                 div()
                     .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -2302,11 +2316,7 @@ impl LiteConnectGpuiApp {
     }
 }
 
-fn setting_row(
-    title: &'static str,
-    desc: &'static str,
-    control: impl IntoElement,
-) -> gpui::Div {
+fn setting_row(title: &'static str, desc: &'static str, control: impl IntoElement) -> gpui::Div {
     div()
         .flex()
         .items_center()

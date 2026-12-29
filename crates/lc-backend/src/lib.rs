@@ -249,7 +249,7 @@ pub enum SftpLoadSource {
     Follow,
 }
 
-#[derive(Debug,Clone)]
+#[derive(Debug, Clone)]
 pub enum PaneRequest {
     Split(SessionId),
     Reconnect(SessionId),
@@ -576,7 +576,8 @@ pub struct GpuiBackend {
     pub ssh: SessionRegistry,
     pub docker: DockerService,
     pub db_manager: DatabaseManager,
-    pub db_script_cancels: Arc<Mutex<std::collections::HashMap<String, tokio_util::sync::CancellationToken>>>,
+    pub db_script_cancels:
+        Arc<Mutex<std::collections::HashMap<String, tokio_util::sync::CancellationToken>>>,
     pub monitor: MonitorService,
     pub transfers: TransferTracker,
     pub ai_client: HttpAiClient,

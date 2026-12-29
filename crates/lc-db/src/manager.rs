@@ -115,12 +115,14 @@ impl DatabaseManager {
                         ver
                     })
             }
-            DbEngine::Oracle => oracle::connect_pool(cfg, host_override)
-                .await
-                .map(|(pool, ver)| {
-                    drop(tokio::task::spawn_blocking(move || drop(pool)));
-                    ver
-                }),
+            DbEngine::Oracle => {
+                oracle::connect_pool(cfg, host_override)
+                    .await
+                    .map(|(pool, ver)| {
+                        drop(tokio::task::spawn_blocking(move || drop(pool)));
+                        ver
+                    })
+            }
         };
 
         let via_tunnel = tunnel.is_some();
@@ -304,10 +306,9 @@ impl DatabaseManager {
             EnginePool::Oracle(pool) => {
                 let pool = Arc::clone(pool);
                 let db = database.map(str::to_owned);
-                let conn = oracle::run_blocking(move || {
-                    oracle::acquire_script_conn(&pool, db.as_deref())
-                })
-                .await?;
+                let conn =
+                    oracle::run_blocking(move || oracle::acquire_script_conn(&pool, db.as_deref()))
+                        .await?;
                 TxConn::Oracle(Arc::new(Mutex::new(conn)))
             }
         };
@@ -473,12 +474,10 @@ impl DatabaseManager {
                 postgres::list_table_infos(&pool).await
             }
             EnginePool::Oracle(pool) => {
-                let owner = database
-                    .filter(|s| !s.trim().is_empty())
-                    .map_or_else(
-                        || record.config.username.trim().to_ascii_uppercase(),
-                        str::to_owned,
-                    );
+                let owner = database.filter(|s| !s.trim().is_empty()).map_or_else(
+                    || record.config.username.trim().to_ascii_uppercase(),
+                    str::to_owned,
+                );
                 oracle::list_table_infos(pool, &owner).await
             }
         }
@@ -587,7 +586,11 @@ impl DatabaseManager {
 
         let timeout =
             Duration::from_millis(options.timeout_ms.unwrap_or(30_000).clamp(1_000, 300_000));
-        let active_tx_id = options.tx_id.as_deref().filter(|s| !s.is_empty()).map(str::to_owned);
+        let active_tx_id = options
+            .tx_id
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
         let fut = async {
             if let Some(ref tx_id) = active_tx_id {
                 let tx_arc = {
@@ -861,10 +864,9 @@ impl DatabaseManager {
             EnginePool::Oracle(pool) => {
                 let pool = Arc::clone(pool);
                 let db = database.map(str::to_owned);
-                let conn = oracle::run_blocking(move || {
-                    oracle::acquire_script_conn(&pool, db.as_deref())
-                })
-                .await?;
+                let conn =
+                    oracle::run_blocking(move || oracle::acquire_script_conn(&pool, db.as_deref()))
+                        .await?;
                 let conn = Arc::new(Mutex::new(conn));
                 for (line, raw_stmt) in stmts {
                     if cancel.is_cancelled() {

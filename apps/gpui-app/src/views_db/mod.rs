@@ -3,7 +3,6 @@ mod nav;
 mod query_tab;
 mod table_tab;
 
-use crate::ui::spx;
 use crate::app::LiteConnectGpuiApp;
 use crate::backend::UiEvent;
 use crate::inputs::InputId;
@@ -12,6 +11,7 @@ use crate::theme::{
     border_color, border_subtle, danger, icon_muted, success, text_primary, text_secondary,
     warning,
 };
+use crate::ui::spx;
 use crate::ui::{IconButton, make_tooltip, metrics, pill_btn};
 use gpui::{Context, Window, div, prelude::*, px, svg};
 use lc_db::{
@@ -436,10 +436,7 @@ impl DbWorkbenchState {
                         .unwrap_or_default()
                         .to_owned(),
                     sql: v.get("sql")?.as_str()?.to_owned(),
-                    database: v
-                        .get("database")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned),
+                    database: v.get("database").and_then(Value::as_str).map(str::to_owned),
                     status,
                     duration_ms: v.get("durationMs").and_then(Value::as_u64).unwrap_or(0),
                     rows: usize::try_from(v.get("rows").and_then(Value::as_u64).unwrap_or(0))
@@ -805,7 +802,8 @@ impl LiteConnectGpuiApp {
                 }
             }
             UiEvent::DbBrowseLoaded { tab_id, result } => {
-                if let Some(DbTab::Data(tab)) = self.db_ui.tabs.iter_mut().find(|t| t.id() == tab_id)
+                if let Some(DbTab::Data(tab)) =
+                    self.db_ui.tabs.iter_mut().find(|t| t.id() == tab_id)
                 {
                     tab.loading = false;
                     tab.error = None;
@@ -825,7 +823,8 @@ impl LiteConnectGpuiApp {
                 }
             }
             UiEvent::DbBrowseFailed { tab_id, error } => {
-                if let Some(DbTab::Data(tab)) = self.db_ui.tabs.iter_mut().find(|t| t.id() == tab_id)
+                if let Some(DbTab::Data(tab)) =
+                    self.db_ui.tabs.iter_mut().find(|t| t.id() == tab_id)
                 {
                     tab.loading = false;
                     tab.error = Some(error);
@@ -837,7 +836,8 @@ impl LiteConnectGpuiApp {
                 indexes,
                 ddl,
             } => {
-                if let Some(DbTab::Data(tab)) = self.db_ui.tabs.iter_mut().find(|t| t.id() == tab_id)
+                if let Some(DbTab::Data(tab)) =
+                    self.db_ui.tabs.iter_mut().find(|t| t.id() == tab_id)
                 {
                     tab.pk_columns = columns
                         .iter()
@@ -883,7 +883,8 @@ impl LiteConnectGpuiApp {
                 error,
                 reload,
             } => {
-                if let Some(DbTab::Data(tab)) = self.db_ui.tabs.iter_mut().find(|t| t.id() == tab_id)
+                if let Some(DbTab::Data(tab)) =
+                    self.db_ui.tabs.iter_mut().find(|t| t.id() == tab_id)
                 {
                     tab.saving = false;
                     if let Some(err) = &error {
@@ -912,7 +913,8 @@ impl LiteConnectGpuiApp {
                 if let Some(live) = self.db_ui.live_sessions.get(&connection_id) {
                     let sid = live.session.session_id.clone();
                     if reload_databases {
-                        self.backend.refresh_db_databases(connection_id.clone(), sid.clone());
+                        self.backend
+                            .refresh_db_databases(connection_id.clone(), sid.clone());
                     }
                     if let Some(db) = reload_tables_db {
                         self.backend.load_db_tables(connection_id, sid, db);
@@ -924,7 +926,8 @@ impl LiteConnectGpuiApp {
                 state,
                 text,
             } => {
-                if state != "running" && self.db_ui.script_job_id.as_deref() == Some(job_id.as_str())
+                if state != "running"
+                    && self.db_ui.script_job_id.as_deref() == Some(job_id.as_str())
                 {
                     self.db_ui.script_job_id = None;
                 } else if state == "running" {
@@ -996,10 +999,8 @@ impl LiteConnectGpuiApp {
                     result.row_count
                 } else {
                     let affected = result.affected_rows.unwrap_or(0);
-                    self.status_line = format!(
-                        "执行成功 · 影响 {affected} 行 · {} ms",
-                        result.duration_ms
-                    );
+                    self.status_line =
+                        format!("执行成功 · 影响 {affected} 行 · {} ms", result.duration_ms);
                     usize::try_from(affected).unwrap_or(0)
                 };
                 self.record_db_history(
@@ -1081,7 +1082,9 @@ impl LiteConnectGpuiApp {
         }
         self.db_ui.connecting_ids.remove(connection_id);
         self.db_ui.expanded_conn_ids.remove(connection_id);
-        self.db_ui.tabs.retain(|t| t.connection_id() != connection_id);
+        self.db_ui
+            .tabs
+            .retain(|t| t.connection_id() != connection_id);
         if self.db_ui.focused_connection_id.as_deref() == Some(connection_id) {
             self.db_ui.focused_connection_id = self.db_ui.live_sessions.keys().next().cloned();
         }
@@ -1237,10 +1240,23 @@ impl LiteConnectGpuiApp {
     pub(crate) fn activate_db_tab(&mut self, tab_id: String, cx: &mut Context<Self>) {
         self.db_ui.active_tab_id = Some(tab_id.clone());
         self.db_ui.cell_menu = None;
-        let sync_info = self.db_ui.tabs.iter().find(|t| t.id() == tab_id).map(|t| match t {
-            DbTab::Query(q) => (q.connection_id.clone(), Some((q.sql.clone(), q.result_filter.clone())), None),
-            DbTab::Data(d) => (d.connection_id.clone(), None, Some((d.where_filter.clone(), d.filter_value_draft.clone(), d.page))),
-        });
+        let sync_info = self
+            .db_ui
+            .tabs
+            .iter()
+            .find(|t| t.id() == tab_id)
+            .map(|t| match t {
+                DbTab::Query(q) => (
+                    q.connection_id.clone(),
+                    Some((q.sql.clone(), q.result_filter.clone())),
+                    None,
+                ),
+                DbTab::Data(d) => (
+                    d.connection_id.clone(),
+                    None,
+                    Some((d.where_filter.clone(), d.filter_value_draft.clone(), d.page)),
+                ),
+            });
         if let Some((cid, query_sync, data_sync)) = sync_info {
             self.db_ui.focused_connection_id = Some(cid);
             if let Some((sql, rf)) = query_sync {
@@ -1470,19 +1486,24 @@ impl LiteConnectGpuiApp {
         let pick = match self.db_ui.active_tab() {
             Some(DbTab::Query(q)) => {
                 let needle = q.db_picker_filter.trim().to_ascii_lowercase();
-                self.db_ui.live_sessions.get(&q.connection_id).and_then(|live| {
-                    let matches: Vec<String> = live
-                        .databases
-                        .iter()
-                        .filter(|d| needle.is_empty() || d.to_ascii_lowercase().contains(&needle))
-                        .cloned()
-                        .collect();
-                    if matches.len() == 1 {
-                        Some(matches[0].clone())
-                    } else {
-                        None
-                    }
-                })
+                self.db_ui
+                    .live_sessions
+                    .get(&q.connection_id)
+                    .and_then(|live| {
+                        let matches: Vec<String> = live
+                            .databases
+                            .iter()
+                            .filter(|d| {
+                                needle.is_empty() || d.to_ascii_lowercase().contains(&needle)
+                            })
+                            .cloned()
+                            .collect();
+                        if matches.len() == 1 {
+                            Some(matches[0].clone())
+                        } else {
+                            None
+                        }
+                    })
             }
             _ => None,
         };
@@ -1540,7 +1561,10 @@ impl LiteConnectGpuiApp {
             let Some(col) = cols.get(d.filter_col_idx).cloned() else {
                 return;
             };
-            let (op_key, _) = FILTER_OPS.get(d.filter_op_idx).copied().unwrap_or(("eq", "="));
+            let (op_key, _) = FILTER_OPS
+                .get(d.filter_op_idx)
+                .copied()
+                .unwrap_or(("eq", "="));
             let needs_val = !matches!(op_key, "is_null" | "is_not_null");
             let val = d.filter_value_draft.trim().to_owned();
             if needs_val && val.is_empty() {
@@ -1757,10 +1781,8 @@ impl LiteConnectGpuiApp {
                     .overflow_hidden()
                     .when(self.db_ui.nav_visible, |d| {
                         let nav_w = self.db_nav_width;
-                        let resizing = matches!(
-                            self.resize_drag,
-                            Some(crate::ui::ResizeDrag::DbNav { .. })
-                        );
+                        let resizing =
+                            matches!(self.resize_drag, Some(crate::ui::ResizeDrag::DbNav { .. }));
                         d.child(self.render_db_nav_panel(cx)).child(
                             div()
                                 .id("db-nav-resizer")
@@ -1780,11 +1802,10 @@ impl LiteConnectGpuiApp {
                                             this.db_nav_width = 268.0;
                                             this.resize_drag = None;
                                         } else {
-                                            this.resize_drag =
-                                                Some(crate::ui::ResizeDrag::DbNav {
-                                                    start_x: f32::from(ev.position.x),
-                                                    start_width: nav_w,
-                                                });
+                                            this.resize_drag = Some(crate::ui::ResizeDrag::DbNav {
+                                                start_x: f32::from(ev.position.x),
+                                                start_width: nav_w,
+                                            });
                                         }
                                         cx.notify();
                                     }),
@@ -1800,7 +1821,11 @@ impl LiteConnectGpuiApp {
                                             div()
                                                 .w(px(if resizing { 2.0 } else { 1.0 }))
                                                 .h_full()
-                                                .bg(if resizing { accent() } else { border_subtle() })
+                                                .bg(if resizing {
+                                                    accent()
+                                                } else {
+                                                    border_subtle()
+                                                })
                                                 .group_hover("db-nav-resizer", |s| {
                                                     s.w(px(2.0)).bg(accent())
                                                 }),
@@ -1868,11 +1893,7 @@ impl LiteConnectGpuiApp {
                         .text_color(text_secondary())
                         .child(format!(
                             "{} · {}:{} · {} · {}",
-                            s.connection_name,
-                            s.host,
-                            s.port,
-                            tunnel_txt,
-                            s.server_version
+                            s.connection_name, s.host, s.port, tunnel_txt, s.server_version
                         ))
                         .child(format!(
                             "在线连接 {} · 打开标签 {}",
@@ -1997,26 +2018,22 @@ impl LiteConnectGpuiApp {
                         .items_center()
                         .gap(spx(6.0))
                         .flex_shrink_0()
-                        .child(
-                            pill_btn("db-top-new-query", "+ 新建查询", false).on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    this.open_db_query_tab(Some(cid_q.clone()), None, None, cx);
-                                    cx.notify();
-                                }),
-                            ),
-                        )
+                        .child(pill_btn("db-top-new-query", "+ 新建查询", false).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.open_db_query_tab(Some(cid_q.clone()), None, None, cx);
+                                cx.notify();
+                            }),
+                        ))
                         .when(!script_running, |b| {
-                            b.child(
-                                pill_btn("db-top-import-sql", "导入 SQL", false).on_click(
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.prompt_import_sql_script(
-                                            cid_imp.clone(),
-                                            imp_db.clone(),
-                                            cx,
-                                        );
-                                    }),
-                                ),
-                            )
+                            b.child(pill_btn("db-top-import-sql", "导入 SQL", false).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.prompt_import_sql_script(
+                                        cid_imp.clone(),
+                                        imp_db.clone(),
+                                        cx,
+                                    );
+                                }),
+                            ))
                         })
                         .when(script_running, |b| {
                             b.child(
@@ -2072,7 +2089,12 @@ impl LiteConnectGpuiApp {
                     .bg(gpui::Hsla::from(accent()).alpha(0.14))
                     .border_1()
                     .border_color(gpui::Hsla::from(accent()).alpha(0.28))
-                    .child(svg().path("icons/database.svg").size(spx(26.0)).text_color(accent())),
+                    .child(
+                        svg()
+                            .path("icons/database.svg")
+                            .size(spx(26.0))
+                            .text_color(accent()),
+                    ),
             )
             .child(
                 div()
@@ -2150,7 +2172,8 @@ impl LiteConnectGpuiApp {
             };
             let title_str = tab.title().to_owned();
             let title_for_rename = title_str.clone();
-            let conn_chip = show_conn_chip.then(|| self.db_ui.connection_name_of(tab.connection_id()));
+            let conn_chip =
+                show_conn_chip.then(|| self.db_ui.connection_name_of(tab.connection_id()));
 
             bar = bar.child(
                 div()
@@ -2174,13 +2197,7 @@ impl LiteConnectGpuiApp {
                     } else {
                         gpui::transparent_black()
                     })
-                    .hover(|s| {
-                        if is_active {
-                            s
-                        } else {
-                            s.bg(bg_hover())
-                        }
-                    })
+                    .hover(|s| if is_active { s } else { s.bg(bg_hover()) })
                     .cursor_pointer()
                     .on_mouse_down(
                         gpui::MouseButton::Right,
@@ -2255,12 +2272,7 @@ impl LiteConnectGpuiApp {
                         )
                     })
                     .when(!is_tx && is_dirty, |d| {
-                        d.child(
-                            div()
-                                .size(spx(6.0))
-                                .rounded(spx(99.0))
-                                .bg(warning()),
-                        )
+                        d.child(div().size(spx(6.0)).rounded(spx(99.0)).bg(warning()))
                     })
                     .child(
                         div()
@@ -2394,13 +2406,22 @@ impl LiteConnectGpuiApp {
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
         if self.db_ui.show_conn_switcher {
-            return Some(self.render_db_conn_switcher_menu(viewport, cx).into_any_element());
+            return Some(
+                self.render_db_conn_switcher_menu(viewport, cx)
+                    .into_any_element(),
+            );
         }
         if let Some(menu) = &self.db_ui.nav_menu {
-            return Some(self.render_db_nav_context_menu(menu, viewport, cx).into_any_element());
+            return Some(
+                self.render_db_nav_context_menu(menu, viewport, cx)
+                    .into_any_element(),
+            );
         }
         if let Some(menu) = &self.db_ui.cell_menu {
-            return Some(self.render_db_cell_context_menu(menu, viewport, cx).into_any_element());
+            return Some(
+                self.render_db_cell_context_menu(menu, viewport, cx)
+                    .into_any_element(),
+            );
         }
         if let Some((tid, pos)) = &self.db_ui.tab_menu {
             return Some(
@@ -2520,7 +2541,10 @@ impl LiteConnectGpuiApp {
             out.push(self.render_db_connection_modal(cx).into_any_element());
         }
         if let Some(m) = &self.db_ui.create_db_modal {
-            out.push(self.render_db_create_database_modal(m, cx).into_any_element());
+            out.push(
+                self.render_db_create_database_modal(m, cx)
+                    .into_any_element(),
+            );
         }
         if let Some(m) = &self.db_ui.drop_confirm_modal {
             out.push(self.render_db_drop_confirm_modal(m, cx).into_any_element());

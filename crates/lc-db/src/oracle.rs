@@ -62,7 +62,9 @@ fn extract_service_name(raw_db: &str) -> String {
             if let Some(pos) = upper.find(key) {
                 let start = pos + key.len();
                 let rest = &trimmed[start..];
-                let end = rest.find([')', ' ', '\t', '\r', '\n']).unwrap_or(rest.len());
+                let end = rest
+                    .find([')', ' ', '\t', '\r', '\n'])
+                    .unwrap_or(rest.len());
                 let val = rest[..end].trim();
                 if !val.is_empty() {
                     return val.to_owned();
@@ -73,7 +75,12 @@ fn extract_service_name(raw_db: &str) -> String {
     }
     if let Some((_, after_scheme)) = trimmed.split_once("://") {
         let after_host = after_scheme.split_once('/').map_or("", |(_, s)| s);
-        return after_host.split(['?', '#']).next().unwrap_or_default().trim().to_owned();
+        return after_host
+            .split(['?', '#'])
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
     }
     trimmed.to_owned()
 }
@@ -214,7 +221,10 @@ pub(crate) fn set_current_schema(conn: &Connection, schema: &str) -> LcResult<()
     if trimmed.is_empty() {
         return Ok(());
     }
-    let sql = format!("ALTER SESSION SET CURRENT_SCHEMA = {}", quote_oracle_ident(trimmed));
+    let sql = format!(
+        "ALTER SESSION SET CURRENT_SCHEMA = {}",
+        quote_oracle_ident(trimmed)
+    );
     conn.execute(&sql, &[]).map_err(|e| map_ora_err(&e))?;
     Ok(())
 }
@@ -256,8 +266,10 @@ pub async fn list_databases(pool: &Arc<Pool>, fallback_user: &str) -> LcResult<V
             }
         }
 
-        if let Ok(row) = conn.query_row("SELECT SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') FROM dual", &[])
-            && let Ok(Some(s)) = row.get::<Option<String>>(0)
+        if let Ok(row) = conn.query_row(
+            "SELECT SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') FROM dual",
+            &[],
+        ) && let Ok(Some(s)) = row.get::<Option<String>>(0)
         {
             let t = s.trim();
             if !t.is_empty() {
@@ -290,7 +302,11 @@ pub async fn list_table_infos(pool: &Arc<Pool>, owner: &str) -> LcResult<Vec<DbT
         let mut out = Vec::new();
         for row_res in cursor {
             let row = row_res.map_err(|e| map_ora_err(&e))?;
-            let object_name = row.get::<Option<String>>(0).ok().flatten().unwrap_or_default();
+            let object_name = row
+                .get::<Option<String>>(0)
+                .ok()
+                .flatten()
+                .unwrap_or_default();
             let name = object_name.trim().to_owned();
             if name.is_empty() {
                 continue;
@@ -390,12 +406,22 @@ fn fetch_columns_sync(conn: &Connection, owner: &str, table: &str) -> LcResult<V
          AND cc.column_name = c.column_name
         WHERE c.owner = :1 AND c.table_name = :2
         ORDER BY c.column_id";
-    let cursor = conn.query(sql, &[&owner, &table]).map_err(|e| map_ora_err(&e))?;
+    let cursor = conn
+        .query(sql, &[&owner, &table])
+        .map_err(|e| map_ora_err(&e))?;
     let mut out = Vec::new();
     for row_res in cursor {
         let row = row_res.map_err(|e| map_ora_err(&e))?;
-        let name = row.get::<Option<String>>(0).ok().flatten().unwrap_or_default();
-        let data_type = row.get::<Option<String>>(1).ok().flatten().unwrap_or_default();
+        let name = row
+            .get::<Option<String>>(0)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let data_type = row
+            .get::<Option<String>>(1)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
         let nullable = row
             .get::<Option<String>>(2)
             .ok()
@@ -407,8 +433,16 @@ fn fetch_columns_sync(conn: &Connection, owner: &str, table: &str) -> LcResult<V
             .flatten()
             .map(|s| s.trim_end().to_owned())
             .filter(|s| !s.is_empty());
-        let comment = row.get::<Option<String>>(4).ok().flatten().unwrap_or_default();
-        let key = row.get::<Option<String>>(5).ok().flatten().unwrap_or_default();
+        let comment = row
+            .get::<Option<String>>(4)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let key = row
+            .get::<Option<String>>(5)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
         out.push(DbColumnInfo {
             name,
             data_type,
@@ -460,16 +494,26 @@ fn fetch_indexes_sync(conn: &Connection, owner: &str, table: &str) -> LcResult<V
          AND ic.index_name = i.index_name
         WHERE i.table_owner = :1 AND i.table_name = :2
         ORDER BY i.index_name, ic.column_position";
-    let cursor = conn.query(sql, &[&owner, &table]).map_err(|e| map_ora_err(&e))?;
+    let cursor = conn
+        .query(sql, &[&owner, &table])
+        .map_err(|e| map_ora_err(&e))?;
     let mut order = Vec::<String>::new();
     let mut map = HashMap::<String, DbIndexInfo>::new();
     for row_res in cursor {
         let row = row_res.map_err(|e| map_ora_err(&e))?;
-        let name = row.get::<Option<String>>(0).ok().flatten().unwrap_or_default();
+        let name = row
+            .get::<Option<String>>(0)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
         if name.is_empty() {
             continue;
         }
-        let col = row.get::<Option<String>>(3).ok().flatten().unwrap_or_default();
+        let col = row
+            .get::<Option<String>>(3)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
         if let Some(entry) = map.get_mut(&name) {
             if !col.is_empty() {
                 entry.columns.push(col);
@@ -480,7 +524,11 @@ fn fetch_indexes_sync(conn: &Connection, owner: &str, table: &str) -> LcResult<V
                 .ok()
                 .flatten()
                 .is_some_and(|s| s.eq_ignore_ascii_case("UNIQUE"));
-            let kind = row.get::<Option<String>>(2).ok().flatten().unwrap_or_default();
+            let kind = row
+                .get::<Option<String>>(2)
+                .ok()
+                .flatten()
+                .unwrap_or_default();
             let is_pk = row.get::<Option<i64>>(5).ok().flatten().unwrap_or(0) == 1;
             let mut columns = Vec::new();
             if !col.is_empty() {
@@ -503,11 +551,7 @@ fn fetch_indexes_sync(conn: &Connection, owner: &str, table: &str) -> LcResult<V
     Ok(order.into_iter().filter_map(|k| map.remove(&k)).collect())
 }
 
-pub async fn get_create_table(
-    pool: &Arc<Pool>,
-    database: &str,
-    table: &str,
-) -> LcResult<String> {
+pub async fn get_create_table(pool: &Arc<Pool>, database: &str, table: &str) -> LcResult<String> {
     let pool = Arc::clone(pool);
     let (owner, tbl) = split_oracle_table(database, table);
     let owner = owner.to_owned();
@@ -546,7 +590,11 @@ pub async fn get_create_table(
 
         let cols = fetch_columns_sync(&conn, &owner, &tbl)?;
         let indexes = fetch_indexes_sync(&conn, &owner, &tbl)?;
-        let fq = format!("{}.{}", quote_oracle_ident(&owner), quote_oracle_ident(&tbl));
+        let fq = format!(
+            "{}.{}",
+            quote_oracle_ident(&owner),
+            quote_oracle_ident(&tbl)
+        );
         if cols.is_empty() {
             return Ok(format!("-- No columns found for {fq}"));
         }
@@ -559,10 +607,17 @@ pub async fn get_create_table(
                     .as_deref()
                     .map(|d| format!(" DEFAULT {d}"))
                     .unwrap_or_default();
-                format!("  {} {}{null_sql}{def_sql}", quote_oracle_ident(&c.name), c.data_type)
+                format!(
+                    "  {} {}{null_sql}{def_sql}",
+                    quote_oracle_ident(&c.name),
+                    c.data_type
+                )
             })
             .collect();
-        if let Some(pk) = indexes.into_iter().find(|i| i.primary && !i.columns.is_empty()) {
+        if let Some(pk) = indexes
+            .into_iter()
+            .find(|i| i.primary && !i.columns.is_empty())
+        {
             let pk_cols: Vec<String> = pk.columns.iter().map(|c| quote_oracle_ident(c)).collect();
             lines.push(format!("  PRIMARY KEY ({})", pk_cols.join(", ")));
         }
@@ -662,7 +717,14 @@ pub async fn execute_query_on_conn(
         let guard = conn
             .lock()
             .map_err(|_| LcError::Internal("oracle connection mutex poisoned".to_owned()))?;
-        execute_query_sync(&guard, &sql, max_rows, timeout, database.as_deref(), auto_commit)
+        execute_query_sync(
+            &guard,
+            &sql,
+            max_rows,
+            timeout,
+            database.as_deref(),
+            auto_commit,
+        )
     })
     .await
 }
@@ -695,9 +757,7 @@ fn execute_query_sync(
 ) -> LcResult<DbQueryResult> {
     let started = Instant::now();
     let _ = conn.set_call_timeout(Some(timeout));
-    if auto_commit
-        && let Some(db) = database.map(str::trim).filter(|s| !s.is_empty())
-    {
+    if auto_commit && let Some(db) = database.map(str::trim).filter(|s| !s.is_empty()) {
         let _ = set_current_schema(conn, db);
     }
 
@@ -769,7 +829,11 @@ pub async fn insert_row(
         .values()
         .map(|v| format_sql_value_for(DbEngine::Oracle, v))
         .collect();
-    let sql = format!("INSERT INTO {fq} ({}) VALUES ({})", cols.join(", "), vals.join(", "));
+    let sql = format!(
+        "INSERT INTO {fq} ({}) VALUES ({})",
+        cols.join(", "),
+        vals.join(", ")
+    );
 
     run_blocking(move || {
         let conn = pool.acquire().map_err(|e| map_ora_err(&e))?;
@@ -818,7 +882,11 @@ pub async fn update_row(
             }
         })
         .collect();
-    let sql = format!("UPDATE {fq} SET {} WHERE {}", sets.join(", "), preds.join(" AND "));
+    let sql = format!(
+        "UPDATE {fq} SET {} WHERE {}",
+        sets.join(", "),
+        preds.join(" AND ")
+    );
 
     run_blocking(move || {
         let conn = pool.acquire().map_err(|e| map_ora_err(&e))?;
@@ -894,14 +962,20 @@ pub async fn drop_object(pool: &Arc<Pool>, target: &DbDropTarget) -> LcResult<Db
         } => {
             let pool = Arc::clone(pool);
             let (owner, tbl) = match schema.as_deref() {
-                Some(sc) if !sc.trim().is_empty() => (sc.trim().to_owned(), table.trim().to_owned()),
+                Some(sc) if !sc.trim().is_empty() => {
+                    (sc.trim().to_owned(), table.trim().to_owned())
+                }
                 _ => {
                     let (o, t) = split_oracle_table(database, table);
                     (o.to_owned(), t.to_owned())
                 }
             };
             let db_ret = database.clone();
-            let sql = format!("DROP TABLE {}.{}", quote_oracle_ident(&owner), quote_oracle_ident(&tbl));
+            let sql = format!(
+                "DROP TABLE {}.{}",
+                quote_oracle_ident(&owner),
+                quote_oracle_ident(&tbl)
+            );
             run_blocking(move || {
                 let conn = pool.acquire().map_err(|e| map_ora_err(&e))?;
                 let _ = conn.set_call_timeout(Some(DEFAULT_CALL_TIMEOUT));
@@ -965,11 +1039,17 @@ mod tests {
             desc
         );
         assert_eq!(
-            build_connect_string(&base_cfg(Some("FREEPDB1"), None), Some(("127.0.0.1", 55123))),
+            build_connect_string(
+                &base_cfg(Some("FREEPDB1"), None),
+                Some(("127.0.0.1", 55123))
+            ),
             "127.0.0.1:55123/FREEPDB1"
         );
         assert_eq!(
-            build_connect_string(&base_cfg(Some(desc), Some(true)), Some(("127.0.0.1", 55123))),
+            build_connect_string(
+                &base_cfg(Some(desc), Some(true)),
+                Some(("127.0.0.1", 55123))
+            ),
             "tcps://127.0.0.1:55123/ORCLPDB1"
         );
     }

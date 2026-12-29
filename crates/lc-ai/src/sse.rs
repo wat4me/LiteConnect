@@ -26,9 +26,7 @@ impl SseDecoder {
 
         while let Some(newline_idx) = self.buffer.iter().position(|&b| b == b'\n') {
             let raw_line: Vec<u8> = self.buffer.drain(..=newline_idx).collect();
-            let trimmed = raw_line
-                .strip_suffix(b"\n")
-                .unwrap_or(&raw_line);
+            let trimmed = raw_line.strip_suffix(b"\n").unwrap_or(&raw_line);
             let trimmed = trimmed.strip_suffix(b"\r").unwrap_or(trimmed);
             let line = String::from_utf8_lossy(trimmed);
             if let Some(ev) = self.process_line(&line) {

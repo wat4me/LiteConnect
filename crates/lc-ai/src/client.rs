@@ -362,10 +362,9 @@ impl StreamAccumulator {
                 }
                 if let Some(tcs) = delta.get("tool_calls").and_then(Value::as_array) {
                     for tc in tcs {
-                        let idx = usize::try_from(
-                            tc.get("index").and_then(Value::as_u64).unwrap_or(0),
-                        )
-                        .unwrap_or(0);
+                        let idx =
+                            usize::try_from(tc.get("index").and_then(Value::as_u64).unwrap_or(0))
+                                .unwrap_or(0);
                         if idx < 256 {
                             while self.tool_calls.len() <= idx {
                                 self.tool_calls.push(AiToolCall {
@@ -548,8 +547,7 @@ impl StreamAccumulator {
                             }
                         }
                         Some("input_json_delta") => {
-                            if let Some(partial) =
-                                delta.get("partial_json").and_then(Value::as_str)
+                            if let Some(partial) = delta.get("partial_json").and_then(Value::as_str)
                                 && let Some(idx) = self.active_tool_idx
                                 && let Some(slot) = self.tool_calls.get_mut(idx)
                             {
@@ -650,7 +648,8 @@ fn build_request_payload(req: &AiStreamRequest) -> (String, Value) {
                         }));
                     }
                     _ => {
-                        messages.push(json!({ "role": role_str(msg.role), "content": msg.content }));
+                        messages
+                            .push(json!({ "role": role_str(msg.role), "content": msg.content }));
                     }
                 }
             }
@@ -762,8 +761,8 @@ fn build_request_payload(req: &AiStreamRequest) -> (String, Value) {
                             blocks.push(json!({ "type": "text", "text": msg.content }));
                         }
                         for tc in &msg.tool_calls {
-                            let parsed_input: Value = serde_json::from_str(&tc.arguments)
-                                .unwrap_or_else(|_| json!({}));
+                            let parsed_input: Value =
+                                serde_json::from_str(&tc.arguments).unwrap_or_else(|_| json!({}));
                             blocks.push(json!({
                                 "type": "tool_use",
                                 "id": tc.id,
@@ -779,9 +778,11 @@ fn build_request_payload(req: &AiStreamRequest) -> (String, Value) {
                             "tool_use_id": msg.tool_call_id.clone().unwrap_or_default(),
                             "content": msg.content,
                         });
-                        let merged = if let Some(last_obj) = messages.last_mut().and_then(Value::as_object_mut)
+                        let merged = if let Some(last_obj) =
+                            messages.last_mut().and_then(Value::as_object_mut)
                             && last_obj.get("role").and_then(Value::as_str) == Some("user")
-                            && let Some(arr) = last_obj.get_mut("content").and_then(Value::as_array_mut)
+                            && let Some(arr) =
+                                last_obj.get_mut("content").and_then(Value::as_array_mut)
                         {
                             arr.push(block.clone());
                             true
@@ -796,7 +797,8 @@ fn build_request_payload(req: &AiStreamRequest) -> (String, Value) {
                         }
                     }
                     _ => {
-                        messages.push(json!({ "role": role_str(msg.role), "content": msg.content }));
+                        messages
+                            .push(json!({ "role": role_str(msg.role), "content": msg.content }));
                     }
                 }
             }
@@ -894,7 +896,10 @@ mod tests {
         req_thinking.messages[1] = AiMessage::assistant_with_tools("", vec![tc.clone()])
             .with_reasoning_content(Some("let me check disk".to_owned()));
         let (_, tbody) = build_request_payload(&req_thinking);
-        assert_eq!(tbody["messages"][2]["reasoning_content"], "let me check disk");
+        assert_eq!(
+            tbody["messages"][2]["reasoning_content"],
+            "let me check disk"
+        );
 
         let mut req_anth = req_openai;
         req_anth.protocol = AiProtocol::Anthropic;

@@ -191,7 +191,9 @@ pub async fn read_remote_file_window(
         .await
         .map_err(|err| format!("READ_ERROR: {err}"))?;
     let bytes_truncated = u64::try_from(bytes.len()).unwrap_or(u64::MAX) > cap_bytes;
-    let slice_len = usize::try_from(cap_bytes).unwrap_or(bytes.len()).min(bytes.len());
+    let slice_len = usize::try_from(cap_bytes)
+        .unwrap_or(bytes.len())
+        .min(bytes.len());
     let text = String::from_utf8_lossy(&bytes[..slice_len]);
     let start = start_line.unwrap_or(1).max(1);
     let lim = limit.unwrap_or(DEFAULT_READ_LIMIT_LINES);
@@ -246,7 +248,9 @@ pub async fn edit_remote_file(
     }
     let count = existing.matches(old_string).count();
     if count == 0 {
-        return Err(format!("EDIT_NOT_FOUND: oldString not found in {valid_path}"));
+        return Err(format!(
+            "EDIT_NOT_FOUND: oldString not found in {valid_path}"
+        ));
     }
     if count > 1 && !replace_all {
         return Err(format!(
@@ -305,11 +309,30 @@ fn sanitize_include_glob(raw: Option<&str>) -> Result<Option<String>, String> {
         return Ok(None);
     };
     if s.len() > 64
-        || !s
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '*' | '?' | '{' | '}' | '[' | ']' | '!' | ',' | '@' | '+' | '=' | '/' | '-'))
+        || !s.chars().all(|c| {
+            c.is_ascii_alphanumeric()
+                || matches!(
+                    c,
+                    '_' | '.'
+                        | '*'
+                        | '?'
+                        | '{'
+                        | '}'
+                        | '['
+                        | ']'
+                        | '!'
+                        | ','
+                        | '@'
+                        | '+'
+                        | '='
+                        | '/'
+                        | '-'
+                )
+        })
     {
-        return Err("INVALID_ARGUMENTS: include/glob must be a simple glob such as *.log".to_owned());
+        return Err(
+            "INVALID_ARGUMENTS: include/glob must be a simple glob such as *.log".to_owned(),
+        );
     }
     Ok(Some(s.to_owned()))
 }
@@ -318,14 +341,22 @@ fn sanitize_include_glob(raw: Option<&str>) -> Result<Option<String>, String> {
 /// `-C` context lines, and `tailBytes` with absolute line-number reconstruction).
 pub fn build_grep_command(opts: &GrepOptions) -> Result<String, String> {
     let path = validate_remote_path(&opts.path)?;
-    if opts.pattern.is_empty() || opts.pattern.contains('\0') || opts.pattern.contains('\n') || opts.pattern.contains('\r') {
+    if opts.pattern.is_empty()
+        || opts.pattern.contains('\0')
+        || opts.pattern.contains('\n')
+        || opts.pattern.contains('\r')
+    {
         return Err("INVALID_ARGUMENTS: pattern must be a non-empty single line".to_owned());
     }
     let include = sanitize_include_glob(opts.include.as_deref())?;
     let ctx = opts.context_lines.min(MAX_GREP_CONTEXT_LINES);
     let max_lines = opts.max_results.clamp(1, 500);
     let flag_i = if opts.case_insensitive { " -i" } else { "" };
-    let flag_c = if ctx > 0 { format!(" -C {ctx}") } else { String::new() };
+    let flag_c = if ctx > 0 {
+        format!(" -C {ctx}")
+    } else {
+        String::new()
+    };
     let q_pat = shell_single_quote(&opts.pattern);
     let q_path = shell_single_quote(path);
 
@@ -461,7 +492,9 @@ pub fn parse_schedule_due_ms(
                 "INVALID_ARGUMENTS: startAfterMs must be between {MIN_SCHEDULE_DELAY_MS} and {MAX_SCHEDULE_DELAY_MS}"
             ));
         }
-        return Ok(Some(now_ms.saturating_add(i64::try_from(delay).unwrap_or(0))));
+        return Ok(Some(
+            now_ms.saturating_add(i64::try_from(delay).unwrap_or(0)),
+        ));
     }
     if let Some(raw) = start_at.map(str::trim).filter(|s| !s.is_empty()) {
         let target_ms = parse_iso8601_to_unix_ms(raw).ok_or_else(|| {
@@ -509,10 +542,7 @@ fn parse_iso8601_to_unix_ms(raw: &str) -> Option<i64> {
         let sec: i64 = after_colon.get(0..2)?.parse().ok()?;
         rest = after_colon.get(2..)?;
         if let Some(after_dot) = rest.strip_prefix('.') {
-            let digits = after_dot
-                .bytes()
-                .take_while(u8::is_ascii_digit)
-                .count();
+            let digits = after_dot.bytes().take_while(u8::is_ascii_digit).count();
             rest = after_dot.get(digits..)?;
         }
         sec

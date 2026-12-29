@@ -201,7 +201,10 @@ impl McpJobStore {
         let command = req.command;
         let stdin = req.stdin;
         tokio::spawn(async move {
-            run_job_exec(store, ssh, job_id, session_id, command, stdin, timeout, cancel).await;
+            run_job_exec(
+                store, ssh, job_id, session_id, command, stdin, timeout, cancel,
+            )
+            .await;
         });
 
         Ok(summary)
@@ -320,11 +323,8 @@ impl McpJobStore {
             return Vec::new();
         };
         prune_locked(&mut guard);
-        let mut items: Vec<McpJobSummary> = guard
-            .jobs
-            .values()
-            .map(|r| r.summary.clone())
-            .collect();
+        let mut items: Vec<McpJobSummary> =
+            guard.jobs.values().map(|r| r.summary.clone()).collect();
         items.sort_by(|a, b| {
             let rank = |s: McpJobStatus| match s {
                 McpJobStatus::Running => 0,
@@ -384,7 +384,9 @@ impl McpJobStore {
             guard
                 .jobs
                 .values()
-                .filter(|r| r.summary.session_id == session_id && r.summary.status == McpJobStatus::Running)
+                .filter(|r| {
+                    r.summary.session_id == session_id && r.summary.status == McpJobStatus::Running
+                })
                 .map(|r| r.summary.job_id.clone())
                 .collect()
         };
@@ -401,11 +403,7 @@ impl McpJobStore {
             guard.disposed = true;
             guard.change_listeners.clear();
             guard.settled_listeners.clear();
-            guard
-                .jobs
-                .drain()
-                .map(|(_, r)| r.cancel)
-                .collect()
+            guard.jobs.drain().map(|(_, r)| r.cancel).collect()
         };
         for tok in tokens {
             tok.cancel();
@@ -489,11 +487,8 @@ impl McpJobStore {
                 return;
             }
             prune_locked(&mut guard);
-            let mut items: Vec<McpJobSummary> = guard
-                .jobs
-                .values()
-                .map(|r| r.summary.clone())
-                .collect();
+            let mut items: Vec<McpJobSummary> =
+                guard.jobs.values().map(|r| r.summary.clone()).collect();
             items.sort_by(|a, b| {
                 let rank = |s: McpJobStatus| match s {
                     McpJobStatus::Running => 0,
@@ -631,14 +626,16 @@ mod tests {
             truncated: false,
             ai_scope_id: Some("scope-1".to_owned()),
         };
-        assert!(store
-            .insert_record(JobRecord {
-                summary,
-                stdout: String::new(),
-                stderr: String::new(),
-                cancel: cancel.clone(),
-            })
-            .is_ok());
+        assert!(
+            store
+                .insert_record(JobRecord {
+                    summary,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                    cancel: cancel.clone(),
+                })
+                .is_ok()
+        );
         assert_eq!(store.list_summaries().len(), 1);
         assert!(store.cancel("job-1"));
         assert!(cancel.is_cancelled());

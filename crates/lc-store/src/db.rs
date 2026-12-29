@@ -937,8 +937,8 @@ mod tests {
     }
 
     #[test]
-    fn redacted_connection_roundtrips_new_secret_encrypted() -> Result<(), Box<dyn std::error::Error>>
-    {
+    fn redacted_connection_roundtrips_new_secret_encrypted()
+    -> Result<(), Box<dyn std::error::Error>> {
         let db = AppDatabase::open_in_memory()?;
         let protector = FakeProtector;
         let conn = sample_connection("conn-1", 0);

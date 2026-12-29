@@ -1,11 +1,11 @@
-use crate::ui::spx;
-use crate::ui::metrics;
 use crate::app::LiteConnectGpuiApp;
 use crate::inputs::InputId;
 use crate::theme::{
     accent, bg_hover, bg_primary, bg_tertiary, border_color, border_subtle, danger, icon_muted,
     text_primary, text_secondary,
 };
+use crate::ui::metrics;
+use crate::ui::spx;
 use crate::ui::{icon_btn, pill_btn};
 use bytes::Bytes;
 use gpui::{Context, div, prelude::*, px, rgb, svg};
@@ -81,8 +81,14 @@ impl LiteConnectGpuiApp {
                     .bg(bg_primary())
                     .border_1()
                     .border_color(border_color())
-                    .child(crate::ui::form_field("名称", self.input_view(InputId::SnippetName)))
-                    .child(crate::ui::form_field("命令", self.input_view(InputId::SnippetCmd)))
+                    .child(crate::ui::form_field(
+                        "名称",
+                        self.input_view(InputId::SnippetName),
+                    ))
+                    .child(crate::ui::form_field(
+                        "命令",
+                        self.input_view(InputId::SnippetCmd),
+                    ))
                     .child(div().flex().justify_end().child(
                         pill_btn("snippet-save-btn", "保存", true).on_click(cx.listener(
                             |this, _, window, cx| {
@@ -112,9 +118,11 @@ impl LiteConnectGpuiApp {
             .overflow_y_scroll();
 
         if self.snippets.is_empty() {
-            list = list.child(
-                crate::ui::empty_state("icons/snippets.svg", "暂无命令片段", "点击右上角的「+」保存常用命令。"),
-            );
+            list = list.child(crate::ui::empty_state(
+                "icons/snippets.svg",
+                "暂无命令片段",
+                "点击右上角的「+」保存常用命令。",
+            ));
         } else {
             for (i, snip) in self.snippets.iter().enumerate() {
                 let cmd_send = snip.command.clone();

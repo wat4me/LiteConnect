@@ -33,10 +33,7 @@ async fn mcp_http_gateway_enforces_bearer_auth_and_runs_builtin_tools()
         .as_array()
         .ok_or("missing tools array")?;
     assert!(tools.len() >= 12);
-    let names: Vec<&str> = tools
-        .iter()
-        .filter_map(|t| t["name"].as_str())
-        .collect();
+    let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
     for expected in [
         "list_sessions",
         "disconnect",

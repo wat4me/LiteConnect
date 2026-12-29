@@ -33,7 +33,11 @@ thread_local! {
 
 fn clear_drag_if_matches(key: &str) {
     ACTIVE_SCROLL_DRAG.with(|slot| {
-        if slot.borrow().as_ref().is_some_and(|d| d.key.as_ref() == key) {
+        if slot
+            .borrow()
+            .as_ref()
+            .is_some_and(|d| d.key.as_ref() == key)
+        {
             *slot.borrow_mut() = None;
         }
     });
@@ -143,7 +147,11 @@ impl ScrollMetrics {
 
     /// Measure a line-based terminal scrollback buffer where `scroll_offset == 0` is the bottom.
     #[allow(clippy::cast_precision_loss)]
-    pub fn from_scrollback(scroll_offset: usize, max_scrollback: usize, visible_rows: usize) -> Self {
+    pub fn from_scrollback(
+        scroll_offset: usize,
+        max_scrollback: usize,
+        visible_rows: usize,
+    ) -> Self {
         let visible = visible_rows.max(1) as f32;
         let max_offset = max_scrollback as f32;
         let clamped = scroll_offset.min(max_scrollback) as f32;
@@ -311,7 +319,10 @@ impl ScrollbarSource {
             }
             Self::ListState(state) => {
                 if axis == ScrollbarAxis::Vertical {
-                    state.set_offset_from_scrollbar(Point::new(px(0.0), px(-(clamped * max_offset))));
+                    state.set_offset_from_scrollbar(Point::new(
+                        px(0.0),
+                        px(-(clamped * max_offset)),
+                    ));
                 }
             }
             Self::Custom { on_ratio, .. } => {
@@ -600,13 +611,7 @@ impl IntoElement for Scrollbar {
                         metrics.thumb_fraction(),
                         metrics.position_ratio(),
                     );
-                    paint_scrollbar_thumb(
-                        bounds,
-                        axis,
-                        geom,
-                        is_dragging_key(&drag_key),
-                        window,
-                    );
+                    paint_scrollbar_thumb(bounds, axis, geom, is_dragging_key(&drag_key), window);
                     bind_scrollbar_drag(
                         drag_key.clone(),
                         bounds,
@@ -729,10 +734,7 @@ impl ScrollContainer {
     /// Bind an explicit external `ScrollHandle` (useful when the caller needs programmatic
     /// scrolling such as `scroll_to_item` or scroll-offset resets).
     pub fn track_scroll(mut self, handle: &ScrollHandle) -> Self {
-        if let ScrollContainerMode::Owned {
-            handle: slot, ..
-        } = &mut self.mode
-        {
+        if let ScrollContainerMode::Owned { handle: slot, .. } = &mut self.mode {
             *slot = Some(handle.clone());
         }
         self
@@ -885,16 +887,14 @@ impl RenderOnce for ScrollContainer {
         if axes.has_vertical() {
             let vsb_id = SharedString::from(format!("{base_id}::vsb"));
             container = container.child(
-                Scrollbar::vertical(vsb_id, source.clone())
-                    .corner_inset(axes.has_horizontal()),
+                Scrollbar::vertical(vsb_id, source.clone()).corner_inset(axes.has_horizontal()),
             );
         }
 
         if axes.has_horizontal() {
             let hsb_id = SharedString::from(format!("{base_id}::hsb"));
-            container = container.child(
-                Scrollbar::horizontal(hsb_id, source).corner_inset(axes.has_vertical()),
-            );
+            container = container
+                .child(Scrollbar::horizontal(hsb_id, source).corner_inset(axes.has_vertical()));
         }
 
         for overlay in self.overlays {

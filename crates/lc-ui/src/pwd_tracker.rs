@@ -347,7 +347,9 @@ impl TerminalPwdTracker {
                 (h, p)
             } else if let Some((h, p)) = after_at.split_once(' ') {
                 let p_trim = p.trim_start();
-                if p_trim.starts_with('/') || p_trim == "~" || p_trim.starts_with("~/")
+                if p_trim.starts_with('/')
+                    || p_trim == "~"
+                    || p_trim.starts_with("~/")
                     || (bracketed && (p_trim.starts_with("~]") || p_trim.starts_with("~/")))
                 {
                     (h, p_trim)
@@ -960,7 +962,9 @@ mod tests {
         tracker.init_home("/root");
         // Non-ASCII prefix before user@host must advance by ch.len_utf8(), not 1 byte.
         assert_eq!(
-            tracker.feed_pty_output("❯root@box:/etc# ".as_bytes()).as_deref(),
+            tracker
+                .feed_pty_output("❯root@box:/etc# ".as_bytes())
+                .as_deref(),
             Some("/etc")
         );
         assert_eq!(
@@ -970,7 +974,11 @@ mod tests {
             None
         );
         // Multi-byte UTF-8 straddling byte 7 of OSC 7 payload must not panic.
-        assert!(tracker.feed_pty_output("\x1b]7;中文路径/test\x07".as_bytes()).is_none());
+        assert!(
+            tracker
+                .feed_pty_output("\x1b]7;中文路径/test\x07".as_bytes())
+                .is_none()
+        );
         // Valid OSC 7 still parses properly.
         assert_eq!(
             tracker

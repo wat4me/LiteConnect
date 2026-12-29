@@ -335,7 +335,11 @@ pub async fn insert_row(
         .values()
         .map(|v| format_sql_value_for(DbEngine::Mysql, v))
         .collect();
-    let sql = format!("INSERT INTO {fq} ({}) VALUES ({})", cols.join(", "), vals.join(", "));
+    let sql = format!(
+        "INSERT INTO {fq} ({}) VALUES ({})",
+        cols.join(", "),
+        vals.join(", ")
+    );
     let done = sqlx::query(&sql)
         .execute(pool)
         .await

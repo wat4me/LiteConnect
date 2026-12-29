@@ -67,11 +67,7 @@ impl client::Handler for SshClientHandler {
         reply: client::ChannelOpenHandle,
         _session: &mut client::Session,
     ) -> Result<(), Self::Error> {
-        let target = self
-            .x11_target
-            .lock()
-            .ok()
-            .and_then(|guard| guard.clone());
+        let target = self.x11_target.lock().ok().and_then(|guard| guard.clone());
         let Some(target) = target else {
             reply
                 .reject(russh::ChannelOpenFailure::AdministrativelyProhibited)
@@ -95,9 +91,11 @@ impl client::Handler for SshClientHandler {
                         let mut prefix = Vec::with_capacity(64);
                         let mut tmp = [0u8; 64];
                         let rewritten = loop {
-                            let read_res =
-                                tokio::time::timeout(Duration::from_secs(5), ssh_stream.read(&mut tmp))
-                                    .await;
+                            let read_res = tokio::time::timeout(
+                                Duration::from_secs(5),
+                                ssh_stream.read(&mut tmp),
+                            )
+                            .await;
                             let Ok(Ok(n)) = read_res else {
                                 tracing::warn!("X11 authorization setup timed out or failed");
                                 return;

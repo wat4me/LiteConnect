@@ -1,6 +1,6 @@
-use crate::ui::metrics::spx;
 use crate::theme::{bg_panel, border_subtle, text_primary, text_secondary};
 use crate::ui::metrics;
+use crate::ui::metrics::spx;
 use gpui::{Div, Rgba, SharedString, div, prelude::*, px, svg};
 
 pub fn text_input_display(

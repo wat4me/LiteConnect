@@ -3,9 +3,7 @@ use super::{
     AiKnowledgeMode, AiProviderProfile, AiTargetHost, AiToolPermission, AiToolRunItem,
     AiToolRunStatus, GpuiBackend, UiEvent,
 };
-use lc_ai::{
-    AiEventSink, AiMessage, AiStreamEvent, AiStreamRequest, AiToolCall, AiToolDefinition,
-};
+use lc_ai::{AiEventSink, AiMessage, AiStreamEvent, AiStreamRequest, AiToolCall, AiToolDefinition};
 use lc_mcp::tools::{
     GrepOptions, MAX_STDIN_BYTES, check_catastrophic_command, download_remote_file,
     edit_remote_file, grep_remote_files, list_remote_dir_formatted, parse_schedule_due_ms,
@@ -155,10 +153,7 @@ impl McpHostBridge for GpuiMcpHostBridge {
 
             // Reuse any already-open session for this connectionId first.
             let snapshots = self.ssh.list_snapshots().await?;
-            if let Some(existing) = snapshots
-                .iter()
-                .find(|s| s.connection_id == target_id.0)
-            {
+            if let Some(existing) = snapshots.iter().find(|s| s.connection_id == target_id.0) {
                 return Ok(json!({
                     "sessionId": existing.session_id.to_string(),
                     "connectionId": target_id.0,
@@ -921,14 +916,14 @@ async fn execute_ssh_tool(call: &AiToolCall, ctx: &ToolExecContext<'_>) -> (Stri
                 || due_at_ms.is_some();
 
             if background {
-                let job_timeout_ms = args
-                    .get("jobTimeoutMs")
-                    .and_then(Value::as_u64)
-                    .or_else(|| {
-                        args.get("jobTimeoutSec")
-                            .and_then(Value::as_u64)
-                            .map(|s| s.saturating_mul(1000))
-                    });
+                let job_timeout_ms =
+                    args.get("jobTimeoutMs")
+                        .and_then(Value::as_u64)
+                        .or_else(|| {
+                            args.get("jobTimeoutSec")
+                                .and_then(Value::as_u64)
+                                .map(|s| s.saturating_mul(1000))
+                        });
                 let note = args
                     .get("note")
                     .and_then(Value::as_str)

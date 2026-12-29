@@ -73,11 +73,7 @@ fn strip_verbatim_prefix(path: &Path) -> String {
 }
 
 fn find_rc_exe() -> Option<PathBuf> {
-    if Command::new("rc.exe")
-        .arg("/?")
-        .output()
-        .is_ok()
-    {
+    if Command::new("rc.exe").arg("/?").output().is_ok() {
         return Some(PathBuf::from("rc.exe"));
     }
 

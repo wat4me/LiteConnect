@@ -1,5 +1,3 @@
-use crate::ui::spx;
-use crate::ui::metrics;
 use crate::app::{ConnTestBadge, GroupFilter, LiteConnectGpuiApp};
 use crate::inputs::InputId;
 use crate::theme::{
@@ -8,6 +6,8 @@ use crate::theme::{
     text_primary, text_secondary, warning,
 };
 use crate::ui::make_tooltip;
+use crate::ui::metrics;
+use crate::ui::spx;
 use gpui::{
     ClickEvent, Context, FontWeight, Hsla, MouseButton, MouseDownEvent, PathPromptOptions, Pixels,
     Point, SharedString, Window, div, prelude::*, px, rgb, svg,
@@ -103,7 +103,8 @@ fn render_smart_nav_row(
         .border_1()
         .cursor_pointer()
         .when(active, |d| {
-            d.bg(bg_active_pill()).border_color(gpui::transparent_black())
+            d.bg(bg_active_pill())
+                .border_color(gpui::transparent_black())
         })
         .when(!active, |d| {
             d.border_color(gpui::transparent_black())
@@ -270,25 +271,37 @@ fn truncate_chars(text: &str, max_chars: usize) -> String {
 }
 
 impl LiteConnectGpuiApp {
-    pub(crate) fn navigate_connections(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn navigate_connections(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (_, rows, _) = self.filtered_and_sorted_connections();
-        if rows.is_empty() { return; }
-        let current = rows.iter().position(|c| Some(&c.profile.id) == self.conn_cursor.as_ref());
+        if rows.is_empty() {
+            return;
+        }
+        let current = rows
+            .iter()
+            .position(|c| Some(&c.profile.id) == self.conn_cursor.as_ref());
         let index = match key {
-            "down" => current.map_or(0, |i| (i+1).min(rows.len()-1)),
-            "up" => current.map_or(rows.len()-1, |i| i.saturating_sub(1)),
+            "down" => current.map_or(0, |i| (i + 1).min(rows.len() - 1)),
+            "up" => current.map_or(rows.len() - 1, |i| i.saturating_sub(1)),
             "enter" if current.is_none() && !self.search_query.trim().is_empty() => 0,
-            _ => { let Some(i) = current else {return}; i }
+            _ => {
+                let Some(i) = current else { return };
+                i
+            }
         };
         let id = rows[index].profile.id.clone();
         self.conn_cursor = Some(id.clone());
         self.conn_scroll.scroll_to_item(index);
         if key == "enter" {
-            self.blur_inputs(window,cx);
+            self.blur_inputs(window, cx);
             self.status_line = format!("正在连接 {}…", rows[index].profile.name);
-            self.backend.connect_saved(id,120,36);
+            self.backend.connect_saved(id, 120, 36);
         } else if key == "space" {
-            self.toggle_conn_selection(id,true,false,&[]);
+            self.toggle_conn_selection(id, true, false, &[]);
         }
         cx.notify();
     }
@@ -304,9 +317,7 @@ impl LiteConnectGpuiApp {
                 GroupFilter::Tag(tag) => c.color_tag.as_deref() == Some(tag.as_str()),
                 GroupFilter::Group(i) => self.groups.get(*i).is_some_and(|g| {
                     let subtree = group_subtree_ids(&self.groups, &g.id);
-                    c.group
-                        .as_deref()
-                        .is_some_and(|gid| subtree.contains(gid))
+                    c.group.as_deref().is_some_and(|gid| subtree.contains(gid))
                 }),
             })
             .collect();
@@ -341,9 +352,7 @@ impl LiteConnectGpuiApp {
                     .iter()
                     .filter(|c| {
                         let in_active = subtree.as_ref().is_some_and(|set| {
-                            c.group
-                                .as_deref()
-                                .is_some_and(|gid| set.contains(gid))
+                            c.group.as_deref().is_some_and(|gid| set.contains(gid))
                         });
                         !in_active && conn_matches_query(c, &query)
                     })
@@ -352,7 +361,9 @@ impl LiteConnectGpuiApp {
                 0
             };
 
-        let sort_mode = if self.group_filter == GroupFilter::Recent && self.conn_sort_mode == ConnSortMode::Default {
+        let sort_mode = if self.group_filter == GroupFilter::Recent
+            && self.conn_sort_mode == ConnSortMode::Default
+        {
             ConnSortMode::Recent
         } else {
             self.conn_sort_mode
@@ -468,33 +479,38 @@ impl LiteConnectGpuiApp {
             }
         }
 
-        div().relative().flex().size_full().child(group_panel).child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .h_full()
-                .overflow_hidden()
-                .px(spx(20.0))
-                .pt(spx(16.0))
-                .pb(spx(12.0))
-                .child(toolbar)
-                .when_some(cross_hint, gpui::ParentElement::child)
-                .child(
-                    div()
-                        .relative()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_h_0()
-                        .child(list_col)
-                        .child(crate::ui::vertical_scrollbar(
-                            "conn-list-scrollbar",
-                            self.conn_scroll.clone(),
-                        )),
-                )
-                .when_some(multi_bar, gpui::ParentElement::child),
-        )
+        div()
+            .relative()
+            .flex()
+            .size_full()
+            .child(group_panel)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .h_full()
+                    .overflow_hidden()
+                    .px(spx(20.0))
+                    .pt(spx(16.0))
+                    .pb(spx(12.0))
+                    .child(toolbar)
+                    .when_some(cross_hint, gpui::ParentElement::child)
+                    .child(
+                        div()
+                            .relative()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_h_0()
+                            .child(list_col)
+                            .child(crate::ui::vertical_scrollbar(
+                                "conn-list-scrollbar",
+                                self.conn_scroll.clone(),
+                            )),
+                    )
+                    .when_some(multi_bar, gpui::ParentElement::child),
+            )
     }
 
     #[allow(clippy::too_many_lines)]
@@ -560,7 +576,9 @@ impl LiteConnectGpuiApp {
                     .flex()
                     .items_center()
                     .gap(spx(6.0))
-                    .when(ai_count > 0, |d| d.child(render_count_pill(ai_count, false)))
+                    .when(ai_count > 0, |d| {
+                        d.child(render_count_pill(ai_count, false))
+                    })
                     .child(
                         svg()
                             .path("icons/chevron-right.svg")
@@ -582,7 +600,9 @@ impl LiteConnectGpuiApp {
             .text_size(spx(metrics::CAPTION))
             .text_color(Hsla::from(text_secondary()).alpha(0.85))
             .child("导航");
-        let group_search_box = div().mb(spx(10.0)).child(self.input_view(InputId::GroupSearch));
+        let group_search_box = div()
+            .mb(spx(10.0))
+            .child(self.input_view(InputId::GroupSearch));
 
         let mut scroll_col = div()
             .id("conn-group-panel-scroll")
@@ -688,7 +708,8 @@ impl LiteConnectGpuiApp {
                             .border_1()
                             .cursor_pointer()
                             .when(active, |d| {
-                                d.bg(bg_active_pill()).border_color(gpui::transparent_black())
+                                d.bg(bg_active_pill())
+                                    .border_color(gpui::transparent_black())
                             })
                             .when(!active, |d| {
                                 d.border_color(gpui::transparent_black())
@@ -769,9 +790,7 @@ impl LiteConnectGpuiApp {
             let g_matches = gq.is_empty() || g.name.to_ascii_lowercase().contains(&gq);
             let any_descendant_matches = !gq.is_empty()
                 && self.connections.iter().any(|c| {
-                    c.group
-                        .as_deref()
-                        .is_some_and(|gid| subtree.contains(gid))
+                    c.group.as_deref().is_some_and(|gid| subtree.contains(gid))
                         && conn_matches_query(c, &gq)
                 });
             if !g_matches && matching_conns.is_empty() && !any_descendant_matches {
@@ -811,7 +830,8 @@ impl LiteConnectGpuiApp {
                     d.bg(bg_active_pill()).border_color(accent())
                 })
                 .when(!is_drag_group_target && active, |d| {
-                    d.bg(bg_active_pill()).border_color(gpui::transparent_black())
+                    d.bg(bg_active_pill())
+                        .border_color(gpui::transparent_black())
                 })
                 .when(!is_drag_group_target && !active, |d| {
                     d.border_color(gpui::transparent_black())
@@ -1088,7 +1108,9 @@ impl LiteConnectGpuiApp {
                                     .w(spx(12.0))
                                     .flex_shrink_0()
                                     .when(has_tag, |d| {
-                                        d.child(div().size(spx(7.0)).rounded_full().bg(rgb(dot_hex)))
+                                        d.child(
+                                            div().size(spx(7.0)).rounded_full().bg(rgb(dot_hex)),
+                                        )
                                     }),
                             )
                             .child(
@@ -1213,7 +1235,8 @@ impl LiteConnectGpuiApp {
         div()
             .flex()
             .flex_col()
-            .w(spx(metrics::SIDEBAR)).flex_shrink_0()
+            .w(spx(metrics::SIDEBAR))
+            .flex_shrink_0()
             .h_full()
             .p(spx(metrics::INSET))
             .bg(bg_panel())
@@ -1304,7 +1327,11 @@ impl LiteConnectGpuiApp {
                             .child(summary_txt),
                     )
                     .child(
-                        div().text_size(spx(metrics::CAPTION)).text_color(text_secondary()).truncate().child("/ 搜索    ↑ ↓ 选择    Enter 连接"),
+                        div()
+                            .text_size(spx(metrics::CAPTION))
+                            .text_color(text_secondary())
+                            .truncate()
+                            .child("/ 搜索    ↑ ↓ 选择    Enter 连接"),
                     )
                     .when(filters_active, |d| {
                         d.child(
@@ -1372,7 +1399,9 @@ impl LiteConnectGpuiApp {
                                         .right_0()
                                         .top(px(34.0))
                                         .occlude()
-                                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation()
+                                        })
                                         .flex()
                                         .flex_col()
                                         .w(spx(156.0))
@@ -1449,7 +1478,9 @@ impl LiteConnectGpuiApp {
                             }),
                     )
                     .child(
-                        crate::ui::Button::new("add-conn-primary-btn", "新建连接").variant(crate::ui::ButtonVariant::Primary).icon("icons/plus.svg")
+                        crate::ui::Button::new("add-conn-primary-btn", "新建连接")
+                            .variant(crate::ui::ButtonVariant::Primary)
+                            .icon("icons/plus.svg")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_new_conn_modal();
                                 this.sync_conn_modal_inputs(cx);
@@ -1576,10 +1607,10 @@ impl LiteConnectGpuiApp {
                             .child(tag_label),
                     );
                 }
-                d.child(gpui::deferred(menu.occlude().on_mouse_down(
-                    gpui::MouseButton::Left,
-                    |_, _, cx| cx.stop_propagation(),
-                )))
+                d.child(gpui::deferred(
+                    menu.occlude()
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+                ))
             });
 
         let cur_sort_label = SORT_OPTIONS
@@ -1662,20 +1693,25 @@ impl LiteConnectGpuiApp {
                             .child(label),
                     );
                 }
-                d.child(gpui::deferred(menu.occlude().on_mouse_down(
-                    gpui::MouseButton::Left,
-                    |_, _, cx| cx.stop_propagation(),
-                )))
+                d.child(gpui::deferred(
+                    menu.occlude()
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+                ))
             });
 
         let app = cx.entity().downgrade();
         let density_toggle = crate::ui::segmented_control(
-            [("conn-density-standard", "标准", false), ("conn-density-compact", "紧凑", true)]
-                .into_iter()
-                .map(|(id, label, value)| crate::ui::SegmentedOption {
-                    id: id.into(), label: label.into(), value,
-                })
-                .collect(),
+            [
+                ("conn-density-standard", "标准", false),
+                ("conn-density-compact", "紧凑", true),
+            ]
+            .into_iter()
+            .map(|(id, label, value)| crate::ui::SegmentedOption {
+                id: id.into(),
+                label: label.into(),
+                value,
+            })
+            .collect(),
             &self.conn_compact,
             move |compact, _, cx| {
                 let _ = app.update(cx, |this, cx| {
@@ -1710,7 +1746,12 @@ impl LiteConnectGpuiApp {
     #[allow(clippy::too_many_lines)]
     fn render_multi_select_bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let selected_count = self.conn_selected_ids.len();
-        let mut chips = div().flex().flex_wrap().items_center().gap(spx(5.0)).flex_1();
+        let mut chips = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(spx(5.0))
+            .flex_1();
         for (ci, cid) in self.conn_selected_ids.iter().enumerate() {
             if let Some(c) = self.connections.iter().find(|c| &c.profile.id == cid) {
                 let cid_rm = cid.clone();
@@ -1860,30 +1901,41 @@ impl LiteConnectGpuiApp {
             "点击右上角「新建连接」添加服务器配置，密码与私钥将在本地加密保存。"
         };
 
-        crate::ui::empty_state(if filters_active { "icons/search.svg" } else { "icons/terminal.svg" }, title, subtitle)
-            .pt(spx(68.0))
-            .when(filters_active, |d| {
-                d.child(
-                    crate::ui::Button::new("conn-empty-clear-filters", "清除筛选")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.search_query.clear();
-                            this.set_input_value(InputId::ConnSearch, "", cx);
-                            this.conn_color_filter = None;
-                            cx.notify();
-                        })),
-                )
-            })
-            .when(!filters_active, |d| {
-                d.child(
-                    crate::ui::Button::new("conn-empty-new-btn", "新建连接").variant(crate::ui::ButtonVariant::Primary).icon("icons/plus.svg")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_new_conn_modal();
-                            this.sync_conn_modal_inputs(cx);
-                            this.focus_input(InputId::ModalName, window, cx);
-                            cx.notify();
-                        })),
-                )
-            })
+        crate::ui::empty_state(
+            if filters_active {
+                "icons/search.svg"
+            } else {
+                "icons/terminal.svg"
+            },
+            title,
+            subtitle,
+        )
+        .pt(spx(68.0))
+        .when(filters_active, |d| {
+            d.child(
+                crate::ui::Button::new("conn-empty-clear-filters", "清除筛选").on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.search_query.clear();
+                        this.set_input_value(InputId::ConnSearch, "", cx);
+                        this.conn_color_filter = None;
+                        cx.notify();
+                    }),
+                ),
+            )
+        })
+        .when(!filters_active, |d| {
+            d.child(
+                crate::ui::Button::new("conn-empty-new-btn", "新建连接")
+                    .variant(crate::ui::ButtonVariant::Primary)
+                    .icon("icons/plus.svg")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_new_conn_modal();
+                        this.sync_conn_modal_inputs(cx);
+                        this.focus_input(InputId::ModalName, window, cx);
+                        cx.notify();
+                    })),
+            )
+        })
     }
 
     #[allow(clippy::too_many_lines)]
@@ -2248,20 +2300,18 @@ impl LiteConnectGpuiApp {
         let row_bounds_cell =
             std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::<gpui::Pixels>::default()));
         let row_bounds_move = row_bounds_cell.clone();
-        let drag_marker = self
-            .conn_drag
-            .as_ref()
-            .filter(|d| d.active)
-            .and_then(|d| {
-                d.hover_conn
-                    .as_ref()
-                    .filter(|(id, _)| id == &conn.profile.id)
-                    .map(|(_, after)| *after)
-            });
+        let drag_marker = self.conn_drag.as_ref().filter(|d| d.active).and_then(|d| {
+            d.hover_conn
+                .as_ref()
+                .filter(|(id, _)| id == &conn.profile.id)
+                .map(|(_, after)| *after)
+        });
 
         div()
             .id(("conn-card", idx))
-            .when(self.conn_cursor.as_ref() == Some(&conn.profile.id), |d| d.border_1().border_color(accent()))
+            .when(self.conn_cursor.as_ref() == Some(&conn.profile.id), |d| {
+                d.border_1().border_color(accent())
+            })
             .relative()
             .flex()
             .items_center()
@@ -2272,7 +2322,11 @@ impl LiteConnectGpuiApp {
             .px(spx(10.0))
             .rounded(spx(metrics::RADIUS))
             .border_b_1()
-            .border_color(if self.conn_cursor.as_ref() == Some(&conn.profile.id) { Hsla::from(accent()) } else { Hsla::from(border_subtle()).alpha(0.65) })
+            .border_color(if self.conn_cursor.as_ref() == Some(&conn.profile.id) {
+                Hsla::from(accent())
+            } else {
+                Hsla::from(border_subtle()).alpha(0.65)
+            })
             .when(drag_marker == Some(false), |d| {
                 d.border_t_2().border_color(accent())
             })
@@ -2401,7 +2455,6 @@ impl LiteConnectGpuiApp {
         let conn_for_edit = conn.clone();
         let conn_for_dup = conn.clone();
         let conn_for_pin = conn.clone();
-
 
         let mut move_list = div()
             .id("conn-ctx-move-groups-scroll")
@@ -2571,10 +2624,15 @@ impl LiteConnectGpuiApp {
                 }),
             ));
 
-        crate::ui::context_menu("conn-ctx-backdrop", menu.pos, card, cx.listener(|this, _, _, cx| {
-            this.conn_context_menu = None;
-            cx.notify();
-        }))
+        crate::ui::context_menu(
+            "conn-ctx-backdrop",
+            menu.pos,
+            card,
+            cx.listener(|this, _, _, cx| {
+                this.conn_context_menu = None;
+                cx.notify();
+            }),
+        )
     }
 
     fn conn_ctx_menu_btn(
@@ -2746,7 +2804,9 @@ impl LiteConnectGpuiApp {
                     .py(spx(6.0))
                     .rounded(spx(5.0))
                     .text_size(spx(12.0))
-                    .when(already_top, |d| d.opacity(0.45).text_color(text_secondary()))
+                    .when(already_top, |d| {
+                        d.opacity(0.45).text_color(text_secondary())
+                    })
                     .when(!already_top, |d| {
                         d.cursor_pointer()
                             .text_color(text_primary())

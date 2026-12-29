@@ -1,6 +1,6 @@
-use crate::ui::metrics::spx;
 use crate::theme::{accent, bg_panel, border_color, text_primary, text_secondary};
 use crate::ui::metrics;
+use crate::ui::metrics::spx;
 use gpui::{AnyElement, Bounds, Hsla, Pixels, Point, div, prelude::*, px};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -202,28 +202,16 @@ pub fn render_split_drop_overlay(target: SplitDropTarget, label: &str) -> AnyEle
     let mut overlay = div().absolute().inset_0().flex();
     match side {
         SplitSide::Left => {
-            overlay = overlay
-                .flex_row()
-                .child(preview_half)
-                .child(div().flex_1());
+            overlay = overlay.flex_row().child(preview_half).child(div().flex_1());
         }
         SplitSide::Right => {
-            overlay = overlay
-                .flex_row()
-                .child(div().flex_1())
-                .child(preview_half);
+            overlay = overlay.flex_row().child(div().flex_1()).child(preview_half);
         }
         SplitSide::Top => {
-            overlay = overlay
-                .flex_col()
-                .child(preview_half)
-                .child(div().flex_1());
+            overlay = overlay.flex_col().child(preview_half).child(div().flex_1());
         }
         SplitSide::Bottom => {
-            overlay = overlay
-                .flex_col()
-                .child(div().flex_1())
-                .child(preview_half);
+            overlay = overlay.flex_col().child(div().flex_1()).child(preview_half);
         }
     }
 

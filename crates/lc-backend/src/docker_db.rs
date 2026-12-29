@@ -337,7 +337,8 @@ impl GpuiBackend {
                     });
                 }
                 Err(err) => {
-                    let _ = tx.try_send(UiEvent::StatusNotice(format!("刷新数据库列表失败: {err}")));
+                    let _ =
+                        tx.try_send(UiEvent::StatusNotice(format!("刷新数据库列表失败: {err}")));
                 }
             }
         });
@@ -539,7 +540,10 @@ impl GpuiBackend {
         let db_mgr = self.db_manager.clone();
         let tx = self.ui_tx.clone();
         self.rt.spawn(async move {
-            match db_mgr.insert_row(&session_id, &database, &table, &values).await {
+            match db_mgr
+                .insert_row(&session_id, &database, &table, &values)
+                .await
+            {
                 Ok(n) => {
                     let _ = tx.try_send(UiEvent::DbRowMutated {
                         tab_id,
@@ -716,9 +720,10 @@ impl GpuiBackend {
         let cancels = Arc::clone(&self.db_script_cancels);
         let tx = self.ui_tx.clone();
         let job_out = job_id.clone();
-        let name = path
-            .file_name()
-            .map_or_else(|| "script.sql".to_owned(), |n| n.to_string_lossy().into_owned());
+        let name = path.file_name().map_or_else(
+            || "script.sql".to_owned(),
+            |n| n.to_string_lossy().into_owned(),
+        );
         self.rt.spawn(async move {
             let sql = match tokio::fs::read_to_string(&path).await {
                 Ok(s) => s,
@@ -743,15 +748,23 @@ impl GpuiBackend {
             let job_prog = job_out.clone();
             let name_prog = name.clone();
             let res = db_mgr
-                .run_sql_script(&session_id, database.as_deref(), &sql, cancel, move |done, line| {
-                    if done == 1 || done % 20 == 0 {
-                        let _ = tx_prog.try_send(UiEvent::DbScriptStatus {
-                            job_id: job_prog.clone(),
-                            state: "running".to_owned(),
-                            text: format!("执行中 {name_prog} · 已完成 {done} 条（第 {line} 行）"),
-                        });
-                    }
-                })
+                .run_sql_script(
+                    &session_id,
+                    database.as_deref(),
+                    &sql,
+                    cancel,
+                    move |done, line| {
+                        if done == 1 || done % 20 == 0 {
+                            let _ = tx_prog.try_send(UiEvent::DbScriptStatus {
+                                job_id: job_prog.clone(),
+                                state: "running".to_owned(),
+                                text: format!(
+                                    "执行中 {name_prog} · 已完成 {done} 条（第 {line} 行）"
+                                ),
+                            });
+                        }
+                    },
+                )
                 .await;
             if let Ok(mut map) = cancels.lock() {
                 map.remove(&job_out);

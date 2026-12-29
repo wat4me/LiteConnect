@@ -96,10 +96,7 @@ impl InMemoryHostKeyStore {
 
     pub fn trust(&self, host: &str, port: u16, fingerprint: impl Into<String>) {
         if let Ok(mut guard) = self.entries.write() {
-            guard.insert(
-                (host.trim().to_ascii_lowercase(), port),
-                fingerprint.into(),
-            );
+            guard.insert((host.trim().to_ascii_lowercase(), port), fingerprint.into());
         }
     }
 }

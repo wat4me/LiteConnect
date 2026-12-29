@@ -1,25 +1,27 @@
-use crate::ui::spx;
-use crate::backend::{AiChatSegment, AiKnowledgeMode, AiToolPermission, AiToolRunItem, AiToolRunStatus};
-use crate::ui::metrics;
 use crate::app::LiteConnectGpuiApp;
+use crate::backend::{
+    AiChatSegment, AiKnowledgeMode, AiToolPermission, AiToolRunItem, AiToolRunStatus,
+};
 use crate::inputs::InputId;
 use crate::theme::{
     accent, accent_hover, accent_text, bg_active_pill, bg_hover, bg_panel, bg_primary,
     bg_secondary, bg_tertiary, border_color, border_subtle, danger, icon_muted, success,
     text_primary, text_secondary,
 };
+use crate::ui::metrics;
+use crate::ui::spx;
 use crate::ui::{badge_pill, icon_btn, make_tooltip, pill_btn};
 use bytes::Bytes;
 use gpui::{
     ClipboardItem, Context, Div, ElementId, FontStyle, FontWeight, HighlightStyle, SharedString,
     Stateful, StyledText, UnderlineStyle, div, prelude::*, px, svg,
 };
+use lc_ai::{AiProtocol, AiRole, AiUsage};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::sync::Arc;
-use lc_ai::{AiProtocol, AiRole, AiUsage};
 
 #[derive(Debug, Clone)]
 pub struct AiChatBubble {
@@ -47,10 +49,22 @@ enum InlineSpanKind {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum RichMdBlock {
-    Heading { level: u8, text: String },
-    Code { lang: String, code: String },
-    Table { headers: Vec<String>, rows: Vec<Vec<String>> },
-    ListItem { marker: String, text: String },
+    Heading {
+        level: u8,
+        text: String,
+    },
+    Code {
+        lang: String,
+        code: String,
+    },
+    Table {
+        headers: Vec<String>,
+        rows: Vec<Vec<String>>,
+    },
+    ListItem {
+        marker: String,
+        text: String,
+    },
     Blockquote(String),
     Rule,
     Paragraph(String),
@@ -129,10 +143,7 @@ fn compile_cached_rich_markdown(content: &str) -> Vec<CachedRichMdBlock> {
             },
             RichMdBlock::Code { lang, code } => CachedRichMdBlock::Code { lang, code },
             RichMdBlock::Table { headers, rows } => CachedRichMdBlock::Table {
-                headers: headers
-                    .iter()
-                    .map(|h| ParsedInlineText::parse(h))
-                    .collect(),
+                headers: headers.iter().map(|h| ParsedInlineText::parse(h)).collect(),
                 rows: rows
                     .iter()
                     .map(|r| r.iter().map(|c| ParsedInlineText::parse(c)).collect())
@@ -190,11 +201,7 @@ fn cached_rich_markdown(content: &str) -> Arc<Vec<CachedRichMdBlock>> {
     })
 }
 
-fn push_bold_inner(
-    inner: &str,
-    out: &mut String,
-    spans: &mut Vec<(Range<usize>, InlineSpanKind)>,
-) {
+fn push_bold_inner(inner: &str, out: &mut String, spans: &mut Vec<(Range<usize>, InlineSpanKind)>) {
     let mut j = 0usize;
     while j < inner.len() {
         let rest = &inner[j..];
@@ -599,7 +606,10 @@ fn parse_rich_markdown(text: &str) -> Vec<RichMdBlock> {
         }
 
         // Blockquote
-        if let Some(rest) = trimmed.strip_prefix("> ").or_else(|| trimmed.strip_prefix('>')) {
+        if let Some(rest) = trimmed
+            .strip_prefix("> ")
+            .or_else(|| trimmed.strip_prefix('>'))
+        {
             flush_paragraph(&mut para_lines, &mut blocks);
             blocks.push(RichMdBlock::Blockquote(rest.trim().to_owned()));
             i += 1;
@@ -689,7 +699,12 @@ fn estimate_context_usage(messages: &[AiChatBubble], model: &str) -> (u64, u64, 
     let used = messages
         .iter()
         .rev()
-        .find_map(|m| m.usage.as_ref().and_then(|u| u.total_tokens).filter(|&t| t > 0))
+        .find_map(|m| {
+            m.usage
+                .as_ref()
+                .and_then(|u| u.total_tokens)
+                .filter(|&t| t > 0)
+        })
         .unwrap_or_else(|| {
             let chars: usize = messages
                 .iter()
@@ -729,9 +744,9 @@ fn format_tool_run_display(run: &AiToolRunItem) -> (String, String) {
     let parsed_args = serde_json::from_str::<serde_json::Value>(run.args.trim()).ok();
     let label = match run.name.as_str() {
         "exec" | "ssh_exec" | "run_command" => {
-            let is_sched = parsed_args.as_ref().is_some_and(|v| {
-                v.get("startAfterMs").is_some() || v.get("startAt").is_some()
-            });
+            let is_sched = parsed_args
+                .as_ref()
+                .is_some_and(|v| v.get("startAfterMs").is_some() || v.get("startAt").is_some());
             let is_bg = parsed_args
                 .as_ref()
                 .and_then(|v| v.get("background"))
@@ -948,7 +963,10 @@ fn chip_pill(
 
 impl LiteConnectGpuiApp {
     #[allow(clippy::too_many_lines)]
-    pub(crate) fn render_ai_workspace_page(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(crate) fn render_ai_workspace_page(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let sidebar = self.render_ai_workspace_sidebar(cx);
         let header = self.render_ai_workspace_header(cx);
         let host_picker_card = self.ai_host_picker_open.then(|| {
@@ -1053,19 +1071,16 @@ impl LiteConnectGpuiApp {
                 )
         };
 
-        let composer_footer = div()
-            .w_full()
-            .flex_shrink_0()
-            .child(
-                div()
-                    .w_full()
-                    .max_w(spx(780.0))
-                    .mx_auto()
-                    .px(spx(24.0))
-                    .pt(spx(6.0))
-                    .pb(spx(14.0))
-                    .child(self.render_ai_ws_composer(false, cx)),
-            );
+        let composer_footer = div().w_full().flex_shrink_0().child(
+            div()
+                .w_full()
+                .max_w(spx(780.0))
+                .mx_auto()
+                .px(spx(24.0))
+                .pt(spx(6.0))
+                .pb(spx(14.0))
+                .child(self.render_ai_ws_composer(false, cx)),
+        );
 
         let mut chat_col = div()
             .relative()
@@ -1152,7 +1167,10 @@ impl LiteConnectGpuiApp {
             .cursor_pointer()
             .text_size(spx(12.5))
             .text_color(text_secondary())
-            .hover(|s| s.bg(gpui::Hsla::from(bg_hover()).alpha(0.55)).text_color(text_primary()))
+            .hover(|s| {
+                s.bg(gpui::Hsla::from(bg_hover()).alpha(0.55))
+                    .text_color(text_primary())
+            })
             .on_click(cx.listener(|this, _, _, cx| {
                 this.ai_workspace_active = false;
                 this.home_active = true;
@@ -1180,7 +1198,10 @@ impl LiteConnectGpuiApp {
             .border_color(border_subtle())
             .shadow_xs()
             .cursor_pointer()
-            .hover(|s| s.bg(gpui::Hsla::from(bg_hover()).alpha(0.45)).border_color(border_color()))
+            .hover(|s| {
+                s.bg(gpui::Hsla::from(bg_hover()).alpha(0.45))
+                    .border_color(border_color())
+            })
             .text_size(spx(12.5))
             .font_weight(gpui::FontWeight::MEDIUM)
             .text_color(text_primary())
@@ -1190,7 +1211,12 @@ impl LiteConnectGpuiApp {
                 this.focus_input(InputId::AiPrompt, window, cx);
                 cx.notify();
             }))
-            .child(svg().path("icons/plus.svg").size(spx(13.0)).text_color(icon_muted()))
+            .child(
+                svg()
+                    .path("icons/plus.svg")
+                    .size(spx(13.0))
+                    .text_color(icon_muted()),
+            )
             .child("新建对话");
 
         // Currently active session card under "已打开会话"
@@ -1489,7 +1515,13 @@ impl LiteConnectGpuiApp {
             .border_color(border_subtle())
             .child(back_link)
             .child(new_btn)
-            .child(div().my(spx(10.0)).h(px(1.0)).w_full().bg(gpui::Hsla::from(border_subtle()).alpha(0.80)))
+            .child(
+                div()
+                    .my(spx(10.0))
+                    .h(px(1.0))
+                    .w_full()
+                    .bg(gpui::Hsla::from(border_subtle()).alpha(0.80)),
+            )
             .children(active_card)
             .child(hist_header)
             .child(thread_rows)
@@ -1531,9 +1563,7 @@ impl LiteConnectGpuiApp {
             .border_1()
             .cursor_pointer()
             .when(is_active, |d| {
-                d.bg(bg_primary())
-                    .border_color(border_subtle())
-                    .shadow_xs()
+                d.bg(bg_primary()).border_color(border_subtle()).shadow_xs()
             })
             .when(!is_active, |d| {
                 d.border_color(gpui::transparent_black())
@@ -1610,11 +1640,13 @@ impl LiteConnectGpuiApp {
                                     } else {
                                         "置顶"
                                     }))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.toggle_pin_ai_thread(&pin_scope, &pin_id);
-                                        cx.notify();
-                                    })),
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.toggle_pin_ai_thread(&pin_scope, &pin_id);
+                                            cx.notify();
+                                        },
+                                    )),
                                 )
                                 .child(
                                     icon_btn(
@@ -1634,11 +1666,13 @@ impl LiteConnectGpuiApp {
                                     } else {
                                         "归档"
                                     }))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        this.toggle_archive_ai_thread(&arc_scope, &arc_id);
-                                        cx.notify();
-                                    })),
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.toggle_archive_ai_thread(&arc_scope, &arc_id);
+                                            cx.notify();
+                                        },
+                                    )),
                                 )
                                 .child(
                                     div()
@@ -1918,10 +1952,12 @@ impl LiteConnectGpuiApp {
                                 } else {
                                     "连接并打开终端"
                                 }))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.open_host_terminal_from_ai(&cid_term);
-                                    cx.notify();
-                                })),
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.open_host_terminal_from_ai(&cid_term);
+                                        cx.notify();
+                                    },
+                                )),
                             )
                             .child(
                                 icon_btn(
@@ -1933,10 +1969,12 @@ impl LiteConnectGpuiApp {
                                     text_secondary(),
                                 )
                                 .tooltip(crate::ui::make_tooltip("取消关联"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.toggle_ai_workspace_host(&cid_rm);
-                                    cx.notify();
-                                })),
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        this.toggle_ai_workspace_host(&cid_rm);
+                                        cx.notify();
+                                    },
+                                )),
                             ),
                     ),
             );
@@ -1993,7 +2031,11 @@ impl LiteConnectGpuiApp {
                     .find(|c| &c.profile.id == cid)
                     .map(|c| c.profile.name.as_str())
             });
-            let state = if live_hosts > 0 { "已连接" } else { "未连接" };
+            let state = if live_hosts > 0 {
+                "已连接"
+            } else {
+                "未连接"
+            };
             name.map_or_else(
                 || format!("已连接 {live_hosts}/{total_hosts}"),
                 |n| format!("{n} · {state}"),
@@ -2245,11 +2287,7 @@ impl LiteConnectGpuiApp {
                                 let seg_idx = start + offset;
                                 let expanded = msg.expanded_segments.contains(&seg_idx);
                                 col = col.child(self.render_standalone_reasoning_segment(
-                                    idx,
-                                    seg_idx,
-                                    text,
-                                    expanded,
-                                    cx,
+                                    idx, seg_idx, text, expanded, cx,
                                 ));
                             }
                         }
@@ -2297,7 +2335,9 @@ impl LiteConnectGpuiApp {
     ) -> impl IntoElement + use<> {
         let mut r_block = div().flex().flex_col().gap(spx(4.0)).child(
             div()
-                .id(SharedString::from(format!("ai-ws-reason-{msg_idx}-{seg_idx}")))
+                .id(SharedString::from(format!(
+                    "ai-ws-reason-{msg_idx}-{seg_idx}"
+                )))
                 .flex()
                 .items_center()
                 .gap(spx(5.0))
@@ -2378,7 +2418,9 @@ impl LiteConnectGpuiApp {
 
         let mut group = div().flex().flex_col().gap(spx(4.0)).child(
             div()
-                .id(SharedString::from(format!("ai-ws-proc-{msg_idx}-{group_key}")))
+                .id(SharedString::from(format!(
+                    "ai-ws-proc-{msg_idx}-{group_key}"
+                )))
                 .flex()
                 .items_center()
                 .gap(spx(5.0))
@@ -2505,7 +2547,8 @@ impl LiteConnectGpuiApp {
                     AiChatSegment::Tool(run_id) => {
                         if let Some(run) = all_runs.iter().find(|r| &r.id == run_id) {
                             let (action_label, hint) = format_tool_run_display(run);
-                            let hint_preview = hint.split_whitespace().collect::<Vec<_>>().join(" ");
+                            let hint_preview =
+                                hint.split_whitespace().collect::<Vec<_>>().join(" ");
                             let show_hint_preview = !step_open && !hint_preview.is_empty();
                             let out_preview = if step_open {
                                 truncate_chars_simple(run.output.trim(), 480)
@@ -2559,12 +2602,10 @@ impl LiteConnectGpuiApp {
                                             .bg(dot_color),
                                     )
                                     .when(!run.host_label.is_empty(), |d| {
-                                        d.child(
-                                            div().flex_shrink_0().child(badge_pill(
-                                                run.host_label.clone(),
-                                                text_secondary(),
-                                            )),
-                                        )
+                                        d.child(div().flex_shrink_0().child(badge_pill(
+                                            run.host_label.clone(),
+                                            text_secondary(),
+                                        )))
                                     })
                                     .child(
                                         div()
@@ -2586,9 +2627,7 @@ impl LiteConnectGpuiApp {
                                                 .child(hint_preview),
                                         )
                                     })
-                                    .when(!show_hint_preview, |d| {
-                                        d.child(div().flex_1())
-                                    })
+                                    .when(!show_hint_preview, |d| d.child(div().flex_1()))
                                     .child(
                                         div()
                                             .flex_shrink_0()
@@ -2667,10 +2706,11 @@ impl LiteConnectGpuiApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let copy_text = msg.content.clone();
-        let usage_opt = msg
-            .usage
-            .as_ref()
-            .and_then(|u| u.total_tokens.filter(|&t| t > 0).map(|t| (t, u.input_tokens, u.output_tokens)));
+        let usage_opt = msg.usage.as_ref().and_then(|u| {
+            u.total_tokens
+                .filter(|&t| t > 0)
+                .map(|t| (t, u.input_tokens, u.output_tokens))
+        });
         let popover_open = self.ai_usage_popover_msg == Some(idx);
 
         div()
@@ -2756,14 +2796,12 @@ impl LiteConnectGpuiApp {
                                             .text_size(spx(11.0))
                                             .text_color(text_secondary())
                                             .child("输入 Token")
-                                            .child(
-                                                div()
-                                                    .text_color(text_primary())
-                                                    .child(input_opt.map_or_else(
-                                                        || "未报告".to_owned(),
-                                                        |v| format!("{v} tok"),
-                                                    )),
-                                            ),
+                                            .child(div().text_color(text_primary()).child(
+                                                input_opt.map_or_else(
+                                                    || "未报告".to_owned(),
+                                                    |v| format!("{v} tok"),
+                                                ),
+                                            )),
                                     )
                                     .child(
                                         div()
@@ -2772,14 +2810,12 @@ impl LiteConnectGpuiApp {
                                             .text_size(spx(11.0))
                                             .text_color(text_secondary())
                                             .child("输出 Token")
-                                            .child(
-                                                div()
-                                                    .text_color(text_primary())
-                                                    .child(output_opt.map_or_else(
-                                                        || "未报告".to_owned(),
-                                                        |v| format!("{v} tok"),
-                                                    )),
-                                            ),
+                                            .child(div().text_color(text_primary()).child(
+                                                output_opt.map_or_else(
+                                                    || "未报告".to_owned(),
+                                                    |v| format!("{v} tok"),
+                                                ),
+                                            )),
                                     ),
                             ))
                         })
@@ -3083,18 +3119,14 @@ impl LiteConnectGpuiApp {
                                     .text_color(text_secondary())
                                     .child(marker.clone()),
                             )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_color(text_primary())
-                                    .child(self.render_selectable_styled_text(
-                                        key,
-                                        inline.plain.clone(),
-                                        inline_md_highlights(inline),
-                                        cx,
-                                    )),
-                            ),
+                            .child(div().flex_1().min_w_0().text_color(text_primary()).child(
+                                self.render_selectable_styled_text(
+                                    key,
+                                    inline.plain.clone(),
+                                    inline_md_highlights(inline),
+                                    cx,
+                                ),
+                            )),
                     );
                 }
                 CachedRichMdBlock::Blockquote(inline) => {
@@ -3639,7 +3671,11 @@ impl LiteConnectGpuiApp {
                                 .gap(spx(6.0))
                                 .text_size(spx(10.5))
                                 .text_color(text_secondary())
-                                .child(if doc.always_include { "常驻" } else { "按需" })
+                                .child(if doc.always_include {
+                                    "常驻"
+                                } else {
+                                    "按需"
+                                })
                                 .child(format!(
                                     "rev {} · {} 字",
                                     doc.revision,
@@ -4306,7 +4342,8 @@ impl LiteConnectGpuiApp {
             .filter(|cid| self.connections.iter().any(|c| &c.profile.id == *cid))
             .count();
         let subtitle = if host_count == 0 {
-            "独立工作台支持通用对话，也可在左侧「关联主机」绑定一台或多台服务器提供上下文。".to_owned()
+            "独立工作台支持通用对话，也可在左侧「关联主机」绑定一台或多台服务器提供上下文。"
+                .to_owned()
         } else {
             format!("已关联 {host_count} 台主机，提问时会自动携带服务器信息上下文。")
         };
@@ -4454,7 +4491,11 @@ impl LiteConnectGpuiApp {
         let ch = f32::from(measured.size.height);
         let has_bounds = cw >= 80.0 && ch >= 80.0;
 
-        let trigger_size = if tucked_edge.is_some() { 28.0_f32 } else { 38.0_f32 };
+        let trigger_size = if tucked_edge.is_some() {
+            28.0_f32
+        } else {
+            38.0_f32
+        };
         let pad_x = 12.0_f32;
         let pad_top = 10.0_f32;
         let (left_px, top_px) = if let Some(drag) = self.ai_task_float_drag.filter(|d| d.active) {
@@ -4560,14 +4601,13 @@ impl LiteConnectGpuiApp {
                                         .bg(dot_color),
                                 )
                                 .when_some(
-                                    job.connection_name
-                                        .as_deref()
-                                        .filter(|s| !s.is_empty()),
+                                    job.connection_name.as_deref().filter(|s| !s.is_empty()),
                                     |d, host| {
                                         d.child(
-                                            div()
-                                                .flex_shrink_0()
-                                                .child(badge_pill(host.to_owned(), text_secondary())),
+                                            div().flex_shrink_0().child(badge_pill(
+                                                host.to_owned(),
+                                                text_secondary(),
+                                            )),
                                         )
                                     },
                                 )
@@ -4598,7 +4638,9 @@ impl LiteConnectGpuiApp {
                                 .when(job.status.is_active(), |d| {
                                     d.child(
                                         div()
-                                            .id(SharedString::from(format!("{id_prefix}-stop-{idx}")))
+                                            .id(SharedString::from(format!(
+                                                "{id_prefix}-stop-{idx}"
+                                            )))
                                             .px(spx(5.0))
                                             .py(px(1.5))
                                             .rounded(spx(4.0))
@@ -4608,34 +4650,32 @@ impl LiteConnectGpuiApp {
                                             .text_size(spx(10.0))
                                             .text_color(danger())
                                             .hover(|s| s.bg(bg_hover()))
-                                            .on_mouse_down(
-                                                gpui::MouseButton::Left,
-                                                |_, _, cx| cx.stop_propagation(),
-                                            )
+                                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| {
+                                                cx.stop_propagation()
+                                            })
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 let _ = this.backend.cancel_bg_job(&job_id_stop);
                                                 cx.notify();
                                             }))
-                                            .child(if job.status == lc_mcp::McpJobStatus::Scheduled {
-                                                "取消"
-                                            } else {
-                                                "停止"
-                                            }),
+                                            .child(
+                                                if job.status == lc_mcp::McpJobStatus::Scheduled {
+                                                    "取消"
+                                                } else {
+                                                    "停止"
+                                                },
+                                            ),
                                     )
                                 }),
                         )
-                        .when_some(
-                            job.note.as_deref().filter(|s| !s.is_empty()),
-                            |d, note| {
-                                d.child(
-                                    div()
-                                        .text_size(spx(10.5))
-                                        .text_color(text_secondary())
-                                        .truncate()
-                                        .child(note.to_owned()),
-                                )
-                            },
-                        )
+                        .when_some(job.note.as_deref().filter(|s| !s.is_empty()), |d, note| {
+                            d.child(
+                                div()
+                                    .text_size(spx(10.5))
+                                    .text_color(text_secondary())
+                                    .truncate()
+                                    .child(note.to_owned()),
+                            )
+                        })
                         .when_some(detail, |d, det| {
                             let stdout_preview = truncate_chars_simple(det.stdout.trim(), 1200);
                             let stderr_preview = truncate_chars_simple(det.stderr.trim(), 600);
@@ -5212,12 +5252,14 @@ impl LiteConnectGpuiApp {
                             icon_muted(),
                         )
                         .tooltip(crate::ui::make_tooltip("在独立 AI 会话中打开"))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            let hosts = active_conn_id.clone().map(|id| vec![id]);
-                            this.open_ai_workspace(hosts);
-                            this.focus_input(InputId::AiPrompt, window, cx);
-                            cx.notify();
-                        })),
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                let hosts = active_conn_id.clone().map(|id| vec![id]);
+                                this.open_ai_workspace(hosts);
+                                this.focus_input(InputId::AiPrompt, window, cx);
+                                cx.notify();
+                            },
+                        )),
                     )
                     .child(
                         div()
@@ -5578,7 +5620,11 @@ impl LiteConnectGpuiApp {
                 }
                 if !first_group {
                     models_scroll = models_scroll.child(
-                        div().h(px(1.0)).mx(spx(8.0)).my(spx(4.0)).bg(border_subtle()),
+                        div()
+                            .h(px(1.0))
+                            .mx(spx(8.0))
+                            .my(spx(4.0))
+                            .bg(border_subtle()),
                     );
                 }
                 first_group = false;
@@ -5742,7 +5788,13 @@ impl LiteConnectGpuiApp {
             .shadow_lg()
             .overflow_hidden()
             .child(proto_section)
-            .child(div().h(px(1.0)).mx(spx(8.0)).my(spx(4.0)).bg(border_subtle()))
+            .child(
+                div()
+                    .h(px(1.0))
+                    .mx(spx(8.0))
+                    .my(spx(4.0))
+                    .bg(border_subtle()),
+            )
             .child(models_scroll)
             .child(
                 div()
@@ -5936,7 +5988,8 @@ impl LiteConnectGpuiApp {
                         if this.ai_confirm_exec_key.as_deref() == Some(block_key.as_str()) {
                             let trimmed = code_exec.trim_end_matches(['\r', '\n']);
                             let payload = format!("{trimmed}\n");
-                            if this.send_bytes_to_focused_terminal(Bytes::from(payload.into_bytes()))
+                            if this
+                                .send_bytes_to_focused_terminal(Bytes::from(payload.into_bytes()))
                             {
                                 "已在终端执行命令".clone_into(&mut this.status_line);
                             } else {

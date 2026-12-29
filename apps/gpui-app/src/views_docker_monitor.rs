@@ -1,4 +1,3 @@
-use crate::ui::spx;
 use crate::app::{DockerDetailTab, DockerStateFilter, LiteConnectGpuiApp, fmt_bytes};
 use crate::inputs::InputId;
 use crate::theme::{
@@ -6,8 +5,11 @@ use crate::theme::{
     border_color, border_subtle, danger, icon_muted, success, text_primary, text_secondary,
     warning,
 };
+use crate::ui::spx;
 use crate::ui::{badge_pill, make_tooltip, metrics};
-use gpui::{ClipboardItem, Context, FontWeight, Hsla, SharedString, canvas, div, prelude::*, px, svg};
+use gpui::{
+    ClipboardItem, Context, FontWeight, Hsla, SharedString, canvas, div, prelude::*, px, svg,
+};
 use lc_docker::{
     DockerAvailability, DockerContainerAction, DockerContainerPort, DockerContainerSummary,
     DockerExecShell,
@@ -180,12 +182,9 @@ impl LiteConnectGpuiApp {
                 false,
                 Some("SSH 连接已断开，请先重新连接。".to_owned()),
             ),
-            Some(DockerAvailability::TransportUnsupported { message }) => (
-                "不支持".to_owned(),
-                warning(),
-                false,
-                Some(message.clone()),
-            ),
+            Some(DockerAvailability::TransportUnsupported { message }) => {
+                ("不支持".to_owned(), warning(), false, Some(message.clone()))
+            }
             None => ("正在检测…".to_owned(), text_secondary(), false, None),
         };
 
@@ -518,26 +517,23 @@ impl LiteConnectGpuiApp {
                             cx.notify();
                         }))
                         .child(
-                            div()
-                                .w(spx(72.0))
-                                .flex_shrink_0()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(spx(5.0))
-                                        .px(spx(6.0))
-                                        .py(px(2.0))
-                                        .rounded_full()
-                                        .bg(Hsla::from(state_col).alpha(0.14))
-                                        .child(div().size(spx(6.0)).rounded_full().bg(state_col))
-                                        .child(
-                                            div()
-                                                .text_size(spx(10.5))
-                                                .text_color(state_col)
-                                                .child(state_lbl),
-                                        ),
-                                ),
+                            div().w(spx(72.0)).flex_shrink_0().child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(spx(5.0))
+                                    .px(spx(6.0))
+                                    .py(px(2.0))
+                                    .rounded_full()
+                                    .bg(Hsla::from(state_col).alpha(0.14))
+                                    .child(div().size(spx(6.0)).rounded_full().bg(state_col))
+                                    .child(
+                                        div()
+                                            .text_size(spx(10.5))
+                                            .text_color(state_col)
+                                            .child(state_lbl),
+                                    ),
+                            ),
                         )
                         .child(
                             div()
@@ -1298,7 +1294,11 @@ impl LiteConnectGpuiApp {
                                 this.restart_docker_logs_for_selected(idx);
                                 cx.notify();
                             }))
-                            .child(if follow { "实时跟随: 开" } else { "实时跟随: 关" }),
+                            .child(if follow {
+                                "实时跟随: 开"
+                            } else {
+                                "实时跟随: 关"
+                            }),
                     )
                     .child(
                         div()
@@ -1338,10 +1338,8 @@ impl LiteConnectGpuiApp {
                             .text_size(spx(10.5))
                             .text_color(text_secondary())
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(sess) = this
-                                    .sessions
-                                    .iter_mut()
-                                    .find(|s| s.session_id == sid_logs)
+                                if let Some(sess) =
+                                    this.sessions.iter_mut().find(|s| s.session_id == sid_logs)
                                     && let Some(p) = &mut sess.docker_logs
                                 {
                                     p.lines.clear();
@@ -1495,10 +1493,8 @@ impl LiteConnectGpuiApp {
                                 .text_color(text_primary())
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.backend.stop_docker_exec(&tid_close);
-                                    if let Some(sess) = this
-                                        .sessions
-                                        .iter_mut()
-                                        .find(|s| s.session_id == sid_exec)
+                                    if let Some(sess) =
+                                        this.sessions.iter_mut().find(|s| s.session_id == sid_exec)
                                     {
                                         sess.docker_exec = None;
                                     }
@@ -1523,8 +1519,10 @@ impl LiteConnectGpuiApp {
                             }),
                         )
                         .on_scroll(cx.listener(move |this, ev: &gpui::ScrollEvent, _, cx| {
-                            let Some(ex) =
-                                this.sessions.get_mut(idx).and_then(|s| s.docker_exec.as_mut())
+                            let Some(ex) = this
+                                .sessions
+                                .get_mut(idx)
+                                .and_then(|s| s.docker_exec.as_mut())
                             else {
                                 return;
                             };
@@ -1586,7 +1584,10 @@ impl LiteConnectGpuiApp {
                                     if ime_handle.is_focused(window) {
                                         window.handle_input(
                                             &ime_handle,
-                                            gpui::ElementInputHandler::new(bounds, ime_entity.clone()),
+                                            gpui::ElementInputHandler::new(
+                                                bounds,
+                                                ime_entity.clone(),
+                                            ),
                                             cx,
                                         );
                                     }
@@ -1673,8 +1674,11 @@ impl LiteConnectGpuiApp {
                         .cursor_pointer()
                         .hover(|s| s.opacity(0.9))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.backend
-                                .start_docker_exec(sid_exec.clone(), cid_exec.clone(), shell);
+                            this.backend.start_docker_exec(
+                                sid_exec.clone(),
+                                cid_exec.clone(),
+                                shell,
+                            );
                             cx.notify();
                         }))
                         .child("连接容器终端"),
@@ -1722,10 +1726,8 @@ impl LiteConnectGpuiApp {
                     .text_size(spx(10.5))
                     .text_color(text_secondary())
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(sess) = this
-                            .sessions
-                            .iter_mut()
-                            .find(|s| s.session_id == sid_re)
+                        if let Some(sess) =
+                            this.sessions.iter_mut().find(|s| s.session_id == sid_re)
                         {
                             sess.docker_inspect_loading = true;
                         }

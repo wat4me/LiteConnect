@@ -1,8 +1,8 @@
-use crate::ui::metrics::spx;
 use crate::theme::{
     accent, bg_active_pill, bg_primary, border_color, border_subtle, text_primary, text_secondary,
 };
 use crate::ui::metrics;
+use crate::ui::metrics::spx;
 use crate::ui::tooltip::make_tooltip;
 use gpui::{
     Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, EventEmitter,
@@ -521,7 +521,9 @@ impl Render for TextInput {
                     &self.value[..caret_byte]
                 };
                 let caret_units = if self.masked {
-                    f32::from(u16::try_from(self.value[..caret_byte].chars().count()).unwrap_or(u16::MAX))
+                    f32::from(
+                        u16::try_from(self.value[..caret_byte].chars().count()).unwrap_or(u16::MAX),
+                    )
                 } else {
                     estimate_text_cols(prefix)
                 };
@@ -631,7 +633,9 @@ impl Render for TextInput {
             } else {
                 9.0
             }))
-            .when(self.multiline, |d| d.py(spx(if self.borderless { 2.0 } else { 6.0 })))
+            .when(self.multiline, |d| {
+                d.py(spx(if self.borderless { 2.0 } else { 6.0 }))
+            })
             .when(self.borderless, |d| d.bg(gpui::transparent_black()))
             .when(!self.borderless, |d| {
                 d.rounded(spx(if self.compact { 5.0 } else { metrics::RADIUS }))
@@ -741,7 +745,9 @@ impl TextInput {
                         .min_h(spx(18.0))
                         .line_height(spx(18.0))
                         .text_color(text_primary())
-                        .when(!before.is_empty(), |d| d.child(div().min_w_0().child(before)))
+                        .when(!before.is_empty(), |d| {
+                            d.child(div().min_w_0().child(before))
+                        })
                         .child(div().w(px(1.5)).h(spx(14.0)).flex_shrink_0().bg(accent()))
                         .when(!after.is_empty(), |d| d.child(div().min_w_0().child(after))),
                 );
@@ -814,21 +820,15 @@ fn range_to_utf16(text: &str, range: &Range<usize>) -> Range<usize> {
 }
 
 fn estimate_text_cols(text: &str) -> f32 {
-    text.chars().fold(0.0_f32, |acc, ch| {
-        if ch.is_ascii() {
-            acc + 1.0
-        } else {
-            acc + 1.85
-        }
-    })
+    text.chars().fold(
+        0.0_f32,
+        |acc, ch| {
+            if ch.is_ascii() { acc + 1.0 } else { acc + 1.85 }
+        },
+    )
 }
 
-fn compute_single_line_scroll_x(
-    current: f32,
-    caret_x: f32,
-    total_w: f32,
-    visible_w: f32,
-) -> f32 {
+fn compute_single_line_scroll_x(current: f32, caret_x: f32, total_w: f32, visible_w: f32) -> f32 {
     let pad = 8.0_f32.min(visible_w * 0.25);
     let max_scroll = (total_w - visible_w + pad).max(0.0);
     if max_scroll <= 0.0 {
