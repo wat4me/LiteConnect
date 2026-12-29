@@ -6,6 +6,7 @@ mod docker_db;
 pub mod settings;
 mod ssh_sftp;
 mod store;
+pub mod user_data;
 pub use store::knowledge_storage_key;
 
 #[derive(Debug, Clone)]

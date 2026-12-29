@@ -85,6 +85,9 @@ pub struct DbHistoryEntry {
     pub duration_ms: u64,
     pub rows: usize,
     pub timestamp_ms: u64,
+    /// Stored record this entry was read from. Saving starts from it, so fields the
+    /// UI does not model (Electron's `id`, `errorSummary`, `affectedRows`, ...) survive.
+    pub raw: Value,
 }
 
 #[derive(Debug, Clone)]
@@ -442,6 +445,7 @@ impl DbWorkbenchState {
                     rows: usize::try_from(v.get("rows").and_then(Value::as_u64).unwrap_or(0))
                         .unwrap_or(0),
                     timestamp_ms: v.get("timestampMs").and_then(Value::as_u64).unwrap_or(0),
+                    raw: v.clone(),
                 })
             })
             .collect();
@@ -574,18 +578,22 @@ impl DbWorkbenchState {
     pub fn serialized_history(&self) -> Vec<Value> {
         self.query_history
             .iter()
-            .take(100)
+            .take(crate::backend::user_data::QUERY_HISTORY_LIMIT)
             .map(|h| {
-                json!({
-                    "connectionId": h.connection_id,
-                    "connectionName": h.connection_name,
-                    "sql": h.sql,
-                    "database": h.database,
-                    "status": h.status,
-                    "durationMs": h.duration_ms,
-                    "rows": h.rows,
-                    "timestampMs": h.timestamp_ms,
-                })
+                let mut obj = h.raw.as_object().cloned().unwrap_or_default();
+                for (key, value) in [
+                    ("connectionId", json!(h.connection_id)),
+                    ("connectionName", json!(h.connection_name)),
+                    ("sql", json!(h.sql)),
+                    ("database", json!(h.database)),
+                    ("status", json!(h.status)),
+                    ("durationMs", json!(h.duration_ms)),
+                    ("rows", json!(h.rows)),
+                    ("timestampMs", json!(h.timestamp_ms)),
+                ] {
+                    obj.insert(key.to_owned(), value);
+                }
+                Value::Object(obj)
             })
             .collect()
     }
@@ -1052,9 +1060,12 @@ impl LiteConnectGpuiApp {
                 duration_ms,
                 rows,
                 timestamp_ms: now_ms(),
+                raw: Value::Null,
             },
         );
-        self.db_ui.query_history.truncate(100);
+        self.db_ui
+            .query_history
+            .truncate(crate::backend::user_data::QUERY_HISTORY_LIMIT);
         self.backend
             .save_db_query_history(&self.db_ui.serialized_history());
     }

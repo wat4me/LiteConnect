@@ -23,8 +23,7 @@
 
 1. **老用户数据：数据库已能自动导入，部分数据格式仍不兼容。** 首次启动会把 Electron（`%APPDATA%\lite-connect\`）的数据库和 `Local State` 复制到 `%APPDATA%\com.liteconnect.app\`（`crates/lc-backend/src/data_dir.rs`），连接、分组、known hosts、设置、AI 会话随之可用。但下面几类数据的存储位置或格式不同，导入后仍读不到：
    - ~~命令片段~~：已改为读写 `settings.commandSnippets`，保存时保留 Electron 的扩展字段。
-   - DB 查询历史：存在不同的表里，字段名也不同（`at`/`rowCount` 对 `timestampMs`/`rows`）。兼容读取函数 `crates/lc-store/src/db.rs:675` 已经写了，但没有调用。
-   - SFTP 书签、DB 保存的查询：Electron 存在 `renderer-state:*` 下，Rust 用了新的键名。
+   - ~~DB 查询历史、SFTP 书签、DB 保存的查询~~：已改为读写 Electron 格式（`crates/lc-backend/src/user_data.rs`），旧 Rust 格式读取后在下次保存时迁移。仍未接入：DB 查询草稿（`renderer-state:db-query-drafts`）和批量命令历史（`renderer-state:batch-command-history`）。
 2. **安全行为退化。**
    - AI 工具审批：Electron 默认 `ask`；Rust 只有 AutoExec 和 ReadOnly 两种模式，默认 AutoExec（`crates/lc-backend/src/lib.rs:105`），写命令执行前不需要确认。
    - 终端粘贴确认：Rust 没有这个功能，多行粘贴会直接执行。
@@ -135,7 +134,7 @@ Rust 路径相对于 `D:\project\liteSSH-rust`。
 | store:getConnections | electron/ipc/registerStoreHandlers.ts:108 | 列出脱敏连接 | crates/lc-backend/src/store.rs:809 | 已实现 | `list_connections_redacted`（db.rs:277），同样清空密钥并设置 `has*` 标记 |
 | store:getConnectionSecrets | electron/ipc/registerStoreHandlers.ts:213 | 编辑表单/复制时取四类明文密钥 | apps/gpui-app/src/app.rs:2370 | 有差异(待对齐) | 作者确认非有意改动，需恢复 Electron 行为（编辑表单回填密钥、可复制、可清空）。现状：表单留空，保存时空值表示保留原值（db.rs:302 `save_connection_sealed`），因此无法查看、复制或清空 |
 | store:getGroups | electron/ipc/registerStoreHandlers.ts:296 | 列出分组（按树序） | crates/lc-backend/src/store.rs:817 | 已实现 | 按 `sort_order,id` 读取，树形结构在 UI 构建（views_connections.rs `group_subtree_ids`） |
-| store:getRendererState | electron/ipc/registerStoreHandlers.ts:266 | 读 `renderer-state:<key>` singleton（DB 草稿/收藏查询/批量历史/SFTP 书签） | crates/lc-store/src/db.rs:465 | 有差异 | `get_renderer_state` 已实现但没被调用。Rust 用自己的键：`db-saved-queries`、`sftp-bookmarks:{id}`、`db-query-history` 存成 singleton（store.rs:2004/894/2019），所以读不到 Electron 已有的 `renderer-state:*` 数据 |
+| store:getRendererState | electron/ipc/registerStoreHandlers.ts:266 | 读 `renderer-state:<key>` singleton（DB 草稿/收藏查询/批量历史/SFTP 书签） | crates/lc-backend/src/user_data.rs | 部分 | SFTP 书签和 DB 收藏查询已读写 `renderer-state:*`（Electron 格式），查询历史改用 `db-query-history` 集合。DB 查询草稿和批量命令历史仍未接入 |
 | store:getSavedCredentialPassword | electron/ipc/registerStoreHandlers.ts:226 | 取已保存凭据的明文密码 | — | 未实现 | 同上，没有已保存凭据功能 |
 | store:getSavedCredentials | electron/ipc/registerStoreHandlers.ts:221 | 列出已保存凭据 | — | 未实现 | 同上 |
 | store:importConnections | electron/ipc/registerConnectionsExportHandlers.ts:49 | 导入 JSON：分组按名称+父级合并、ID 重映射，按 host+user+port 去重，返回 imported/skipped 统计 | apps/gpui-app/src/views_connections.rs:3053 | 有差异 | 直接按原 ID 反序列化后 `save_group`/`save_connection`：同 ID 覆盖本地记录，不按名称合并分组，不按 host/user/port 去重，没有 skipped 统计，也不做 `mapImportedSshConnection` 字段规范化（缺 `createdAt`/`updatedAt` 或 `id` 的条目会被静默跳过）。明文密钥（Electron includeSecrets 导出）会被重新加密，这点兼容 |
@@ -149,7 +148,7 @@ Rust 路径相对于 `D:\project\liteSSH-rust`。
 | store:saveSavedCredential | electron/ipc/registerStoreHandlers.ts:234 | 新建/更新已保存凭据（加密密码） | — | 未实现 | 同上，没有已保存凭据功能 |
 | store:setConnectionPinned | electron/ipc/registerStoreHandlers.ts:197 | 设置置顶 | crates/lc-backend/src/store.rs:868 | 已实现 | `toggle_pin`：取反后经 sealed 保存，原密钥会保留 |
 | store:setDefaultGroup | electron/ipc/registerStoreHandlers.ts:334 | 设置唯一默认分组（传 null 时重新确保有默认分组） | apps/gpui-app/src/app.rs:3113 | 已实现 | 逐个 `save_group` 切换 `is_default`。不支持 null 分支 |
-| store:setRendererState | electron/ipc/registerStoreHandlers.ts:271 | 写/删 `renderer-state:<key>` | crates/lc-store/src/db.rs:469 | 有差异 | 同 getRendererState：函数存在但没被使用，实际写入的是 Rust 自定义键，Electron 读不到，反过来 Rust 也读不到 Electron 的数据 |
+| store:setRendererState | electron/ipc/registerStoreHandlers.ts:271 | 写/删 `renderer-state:<key>` | crates/lc-backend/src/user_data.rs | 部分 | 同 getRendererState。书签保存时保留 Electron 的 id、名称和时间戳；收藏查询保留 `createdAt` |
 | store:updateConnectionGroup | electron/ipc/registerStoreHandlers.ts:189 | 改连接分组；空值或无效值回落到默认分组 | apps/gpui-app/src/app.rs:2386 | 有差异 | 通过 `save_connection` 修改 `group`，允许 None（未分组），不校验分组是否存在，也不回落到默认分组 |
 | updater:cancel-download | electron/ipc/registerUpdaterHandlers.ts:267 | 取消下载更新 | — | 未实现 | 没有自动更新模块（搜过 updater/update_check/self_update/更新） |
 | updater:check | electron/ipc/registerUpdaterHandlers.ts:240 | 检查更新（20s 超时，有可用版本时自动下载） | — | 未实现 | 同上；启动 8s 后的自动检查也缺失 |
@@ -165,7 +164,7 @@ Rust 路径相对于 `D:\project\liteSSH-rust`。
 
 - **（已解决：首次启动自动导入，见 `crates/lc-backend/src/data_dir.rs`）数据目录不共享，也没有自动迁移**：Rust 打开 `%APPDATA%\com.liteconnect.rust-exp\liteconnect.sqlite`（crates/lc-backend/src/lib.rs:586），Electron 的数据在 `%APPDATA%\lite-connect\liteconnect.sqlite`。首次启动不会复制或导入 Electron 数据库，用户已有的连接、分组、known hosts 都看不到。只有手动复制 sqlite 文件或用 JSON 导入才能拿到。
 - **加密密钥能解密**：`ElectronCompatibleProtector` 会读取 `%APPDATA%\lite-connect\Local State` 的 `os_crypt.encrypted_key`，并解密 v10/v11 AES-GCM 密文（crates/lc-store/src/safe_storage.rs:126、crates/lc-backend/src/store.rs:2036），有单元测试。所以只要 sqlite 文件被搬过来，密钥是可用的。新写入的密钥是原始 DPAPI 格式。
-- **renderer-state 数据不兼容**：Electron 把 SFTP 书签、DB 收藏查询和草稿、批量命令历史存在 `renderer-state:*` singleton，DB 查询历史存在 `db-query-history` 集合。Rust 用的是 `sftp-bookmarks:{id}`、`db-saved-queries`、`db-query-history`（singleton）。即使共用一个数据库，这些数据也读不到。
+- **（已部分解决，见 `crates/lc-backend/src/user_data.rs`；草稿和批量命令历史仍未接入）renderer-state 数据不兼容**：Electron 把 SFTP 书签、DB 收藏查询和草稿、批量命令历史存在 `renderer-state:*` singleton，DB 查询历史存在 `db-query-history` 集合。Rust 用的是 `sftp-bookmarks:{id}`、`db-saved-queries`、`db-query-history`（singleton）。即使共用一个数据库，这些数据也读不到。
 - **JSON 导入的语义不同**：按原 ID 覆盖本地记录，不按名称合并分组，不按 host/user/port 去重，不做字段规范化，没有 skipped 统计。导出只有脱敏版，没有“含密钥”导出。
 - **以下功能整块缺失**：已保存凭据的 5 个通道、`importSshConfig`（含 known_hosts 导入）、自动更新的 6 个通道、`readPrivateKey`（只能粘贴私钥）、多窗口（`openConnection`）。
 - **分组和连接的业务规则变弱**：删除分组或改分组时，连接变成“未分组”，而不是回落到默认分组。连接排序只对可见子集重编 order，可能和其他连接的 order 重叠。后端几乎不做输入校验（host/port/UUID、分组父级成环）。

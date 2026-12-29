@@ -963,34 +963,28 @@ impl GpuiBackend {
     // --- SFTP Bookmarks ---
 
     pub fn load_sftp_bookmarks(&self, connection_id: &str) -> Vec<String> {
-        let key = format!("sftp-bookmarks:{connection_id}");
         self.db
             .lock()
-            .ok()
-            .and_then(|db| db.get_singleton::<Value>(&key).ok().flatten())
-            .and_then(|v| v.as_array().cloned())
-            .map(|arr| {
-                arr.into_iter()
-                    .filter_map(|v| v.as_str().map(str::to_owned))
-                    .collect()
-            })
+            .map(|db| crate::user_data::load_bookmarks(&db, connection_id))
             .unwrap_or_default()
     }
 
     pub fn save_sftp_bookmarks(&self, connection_id: &str, paths: &[String]) {
-        let key = format!("sftp-bookmarks:{connection_id}");
-        let arr: Vec<Value> = paths.iter().map(|p| Value::String(p.clone())).collect();
-        if let Ok(db) = self.db.lock() {
-            let _ = db.set_singleton(&key, &Value::Array(arr));
+        let result = self
+            .db
+            .lock()
+            .map_err(|_| LcError::Internal("db lock poisoned".to_owned()))
+            .and_then(|db| crate::user_data::save_bookmarks(&db, connection_id, paths));
+        if let Err(err) = result {
+            tracing::error!("save SFTP bookmarks failed: {err}");
         }
     }
-
     pub fn load_sftp_global_bookmarks(&self) -> Vec<String> {
-        self.load_sftp_bookmarks("__global__")
+        self.load_sftp_bookmarks(crate::user_data::GLOBAL_BOOKMARK_SCOPE)
     }
 
     pub fn save_sftp_global_bookmarks(&self, paths: &[String]) {
-        self.save_sftp_bookmarks("__global__", paths);
+        self.save_sftp_bookmarks(crate::user_data::GLOBAL_BOOKMARK_SCOPE, paths);
     }
 
     // --- Preferences, Known Hosts & Snippets persistence ---
@@ -1855,31 +1849,36 @@ impl GpuiBackend {
     pub fn load_db_saved_queries(&self) -> Vec<Value> {
         self.db
             .lock()
-            .ok()
-            .and_then(|db| db.get_singleton::<Value>("db-saved-queries").ok().flatten())
-            .and_then(|v| v.as_array().cloned())
+            .map(|db| crate::user_data::load_saved_queries(&db))
             .unwrap_or_default()
     }
 
     pub fn save_db_saved_queries(&self, items: &[Value]) {
-        if let Ok(db) = self.db.lock() {
-            let _ = db.set_singleton("db-saved-queries", &Value::Array(items.to_vec()));
+        let result = self
+            .db
+            .lock()
+            .map_err(|_| LcError::Internal("db lock poisoned".to_owned()))
+            .and_then(|db| crate::user_data::save_saved_queries(&db, items));
+        if let Err(err) = result {
+            tracing::error!("save DB saved queries failed: {err}");
         }
     }
 
     pub fn load_db_query_history(&self) -> Vec<Value> {
         self.db
             .lock()
-            .ok()
-            .and_then(|db| db.get_singleton::<Value>("db-query-history").ok().flatten())
-            .and_then(|v| v.as_array().cloned())
+            .map(|db| crate::user_data::load_query_history(&db))
             .unwrap_or_default()
     }
 
     pub fn save_db_query_history(&self, items: &[Value]) {
-        let capped: Vec<Value> = items.iter().take(100).cloned().collect();
-        if let Ok(db) = self.db.lock() {
-            let _ = db.set_singleton("db-query-history", &Value::Array(capped));
+        let result = self
+            .db
+            .lock()
+            .map_err(|_| LcError::Internal("db lock poisoned".to_owned()))
+            .and_then(|db| crate::user_data::save_query_history(&db, items));
+        if let Err(err) = result {
+            tracing::error!("save DB query history failed: {err}");
         }
     }
 }

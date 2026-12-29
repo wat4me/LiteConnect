@@ -224,6 +224,26 @@ impl AppDatabase {
         Ok(())
     }
 
+    /// Replaces every document of `collection` with `items` in one transaction.
+    /// Items keep their slice order (`sort_order` = index), like Electron's `replaceCollection`.
+    pub fn replace_collection<T: Serialize>(
+        &self,
+        collection: &str,
+        items: &[(String, T)],
+    ) -> LcResult<()> {
+        let tx = self.conn.unchecked_transaction().map_err(map_sqlite_err)?;
+        tx.execute(
+            "DELETE FROM documents WHERE collection = ?1",
+            params![collection],
+        )
+        .map_err(map_sqlite_err)?;
+        for (index, (id, value)) in items.iter().enumerate() {
+            let sort_order = i64::try_from(index).unwrap_or(i64::MAX);
+            self.set_document(collection, id, value, sort_order)?;
+        }
+        tx.commit().map_err(map_sqlite_err)
+    }
+
     pub fn delete_document(&self, collection: &str, id: &str) -> LcResult<bool> {
         let mut stmt = self
             .conn
@@ -460,6 +480,15 @@ impl AppDatabase {
 
     pub fn delete_group(&self, id: &str) -> LcResult<bool> {
         self.delete_document(Collections::SSH_GROUPS, id)
+    }
+
+    pub fn delete_singleton(&self, key: &str) -> LcResult<bool> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("DELETE FROM singletons WHERE key = ?1")
+            .map_err(map_sqlite_err)?;
+        let affected = stmt.execute(params![key]).map_err(map_sqlite_err)?;
+        Ok(affected > 0)
     }
 
     pub fn get_renderer_state(&self, key: &str) -> LcResult<Option<String>> {

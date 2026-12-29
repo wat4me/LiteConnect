@@ -86,6 +86,7 @@ MCP 工具只作用于交互会话，不触碰 Docker socket 和 DB 隧道。
 - Electron 的 `Local State`（加密 Electron 密文的密钥）会复制一份到新目录，卸载 Electron 后旧密码仍能解密。
 - 密钥使用 `lc-store` 的 `ElectronCompatibleProtector`，可解密 Electron safeStorage（v10/v11）写入的数据。
 - 设置、AI 会话等存储键尽量沿用 Electron 的名称和格式。已知不兼容项记录在 `docs/parity/ipc.md`。
+- SFTP 书签、DB 收藏查询、DB 查询历史由 `lc_backend::user_data` 按 Electron 格式读写（`renderer-state:sftp-path-bookmarks`、`renderer-state:db-saved-queries`、`db-query-history` 集合）。界面使用自己的记录结构，格式转换只在这个模块里做。早期 Rust 格式只作为读取后备，下次保存时迁移并删除。
 - `docs/parity/ipc.md` 是迁移期间的临时台账，Electron 正式下线并完成数据迁移后删除。
 
 ## 质量门禁
