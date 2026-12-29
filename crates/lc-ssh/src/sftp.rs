@@ -1167,11 +1167,97 @@ impl SftpClient {
             }
         }
         let bytes = content.as_bytes();
-        self.write_file_bytes(remote_path, bytes).await?;
+        // A symlink would be replaced by a regular file on rename; keep writing through it.
+        let is_symlink = self
+            .raw
+            .lstat(remote_path)
+            .await
+            .is_ok_and(|m| m.attrs.is_symlink());
+        if is_symlink {
+            self.write_file_bytes(remote_path, bytes).await?;
+        } else if let Some(conflict) = self
+            .replace_file_atomically(remote_path, bytes, expected_revision)
+            .await?
+        {
+            return Ok(conflict);
+        }
         Ok(SftpEditorSaveResult::Saved {
             revision: sha256_hex(bytes),
             backup_path: None,
         })
+    }
+
+    /// Writes `data` to a temporary file next to `remote_path` and swaps it in, so an
+    /// interrupted save never leaves a truncated file. Returns a conflict when the
+    /// remote file changed after the editor loaded it (checked again just before the swap).
+    async fn replace_file_atomically(
+        &self,
+        remote_path: &str,
+        data: &[u8],
+        expected_revision: &str,
+    ) -> LcResult<Option<SftpEditorSaveResult>> {
+        let (dir, name) = remote_path
+            .rsplit_once('/')
+            .map_or(("", remote_path), |(d, n)| (d, n));
+        let token = &uuid::Uuid::new_v4().simple().to_string()[..8];
+        let tmp_path = format!("{dir}/.{name}.lc-save-{token}.tmp");
+        let original_mode = self
+            .raw
+            .stat(remote_path)
+            .await
+            .ok()
+            .and_then(|m| m.attrs.permissions);
+
+        if let Err(err) = self.write_file_bytes(&tmp_path, data).await {
+            let _ = self.raw.remove(&tmp_path).await;
+            return Err(err);
+        }
+        if let Some(mode) = original_mode {
+            // Best effort: some servers refuse setstat; the content is still saved.
+            let _ = self.chmod(&tmp_path, mode & 0o7777).await;
+        }
+
+        if !expected_revision.is_empty()
+            && let Ok(current) = self
+                .read_file_bytes(remote_path, MAX_EDITOR_FILE_BYTES)
+                .await
+        {
+            let current_rev = sha256_hex(&current);
+            if current_rev != expected_revision {
+                let _ = self.raw.remove(&tmp_path).await;
+                return Ok(Some(SftpEditorSaveResult::Conflict {
+                    revision: current_rev,
+                }));
+            }
+        }
+
+        let swap = self.swap_into_place(&tmp_path, remote_path).await;
+        if swap.is_err() {
+            let _ = self.raw.remove(&tmp_path).await;
+        }
+        swap.map(|()| None)
+    }
+
+    async fn swap_into_place(&self, tmp_path: &str, target: &str) -> LcResult<()> {
+        match self.raw.posix_rename(tmp_path, target).await {
+            Ok(_) => return Ok(()),
+            Err(SftpError::Status(status)) if status.status_code == StatusCode::OpUnsupported => {}
+            Err(err) => return Err(map_sftp_err("posix-rename", err)),
+        }
+        // SFTP v3 `rename` refuses to overwrite, so move the original aside first.
+        let target_exists = self.raw.stat(target).await.is_ok();
+        if !target_exists {
+            return self.rename(tmp_path, target).await;
+        }
+        let aside = format!("{tmp_path}.old");
+        self.rename(target, &aside).await?;
+        if let Err(err) = self.rename(tmp_path, target).await {
+            // Put the original back; the save failed but nothing is lost.
+            let _ = self.rename(&aside, target).await;
+            return Err(err);
+        }
+        let _ = self.raw.remove(&aside).await;
+        Ok(())
     }
 
     pub fn close(&self) -> LcResult<()> {

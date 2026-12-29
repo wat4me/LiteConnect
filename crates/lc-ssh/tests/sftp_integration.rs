@@ -1,4 +1,5 @@
 use lc_protocol::{LcError, SshConnectRequest, TerminalEvent, TransferEvent, TransferOptions};
+use lc_ssh::SftpEditorSaveResult;
 use lc_ssh::{
     InMemoryHostKeyStore, SessionRegistry, SftpClient, TerminalEventSink, TransferEventSink,
     TransferTracker,
@@ -63,6 +64,26 @@ struct MockSftpHandler {
     fs: Arc<Mutex<InMemoryFs>>,
     max_read_reply: Option<usize>,
     read_delay: Duration,
+    /// Advertise and implement `posix-rename@openssh.com`.
+    posix_rename: bool,
+}
+
+fn ok_status(id: u32) -> Status {
+    Status {
+        id,
+        status_code: StatusCode::Ok,
+        error_message: String::new(),
+        language_tag: "en-US".to_owned(),
+    }
+}
+
+/// Reads one SFTP `string` (u32 length + bytes) from `data` at `pos`.
+fn read_sftp_string(data: &[u8], pos: &mut usize) -> Option<String> {
+    let len_bytes: [u8; 4] = data.get(*pos..*pos + 4)?.try_into().ok()?;
+    let len = usize::try_from(u32::from_be_bytes(len_bytes)).ok()?;
+    let s = data.get(*pos + 4..*pos + 4 + len)?;
+    *pos += 4 + len;
+    String::from_utf8(s.to_vec()).ok()
 }
 
 impl MockSftpHandler {
@@ -71,10 +92,13 @@ impl MockSftpHandler {
             fs,
             max_read_reply: None,
             read_delay: Duration::ZERO,
+            posix_rename: false,
         }
     }
 }
 
+// The trait requires async fns; the in-memory mock never awaits.
+#[allow(clippy::unused_async_trait_impl)]
 impl russh_sftp::server::Handler for MockSftpHandler {
     type Error = StatusCode;
 
@@ -87,10 +111,63 @@ impl russh_sftp::server::Handler for MockSftpHandler {
         version: u32,
         _extensions: HashMap<String, String>,
     ) -> Result<Version, Self::Error> {
+        let mut extensions = HashMap::new();
+        if self.posix_rename {
+            extensions.insert("posix-rename@openssh.com".to_owned(), "1".to_owned());
+        }
         Ok(Version {
             version,
-            extensions: HashMap::new(),
+            extensions,
         })
+    }
+
+    async fn remove(&mut self, id: u32, filename: String) -> Result<Status, Self::Error> {
+        let mut fs = self.fs.lock().map_err(|_| StatusCode::Failure)?;
+        fs.files.remove(&filename).ok_or(StatusCode::NoSuchFile)?;
+        Ok(ok_status(id))
+    }
+
+    /// SFTP v3 semantics: refuses to overwrite an existing target.
+    async fn rename(
+        &mut self,
+        id: u32,
+        oldpath: String,
+        newpath: String,
+    ) -> Result<Status, Self::Error> {
+        let mut fs = self.fs.lock().map_err(|_| StatusCode::Failure)?;
+        if fs.files.contains_key(&newpath) {
+            return Err(StatusCode::Failure);
+        }
+        let data = fs.files.remove(&oldpath).ok_or(StatusCode::NoSuchFile)?;
+        fs.files.insert(newpath, data);
+        Ok(ok_status(id))
+    }
+
+    async fn setstat(
+        &mut self,
+        id: u32,
+        _path: String,
+        _attrs: FileAttributes,
+    ) -> Result<Status, Self::Error> {
+        Ok(ok_status(id))
+    }
+
+    async fn extended(
+        &mut self,
+        id: u32,
+        request: String,
+        data: Vec<u8>,
+    ) -> Result<russh_sftp::protocol::Packet, Self::Error> {
+        if !self.posix_rename || request != "posix-rename@openssh.com" {
+            return Err(StatusCode::OpUnsupported);
+        }
+        let mut pos = 0;
+        let old = read_sftp_string(&data, &mut pos).ok_or(StatusCode::BadMessage)?;
+        let new = read_sftp_string(&data, &mut pos).ok_or(StatusCode::BadMessage)?;
+        let mut fs = self.fs.lock().map_err(|_| StatusCode::Failure)?;
+        let content = fs.files.remove(&old).ok_or(StatusCode::NoSuchFile)?;
+        fs.files.insert(new, content);
+        Ok(russh_sftp::protocol::Packet::Status(ok_status(id)))
     }
 
     async fn opendir(&mut self, id: u32, _path: String) -> Result<Handle, Self::Error> {
@@ -244,6 +321,7 @@ impl russh_sftp::server::Handler for MockSftpHandler {
 struct MockSshSftpServer {
     fs: Arc<Mutex<InMemoryFs>>,
     channels: Arc<Mutex<HashMap<ChannelId, Channel<Msg>>>>,
+    posix_rename: bool,
 }
 
 impl server::Server for MockSshSftpServer {
@@ -253,6 +331,7 @@ impl server::Server for MockSshSftpServer {
         Self {
             fs: Arc::clone(&self.fs),
             channels: Arc::new(Mutex::new(HashMap::new())),
+            posix_rename: self.posix_rename,
         }
     }
 }
@@ -324,6 +403,7 @@ impl server::Handler for MockSshSftpServer {
         {
             session.channel_success(channel_id)?;
             let mut handler = MockSftpHandler::new(Arc::clone(&self.fs));
+            handler.posix_rename = self.posix_rename;
             // Force short reads (13 KiB per reply) to verify chunk assembly under pipelining.
             handler.max_read_reply = Some(13 * 1024);
             russh_sftp::server::run(channel.into_stream(), handler).await;
@@ -363,6 +443,7 @@ async fn sftp_multiplexed_over_ssh_supports_list_pipelined_upload_and_download()
     let mut srv = MockSshSftpServer {
         fs: Arc::clone(&fs),
         channels: Arc::new(Mutex::new(HashMap::new())),
+        posix_rename: false,
     };
     let server_task = tokio::spawn(async move {
         let _ = srv.run_on_socket(config, &listener).await;
@@ -518,5 +599,147 @@ async fn pipelined_download_cancels_cleanly_and_removes_partial_file()
     assert!(sink.snapshot().iter().any(
         |ev| matches!(ev, TransferEvent::Cancelled { transfer_id } if transfer_id == "cancel-me")
     ));
+    Ok(())
+}
+
+/// Starts the mock SSH/SFTP server, connects, and returns the registry and session.
+async fn connect_mock(
+    fs: Arc<Mutex<InMemoryFs>>,
+    posix_rename: bool,
+) -> Result<
+    (
+        SessionRegistry,
+        lc_protocol::SessionId,
+        tokio::task::JoinHandle<()>,
+    ),
+    Box<dyn std::error::Error>,
+> {
+    let host_key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519)?;
+    let server_fp = host_key
+        .public_key()
+        .fingerprint(HashAlg::Sha256)
+        .to_string();
+    let config = Arc::new(server::Config {
+        inactivity_timeout: Some(Duration::from_secs(30)),
+        auth_rejection_time: Duration::from_millis(10),
+        auth_rejection_time_initial: Some(Duration::from_millis(0)),
+        keys: vec![host_key],
+        ..server::Config::default()
+    });
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+    let port = listener.local_addr()?.port();
+    let mut srv = MockSshSftpServer {
+        fs,
+        channels: Arc::new(Mutex::new(HashMap::new())),
+        posix_rename,
+    };
+    let task = tokio::spawn(async move {
+        let _ = srv.run_on_socket(config, &listener).await;
+    });
+    let registry = SessionRegistry::spawn();
+    let host_keys = Arc::new(InMemoryHostKeyStore::new());
+    host_keys.trust("127.0.0.1", port, &server_fp);
+    let snapshot = registry
+        .open_ssh_session(
+            SshConnectRequest {
+                connection_id: Some("editor-test".to_owned()),
+                host: "127.0.0.1".to_owned(),
+                port,
+                username: "sftpuser".to_owned(),
+                password: Some("sftppass".to_owned()),
+                private_key: None,
+                passphrase: None,
+                cols: 80,
+                rows: 24,
+                keepalive_interval_secs: Some(0),
+                connect_timeout_secs: Some(5),
+                x11_forwarding: None,
+                x11_mode: None,
+                x11_host: None,
+                x11_display: None,
+                x11_executable: None,
+                x11_auto_start: None,
+            },
+            host_keys,
+            Arc::new(NoopTerminalSink),
+        )
+        .await?;
+    Ok((registry, snapshot.session_id, task))
+}
+
+fn file_names(fs: &Arc<Mutex<InMemoryFs>>) -> Vec<String> {
+    let mut names: Vec<String> = fs
+        .lock()
+        .map(|g| g.files.keys().cloned().collect())
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+#[tokio::test]
+async fn editor_save_replaces_file_atomically_with_and_without_posix_rename()
+-> Result<(), Box<dyn std::error::Error>> {
+    for posix_rename in [true, false] {
+        let fs = Arc::new(Mutex::new(InMemoryFs::default()));
+        if let Ok(mut g) = fs.lock() {
+            g.files
+                .insert("/etc/app.conf".to_owned(), b"old = 1\n".to_vec());
+        }
+        let (registry, session_id, task) = connect_mock(Arc::clone(&fs), posix_rename).await?;
+        let sftp = registry.open_sftp(session_id).await?;
+
+        let snapshot = sftp.editor_snapshot("/etc/app.conf").await?;
+        let result = sftp
+            .editor_save("/etc/app.conf", "new = 2\n", &snapshot.revision)
+            .await?;
+        assert!(
+            matches!(result, SftpEditorSaveResult::Saved { .. }),
+            "posix_rename={posix_rename}"
+        );
+        let content = fs
+            .lock()
+            .ok()
+            .and_then(|g| g.files.get("/etc/app.conf").cloned());
+        assert_eq!(content.as_deref(), Some(&b"new = 2\n"[..]));
+        assert_eq!(
+            file_names(&fs),
+            vec!["/etc/app.conf"],
+            "no temp or backup file left (posix_rename={posix_rename})"
+        );
+
+        let _ = registry.shutdown_all().await?;
+        task.abort();
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn editor_save_reports_conflict_and_keeps_remote_change()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fs = Arc::new(Mutex::new(InMemoryFs::default()));
+    if let Ok(mut g) = fs.lock() {
+        g.files.insert("/srv/notes.txt".to_owned(), b"v1".to_vec());
+    }
+    let (registry, session_id, task) = connect_mock(Arc::clone(&fs), true).await?;
+    let sftp = registry.open_sftp(session_id).await?;
+
+    let snapshot = sftp.editor_snapshot("/srv/notes.txt").await?;
+    if let Ok(mut g) = fs.lock() {
+        g.files
+            .insert("/srv/notes.txt".to_owned(), b"changed elsewhere".to_vec());
+    }
+    let result = sftp
+        .editor_save("/srv/notes.txt", "mine", &snapshot.revision)
+        .await?;
+    assert!(matches!(result, SftpEditorSaveResult::Conflict { .. }));
+    let content = fs
+        .lock()
+        .ok()
+        .and_then(|g| g.files.get("/srv/notes.txt").cloned());
+    assert_eq!(content.as_deref(), Some(&b"changed elsewhere"[..]));
+    assert_eq!(file_names(&fs), vec!["/srv/notes.txt"]);
+
+    let _ = registry.shutdown_all().await?;
+    task.abort();
     Ok(())
 }
