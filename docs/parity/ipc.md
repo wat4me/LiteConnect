@@ -1,6 +1,6 @@
 # Electron IPC → Rust 功能对照表
 
-基线：main `98c9628`（electron/ipc 下全部 ipcMain 处理器，含 handleSftp、ServiceIpcScope、Docker 常量注册）；对比：exp/rust-gpui 工作区（含未提交改动）。生成日期：2026-12-29。
+基线：Electron 版 `98c9628`，现保存在 `electron` 分支（electron/ipc 下全部 ipcMain 处理器，含 handleSftp、ServiceIpcScope、Docker 常量注册）；对比：exp/rust-gpui 工作区（含未提交改动）。生成日期：2026-12-29。
 
 状态说明：**已实现** 行为一致；**部分** 缺少明显部分；**有差异** 行为不同，标"疑似改进"的看起来是有意设计；**未实现** 没找到对应；**不适用** 原生应用中没有该概念。带 `?` 的为静态阅读后仍不确定，需要人工确认。
 

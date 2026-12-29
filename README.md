@@ -7,7 +7,7 @@
   <img src="https://img.shields.io/badge/stack-Rust%20%2B%20GPUI-blue?style=flat-square" alt="Rust + GPUI" />
 </p>
 
-> 当前分支（`exp/rust-gpui`）已移除遗留的 Electron / Vue / Tauri / egui 壳代码，统一为根目录单一 Rust Workspace。Electron 主线请切换至 `main` 分支。
+> `main` 分支为 Rust + GPUI 版本，根目录是单一 Rust Workspace。原 Electron / Vue 版本保留在 `electron` 分支，已停止维护。
 
 ## 目录结构
 
@@ -58,7 +58,7 @@ cargo build --release -p liteconnect-gpui
 
 ## 数据兼容性
 
-- 存储格式兼容 `main` 分支的 `liteconnect.sqlite`（WAL + STRICT schema v2）。
+- 存储格式兼容 Electron 版（`electron` 分支）的 `liteconnect.sqlite`（WAL + STRICT schema v2）。
 - Windows 默认数据目录（独立实验目录）：`%APPDATA%\com.liteconnect.rust-exp\`。
 
 ## 许可

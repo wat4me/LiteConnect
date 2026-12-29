@@ -1,6 +1,6 @@
 # 开发指南（Rust + GPUI）
 
-本文面向 `exp/rust-gpui` 分支开发者。Electron / Vue 主线请切换至 `main` 分支。
+本文面向 `main` 分支（Rust + GPUI）开发者。原 Electron / Vue 版本保留在 `electron` 分支，已停止维护。
 
 ## 技术栈
 
@@ -84,7 +84,7 @@ cargo test --workspace --locked
 
 ## 数据目录与兼容性
 
-- Windows 默认数据目录（独立实验目录，避免影响 Electron 主线正式数据）：`%APPDATA%\com.liteconnect.rust-exp\liteconnect.sqlite`
+- Windows 默认数据目录（目前仍是与 Electron 版分开的实验目录，尚无数据导入流程）：`%APPDATA%\com.liteconnect.rust-exp\liteconnect.sqlite`
 - 存储格式保持 `liteconnect.sqlite`（WAL + STRICT schema v2）camelCase JSON 兼容，支持读取 Electron `Local State` 的 `v10` AES-256-GCM 密文与 DPAPI 凭据。
 - 设置键兼容 Electron 命名（如 `dbDefaultQueryTimeoutSec`、`downloadConflictStrategy`、`dirTransferConcurrency`、`autoReconnectEnabled`、`x11AutoStartEnabled`、`x11ServerPath`）。
 

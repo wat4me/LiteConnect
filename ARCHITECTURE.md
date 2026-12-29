@@ -1,6 +1,6 @@
 # LiteConnect 架构（Rust + GPUI）
 
-本文是 Rust 工作区的架构规则和治理进度的唯一来源。Electron / Vue 版本的架构说明随 `main` 分支归档，不再维护。
+本文是 Rust 工作区的架构规则和治理进度的唯一来源。Electron / Vue 版本的架构说明随 `electron` 分支归档，不再维护。
 用户行为写在 `docs/AI.md`、`docs/SSH.md`，开发和发布命令写在 `docs/DEVELOPMENT.md`，UI 规范写在 `docs/UI_STYLES.md`、`docs/ICONS.md`。
 
 ## 总览
@@ -102,6 +102,6 @@ CI（`.github/workflows/ci.yml`，Windows）依次执行：
 | 2 拆分应用状态 | 所有功能共用一个 182 字段的结构体，任意视图可改任意状态；46 个变体集中在一个 `match` | 按功能收拢状态：先 SFTP（26 个 `sftp_*` 字段）收入 `SftpState`，再改为独立 GPUI `Entity` 并自行处理本功能事件；随后 AI、连接管理 | 每批后应用字段数下降；被拆出功能的事件不再经过 `handle_ui_event` 主 `match` |
 | 3 后端稳健性 | UI 线程有约 120 处同步 `load_/save_/get_` 调用持锁访问 SQLite；154 处 `let _ = tx.try_send`、15 处 `lock().ok()` 静默丢弃错误 | 存储访问移出 UI 线程；错误进入日志或用户提示 | 剩余的 `let _ =` 都有注释说明可以忽略的原因 |
 
-测试和每一批同步补：改哪个模块，先把 `main` 分支对应的 `*.test.ts` 用例转成 Rust 测试或夹具。
+测试和每一批同步补：改哪个模块，先把 `electron` 分支对应的 `*.test.ts` 用例转成 Rust 测试或夹具。
 
 不做的事：不再增加 crate 数量；不引入全局状态框架；不按行数机械拆文件。
