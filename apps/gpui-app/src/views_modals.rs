@@ -63,7 +63,7 @@ impl LiteConnectGpuiApp {
                         .child(
                             crate::ui::Button::new("sftp-editor-close", "关闭").on_click(
                                 cx.listener(|this, _, window, cx| {
-                                    this.sftp_editor = None;
+                                    this.sftp.editor = None;
                                     this.blur_inputs(window, cx);
                                     cx.notify();
                                 }),
@@ -73,7 +73,7 @@ impl LiteConnectGpuiApp {
                             crate::ui::Button::new("sftp-editor-save", "安全保存")
                                 .variant(crate::ui::ButtonVariant::Primary)
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(cur) = &this.sftp_editor {
+                                    if let Some(cur) = &this.sftp.editor {
                                         this.backend.sftp_save_editor(
                                             sid.clone(),
                                             path.clone(),

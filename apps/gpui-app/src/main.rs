@@ -6,6 +6,7 @@ pub(crate) use lc_backend as backend;
 pub(crate) use lc_ui::{host_tabs, pwd_tracker, terminal, theme, ui};
 mod inputs;
 mod quick_connect;
+mod sftp_state;
 mod views_ai;
 mod views_batch_mcp;
 mod views_connections;

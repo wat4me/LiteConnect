@@ -15,12 +15,12 @@ impl LiteConnectGpuiApp {
             && !self.conn_modal.open
             && !self.db_ui.modal.open
             && self.quick_connect.is_none()
-            && self.sftp_editor.is_none()
+            && self.sftp.editor.is_none()
             && self.pending_host_key.is_none()
-            && self.sftp_context_menu.is_none()
-            && self.sftp_props_modal.is_none()
-            && self.sftp_dir_sync_modal.is_none()
-            && self.sftp_conflict_modal.is_none()
+            && self.sftp.context_menu.is_none()
+            && self.sftp.props_modal.is_none()
+            && self.sftp.dir_sync_modal.is_none()
+            && self.sftp.conflict_modal.is_none()
             && self.tab_context_menu.is_none()
             && self.tool_context_menu.is_none()
             && self.term_context_menu.is_none()

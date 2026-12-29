@@ -477,18 +477,18 @@ fn on_input_event(
                 InputId::ModalPrivateKey => app.conn_modal.private_key.clone_from(val),
                 InputId::ModalNote => app.conn_modal.note.clone_from(val),
                 InputId::SftpFilter => {
-                    app.sftp_filter_query.clone_from(val);
-                    app.sftp_scroll.scroll_to_top_of_item(0);
+                    app.sftp.filter_query.clone_from(val);
+                    app.sftp.scroll.scroll_to_top_of_item(0);
                 }
-                InputId::SftpPath => app.sftp_path_draft.clone_from(val),
-                InputId::SftpMkdir => app.sftp_mkdir_name.clone_from(val),
+                InputId::SftpPath => app.sftp.path_draft.clone_from(val),
+                InputId::SftpMkdir => app.sftp.mkdir_name.clone_from(val),
                 InputId::SftpRename => {
-                    if let Some(SftpInlineOp::Rename { value, .. }) = &mut app.sftp_inline_op {
+                    if let Some(SftpInlineOp::Rename { value, .. }) = &mut app.sftp.inline_op {
                         value.clone_from(val);
                     }
                 }
                 InputId::SftpEditor => {
-                    if let Some(ed) = &mut app.sftp_editor {
+                    if let Some(ed) = &mut app.sftp.editor {
                         ed.content.clone_from(val);
                     }
                 }
@@ -585,8 +585,8 @@ fn on_input_event(
                     app.blur_inputs(window, cx);
                 }
                 InputId::SftpPath => {
-                    let target = app.sftp_path_draft.trim().to_owned();
-                    app.sftp_path_editing = false;
+                    let target = app.sftp.path_draft.trim().to_owned();
+                    app.sftp.path_editing = false;
                     if !target.is_empty()
                         && let Some(idx) = app.active_session_idx
                     {
@@ -667,9 +667,9 @@ fn on_input_event(
                     app.close_active_db_popovers();
                 }
                 InputId::SftpFilter => return app.close_sftp_search(window, cx),
-                InputId::SftpPath => app.sftp_path_editing = false,
-                InputId::SftpMkdir => app.sftp_mkdir_open = false,
-                InputId::SftpRename => app.sftp_inline_op = None,
+                InputId::SftpPath => app.sftp.path_editing = false,
+                InputId::SftpMkdir => app.sftp.mkdir_open = false,
+                InputId::SftpRename => app.sftp.inline_op = None,
                 InputId::GroupNew => app.new_group_open = false,
                 InputId::GroupRename => {
                     app.group_rename_id = None;
