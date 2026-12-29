@@ -3525,7 +3525,6 @@ dependencies = [
  "lc-protocol",
  "lc-ssh",
  "lc-store",
- "lc-ui",
  "serde_json",
  "sysinfo 0.33.1",
  "tokio",
@@ -3648,7 +3647,6 @@ dependencies = [
  "bytes",
  "gpui",
  "lc-protocol",
- "serde_json",
  "vt100",
 ]
 

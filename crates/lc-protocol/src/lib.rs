@@ -1,7 +1,9 @@
+pub mod appearance;
 pub mod connection;
 pub mod error;
 pub mod session;
 pub mod sftp;
+pub mod workspace_layout;
 
 pub use connection::{
     Connection, DynamicForward, Group, KnownHostEntry, LocalForward, RemoteForward,

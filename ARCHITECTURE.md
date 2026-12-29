@@ -32,7 +32,7 @@ apps/gpui-app (liteconnect-gpui)      视图、交互状态、装配根
 | `lc-mcp` | MCP 服务端、SSH 工具实现、后台任务、Bash AST 命令分类 | 模型调用；审批 UI |
 | `lc-dnd` | Windows `DoDragDrop` 虚拟文件流 | 其他平台的实现 |
 | `lc-ui` | 基础组件（按钮、输入、菜单、弹窗、分栏、滚动条、提示）、主题、度量、终端模型、PWD 跟踪 | 业务状态；后端调用 |
-| `lc-backend` | `GpuiBackend`：拥有 tokio 运行时和各服务实例；把 UI 命令转成异步任务；通过 `UiEvent` 回报结果；设置与应用数据的读写 | GPUI 类型；视图状态 |
+| `lc-backend` | `GpuiBackend`：拥有 tokio 运行时和各服务实例；把 UI 命令转成异步任务；通过 `UiEvent` 回报结果；设置与应用数据的读写 | GPUI 类型；视图状态（不依赖 `lc-ui`） |
 | `liteconnect-gpui` | 窗口、`LiteConnectGpuiApp` 状态、各 `views_*` 渲染与交互、事件分发 | 直接 IO（应经 `lc-backend`） |
 
 ## 依赖规则
@@ -42,15 +42,13 @@ apps/gpui-app (liteconnect-gpui)      视图、交互状态、装配根
 1. `lc-protocol` 不依赖任何工作区 crate。
 2. `lc-ssh`、`lc-store`、`lc-ai`、`lc-dnd`、`lc-ui` 只能依赖 `lc-protocol`。
 3. `lc-docker`、`lc-db`、`lc-mcp` 只能依赖 `lc-protocol` 和 `lc-ssh`。领域服务之间互不依赖。
-4. `lc-backend` 可以依赖除 `lc-ui` 和应用之外的所有 crate。
+4. `lc-backend` 可以依赖除 `lc-ui` 和应用之外的所有 crate，所以后端可以脱离 GPUI 编译和测试。
 5. 只有 `lc-ui` 和 `liteconnect-gpui` 可以依赖 `gpui` / `gpui_platform`。
 6. 新增 crate 必须先在检查脚本和本节登记规则，否则检查失败。
 
-违反规则的现存依赖只能以带移除计划的例外登记在脚本里。例外消失后脚本会要求删除该条目。当前例外：
+违反规则的现存依赖只能以带移除计划的例外登记在脚本里。例外消失后脚本会要求删除该条目。当前没有例外。
 
-| 依赖 | 原因 | 移除计划 |
-|---|---|---|
-| `lc-backend -> lc-ui` | 设置结构使用了 `WorkspaceDockLayout`、字体归一化和缩放夹取函数，这些纯数据和纯函数放在了 UI crate | 治理第 1 批 |
+设置和界面共用的纯数据放在 `lc-protocol`：`workspace_layout`（工具停靠布局及其 JSON 格式）和 `appearance`（默认字体、字体栈归一化、UI 缩放范围）。`lc-ui` 只补充展示部分，例如 `WorkspaceToolUi` 提供的图标和文案。
 
 ## 运行时与事件模型
 
@@ -100,7 +98,7 @@ CI（`.github/workflows/ci.yml`，Windows）依次执行：
 | 批次 | 问题与证据 | 做法 | 验收 |
 |---|---|---|---|
 | 0 门禁（已完成） | Rust 分支没有 CI；本文档描述的是 Electron | 恢复 CI，加入分层检查和 clippy 基线，固定工具链，重写本文档 | CI 通过；本文提到的模块真实存在 |
-| 1 设置单一来源 | `store.rs` 解析 `AppPreferences`，`ssh_sftp.rs` 又直接读原始 JSON，两边默认值不同，已导致下载冲突策略 bug；策略值是字符串；`lc-backend` 依赖 `lc-ui` | 类型化、serde 驱动的设置结构作为唯一读写入口，策略用 enum，Electron 键名兼容集中在一处；纯数据和纯函数迁出 `lc-ui` | 只有设置模块读取 `Singletons::SETTINGS`；移除 `lc-backend -> lc-ui` 例外 |
+| 1 设置单一来源 | `store.rs` 解析 `AppPreferences`，`ssh_sftp.rs` 又直接读原始 JSON，两边默认值不同，已导致下载冲突策略 bug；策略值是字符串；`lc-backend` 依赖 `lc-ui` | 类型化、serde 驱动的设置结构作为唯一读写入口，策略用 enum，Electron 键名兼容集中在一处；纯数据和纯函数迁出 `lc-ui`（已完成） | 只有设置模块读取 `Singletons::SETTINGS`；~~移除 `lc-backend -> lc-ui` 例外~~（已完成） |
 | 2 拆分应用状态 | 所有功能共用一个 182 字段的结构体，任意视图可改任意状态；46 个变体集中在一个 `match` | 按功能收拢状态：先 SFTP（26 个 `sftp_*` 字段）收入 `SftpState`，再改为独立 GPUI `Entity` 并自行处理本功能事件；随后 AI、连接管理 | 每批后应用字段数下降；被拆出功能的事件不再经过 `handle_ui_event` 主 `match` |
 | 3 后端稳健性 | UI 线程有约 120 处同步 `load_/save_/get_` 调用持锁访问 SQLite；154 处 `let _ = tx.try_send`、15 处 `lock().ok()` 静默丢弃错误 | 存储访问移出 UI 线程；错误进入日志或用户提示 | 剩余的 `let _ =` 都有注释说明可以忽略的原因 |
 

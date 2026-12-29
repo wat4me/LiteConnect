@@ -19,7 +19,6 @@ lc-mcp = { workspace = true }
 lc-protocol = { workspace = true }
 lc-ssh = { workspace = true }
 lc-store = { workspace = true }
-lc-ui = { workspace = true }
 serde_json = { workspace = true }
 sysinfo = { workspace = true }
 tokio = { workspace = true }

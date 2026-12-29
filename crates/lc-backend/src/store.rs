@@ -1015,20 +1015,20 @@ impl GpuiBackend {
         if let Some(ff) = v
             .get("terminalFontFamily")
             .and_then(Value::as_str)
-            .and_then(lc_ui::ui::metrics::normalize_font_family)
+            .and_then(lc_protocol::appearance::normalize_font_family)
         {
             prefs.terminal_font_family = ff;
         }
         if let Some(uf) = v
             .get("uiFontFamily")
             .and_then(Value::as_str)
-            .and_then(lc_ui::ui::metrics::normalize_font_family)
+            .and_then(lc_protocol::appearance::normalize_font_family)
         {
             prefs.ui_font_family = uf;
         }
         if let Some(scale) = v.get("uiScale").and_then(Value::as_f64) {
             #[allow(clippy::cast_possible_truncation)]
-            let s = lc_ui::ui::metrics::clamp_ui_scale(scale as f32);
+            let s = lc_protocol::appearance::clamp_ui_scale(scale as f32);
             prefs.ui_scale = s;
         }
         if let Some(spacing @ (140 | 160 | 180)) = v.get("gpuiLineSpacing").and_then(Value::as_u64)
@@ -1046,7 +1046,8 @@ impl GpuiBackend {
             dl.clone_into(&mut prefs.download_dir);
         }
         if let Some(layout) = v.get("gpuiWorkspaceLayout") {
-            prefs.workspace_layout = lc_ui::ui::WorkspaceDockLayout::from_json(layout);
+            prefs.workspace_layout =
+                lc_protocol::workspace_layout::WorkspaceDockLayout::from_json(layout);
         }
         if let Some(b) = v.get("titlebarResourcesVisible").and_then(Value::as_bool) {
             prefs.titlebar_resources_visible = b;
@@ -1134,7 +1135,7 @@ impl GpuiBackend {
                 );
                 obj.insert(
                     "uiScale".to_owned(),
-                    json!(f64::from(lc_ui::ui::metrics::clamp_ui_scale(
+                    json!(f64::from(lc_protocol::appearance::clamp_ui_scale(
                         prefs.ui_scale
                     ))),
                 );

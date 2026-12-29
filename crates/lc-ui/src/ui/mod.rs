@@ -22,7 +22,7 @@ pub use button::{
 };
 pub use dock::{
     ConnDragState, ToolContextMenu, ToolDragState, ToolPlacement, WorkspaceDockLayout,
-    WorkspaceEdge, WorkspaceTool,
+    WorkspaceEdge, WorkspaceTool, WorkspaceToolUi,
 };
 pub use dropdown::{
     Dropdown, DropdownOption, DropdownPlacement, DropdownTriggerStyle, close_open_dropdown,

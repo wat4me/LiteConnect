@@ -14,7 +14,7 @@ use crate::theme::{
     text_secondary,
 };
 use crate::ui::spx;
-use crate::ui::{IconButton, TextInput, make_tooltip, metrics};
+use crate::ui::{IconButton, TextInput, WorkspaceToolUi as _, make_tooltip, metrics};
 use crate::views_ai::{AiChatBubble, AiThreadSummary};
 use crate::views_batch_mcp::{BatchExecOutput, McpClientTab};
 use crate::views_connections::{ConnContextMenu, ConnSortMode, GroupContextMenu};

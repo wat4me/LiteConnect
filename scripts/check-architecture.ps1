@@ -21,9 +21,7 @@ $allowed = @{
 
 # Known violations being removed. Each entry must name the plan that removes it;
 # delete the entry together with the violation.
-$exceptions = @{
-    'lc-backend -> lc-ui' = 'Batch 1: move WorkspaceDockLayout and font/scale helpers out of lc-ui'
-}
+$exceptions = @{}
 
 # Only these crates may depend on the GPUI framework.
 $guiCrates = @('lc-ui', 'liteconnect-gpui')
