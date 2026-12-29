@@ -34,6 +34,8 @@ pub(crate) enum InputId {
     AiBaseUrl,
     AiModel,
     AiApiKey,
+    AiProviderName,
+    AiNewModel,
     KnowledgeTitle,
     KnowledgeContent,
     DbSql,
@@ -299,6 +301,19 @@ pub(crate) fn init_inputs(
         }),
     );
 
+    reg(
+        InputId::AiProviderName,
+        cx.new(|cx| TextInput::new(cx, "如 OpenAI、DeepSeek、公司网关").with_compact(true)),
+    );
+    reg(
+        InputId::AiNewModel,
+        cx.new(|cx| {
+            TextInput::new(cx, "输入模型 ID 后回车，如 gpt-4o-mini")
+                .with_compact(true)
+                .with_monospace(true)
+        }),
+    );
+
     // Database
     reg(
         InputId::DbSql,
@@ -497,9 +512,25 @@ fn on_input_event(
                 InputId::BatchCommand => app.batch_command.clone_from(val),
                 InputId::McpPort => app.mcp_port_draft.clone_from(val),
                 InputId::AiPrompt => app.ai.prompt.clone_from(val),
-                InputId::AiBaseUrl => app.ai.profile.base_url.clone_from(val),
+                InputId::AiBaseUrl => match app.ai.provider_draft.as_mut() {
+                    Some(d) => d.base_url.clone_from(val),
+                    None => app.ai.profile.base_url.clone_from(val),
+                },
                 InputId::AiModel => app.ai.profile.model.clone_from(val),
-                InputId::AiApiKey => app.ai.profile.api_key.clone_from(val),
+                InputId::AiApiKey => match app.ai.provider_draft.as_mut() {
+                    Some(d) => d.api_key.clone_from(val),
+                    None => app.ai.profile.api_key.clone_from(val),
+                },
+                InputId::AiProviderName => {
+                    if let Some(d) = app.ai.provider_draft.as_mut() {
+                        d.name.clone_from(val);
+                    }
+                }
+                InputId::AiNewModel => {
+                    if let Some(d) = app.ai.provider_draft.as_mut() {
+                        d.new_model.clone_from(val);
+                    }
+                }
                 InputId::KnowledgeTitle => app.ai.knowledge_title_draft.clone_from(val),
                 InputId::KnowledgeContent => app.ai.knowledge_content_draft.clone_from(val),
                 InputId::DbSql => app.set_active_db_sql(val.clone()),
@@ -543,6 +574,7 @@ fn on_input_event(
                     app.quick_connect_key("enter", window, cx)
                 }
                 InputId::TermSearch => app.step_term_search(!*shift),
+                InputId::AiNewModel => app.add_draft_model_from_input(cx),
                 InputId::ModalName
                 | InputId::ModalHost
                 | InputId::ModalPort

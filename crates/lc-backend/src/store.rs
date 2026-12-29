@@ -1027,7 +1027,33 @@ impl GpuiBackend {
 
     // --- AI Profile & History persistence ---
 
-    fn load_ai_settings_value(&self) -> Option<Value> {
+    /// Read-modify-write of `settings.ai` (falls back to the legacy `ai-settings` singleton).
+    pub(crate) fn update_ai_settings(
+        &self,
+        f: impl FnOnce(&mut serde_json::Map<String, Value>),
+    ) -> LcResult<()> {
+        let db = self
+            .db
+            .lock()
+            .map_err(|_| LcError::Internal("db lock poisoned".to_owned()))?;
+        let mut settings = crate::settings::read_doc(&db);
+        let mut ai = settings
+            .get("ai")
+            .cloned()
+            .filter(Value::is_object)
+            .or_else(|| db.get_singleton::<Value>("ai-settings").ok().flatten())
+            .filter(Value::is_object)
+            .unwrap_or_else(|| json!({ "providers": [] }));
+        if let Some(obj) = ai.as_object_mut() {
+            f(obj);
+        }
+        if let Some(s_obj) = settings.as_object_mut() {
+            s_obj.insert("ai".to_owned(), ai);
+        }
+        crate::settings::write_doc(&db, &settings)
+    }
+
+    pub(crate) fn load_ai_settings_value(&self) -> Option<Value> {
         let db = self.db.lock().ok()?;
         // Electron stores AI config under `singletons['settings'].ai`.
         if let Some(mut ai) = crate::settings::read_doc(&db).get("ai").cloned() {

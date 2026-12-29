@@ -13,8 +13,8 @@ use crate::ui::spx;
 use crate::ui::{badge_pill, icon_btn, make_tooltip, pill_btn};
 use bytes::Bytes;
 use gpui::{
-    ClipboardItem, Context, Div, ElementId, FontStyle, FontWeight, HighlightStyle, SharedString,
-    Stateful, StyledText, UnderlineStyle, div, prelude::*, px, svg,
+    ClipboardItem, Context, FontStyle, FontWeight, HighlightStyle, SharedString, StyledText,
+    UnderlineStyle, div, prelude::*, px, svg,
 };
 use lc_ai::{AiProtocol, AiRole, AiUsage};
 use std::cell::RefCell;
@@ -1085,23 +1085,6 @@ fn reasoning_preview(reasoning: &str) -> String {
     out
 }
 
-fn chip_pill(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    active: bool,
-) -> Stateful<Div> {
-    div()
-        .id(id)
-        .cursor_pointer()
-        .bg(if active { accent() } else { bg_tertiary() })
-        .text_color(if active {
-            accent_text()
-        } else {
-            text_secondary()
-        })
-        .child(label.into())
-}
-
 impl LiteConnectGpuiApp {
     #[allow(clippy::too_many_lines)]
     pub(crate) fn render_ai_workspace_page(
@@ -1123,10 +1106,8 @@ impl LiteConnectGpuiApp {
                 .child(self.render_ai_ws_hosts_section(cx))
                 .into_any_element()
         });
-        let config_card = self
-            .ai
-            .show_config
-            .then(|| self.render_ai_config_panel(cx).into_any_element());
+        // AI settings open as a dialog (see ai_settings.rs).
+        let config_card: Option<gpui::AnyElement> = None;
 
         let total_msgs = self.ai.messages.len();
         if self.ai.ws_list.item_count() != total_msgs {
@@ -5232,10 +5213,8 @@ impl LiteConnectGpuiApp {
             .ai
             .show_threads
             .then(|| self.render_ai_threads_panel(cx).into_any_element());
-        let config_card = self
-            .ai
-            .show_config
-            .then(|| self.render_ai_config_panel(cx).into_any_element());
+        // AI settings open as a dialog (see ai_settings.rs).
+        let config_card: Option<gpui::AnyElement> = None;
 
         let total_msgs = self.ai.messages.len();
         if self.ai.drawer_list.item_count() != total_msgs {
@@ -6294,122 +6273,10 @@ impl LiteConnectGpuiApp {
             )
     }
 
-    fn render_ai_config_panel(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let mut proto_row = div().flex().gap(spx(4.0));
-        for (proto, label) in [
-            (AiProtocol::OpenAiChat, "OpenAI"),
-            (AiProtocol::OpenAiResponses, "Responses"),
-            (AiProtocol::Anthropic, "Claude"),
-        ] {
-            let active = self.ai.profile.protocol == proto;
-            proto_row = proto_row.child(
-                chip_pill(
-                    SharedString::from(format!("ai-proto-{label}")),
-                    label,
-                    active,
-                )
-                .px(spx(7.0))
-                .py(spx(3.0))
-                .rounded(spx(5.0))
-                .text_size(spx(10.5))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.ai.profile.protocol = proto;
-                    cx.notify();
-                })),
-            );
-        }
-
-        let mut model_chips = div().flex().flex_wrap().gap(spx(4.0));
-        for (i, m) in self.ai.discovered_models.iter().enumerate() {
-            let model_id = m.clone();
-            let active = self.ai.profile.model == *m;
-            model_chips = model_chips.child(
-                chip_pill(("ai-model-chip", i), m.clone(), active)
-                    .px(spx(6.0))
-                    .py(px(2.0))
-                    .rounded(spx(4.0))
-                    .text_size(spx(10.0))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.ai.profile.model.clone_from(&model_id);
-                        cx.notify();
-                    })),
-            );
-        }
-
-        div()
-            .flex()
-            .flex_col()
-            .gap(spx(6.0))
-            .p(spx(10.0))
-            .rounded(spx(8.0))
-            .bg(bg_panel())
-            .border_1()
-            .border_color(border_color())
-            .child(proto_row)
-            .child(crate::ui::form_field(
-                "地址",
-                self.input_view(InputId::AiBaseUrl),
-            ))
-            .child(crate::ui::form_field(
-                "模型",
-                self.input_view(InputId::AiModel),
-            ))
-            .child(self.render_ai_api_key_field(cx))
-            .when(!self.ai.discovered_models.is_empty(), |d| {
-                d.child(model_chips)
-            })
-            .child(Self::render_ai_config_actions(cx))
-    }
-
-    fn render_ai_config_actions(cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .pt(px(2.0))
-            .child(
-                div()
-                    .flex()
-                    .gap(spx(5.0))
-                    .child(
-                        pill_btn("ai-fetch-models", "拉取模型", false).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                "正在拉取模型列表…".clone_into(&mut this.status_line);
-                                this.backend.discover_ai_models(this.ai.profile.clone());
-                                cx.notify();
-                            },
-                        )),
-                    )
-                    .child(
-                        pill_btn("ai-test-provider", "测试接口", false).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                "正在测试接口连通性…".clone_into(&mut this.status_line);
-                                this.backend.test_ai_profile(this.ai.profile.clone());
-                                cx.notify();
-                            },
-                        )),
-                    ),
-            )
-            .child(pill_btn("ai-save-cfg", "保存", true).on_click(cx.listener(
-                |this, _, window, cx| {
-                    match this.backend.save_ai_profile(&this.ai.profile) {
-                        Ok(()) => {
-                            this.ai.provider_groups = this.backend.load_ai_provider_groups();
-                            this.ai.discovered_models = this.backend.load_ai_configured_models();
-                            this.ai.show_config = false;
-                            this.focus_input(InputId::AiPrompt, window, cx);
-                            "AI 配置已保存".clone_into(&mut this.status_line);
-                        }
-                        Err(err) => {
-                            this.status_line = format!("保存配置失败: {err}");
-                        }
-                    }
-                    cx.notify();
-                },
-            )))
-    }
-
-    fn render_ai_api_key_field(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(crate) fn render_ai_api_key_field(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let toggle_label = if self.ai.reveal_key {
             "隐藏"
         } else {

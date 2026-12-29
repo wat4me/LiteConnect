@@ -1,6 +1,7 @@
 #![allow(missing_debug_implementations)]
 
 mod ai_mcp;
+pub mod ai_providers;
 pub mod data_dir;
 mod docker_db;
 pub mod settings;

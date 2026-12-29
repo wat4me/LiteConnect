@@ -463,6 +463,7 @@ impl LiteConnectGpuiApp {
         let ai_profile = backend.load_ai_profile();
         let ai_discovered_models = backend.load_ai_configured_models();
         let ai_provider_groups = backend.load_ai_provider_groups();
+        let (ai_providers, ai_active_provider) = backend.load_ai_providers();
         let mut ai_threads = backend.list_ai_workspace_threads(&connections);
         let (ai_active_scope_id, ai_active_thread_id, ai_workspace_hosts, ai_messages) =
             if let Some(first) = ai_threads.iter().find(|t| !t.archived) {
@@ -836,6 +837,9 @@ impl LiteConnectGpuiApp {
             paste_confirm: None,
             update_available: None,
             ai: crate::ai_state::AiState {
+                provider_draft: None,
+                providers: ai_providers,
+                active_provider_id: ai_active_provider,
                 sel_registry: std::cell::RefCell::new(HashMap::new()),
                 profile: ai_profile,
                 show_config: false,
@@ -1358,8 +1362,15 @@ impl LiteConnectGpuiApp {
                 }
             },
             UiEvent::AiModelsDiscovered(models) => {
-                self.ai.discovered_models = models;
-                self.ai.provider_groups = self.backend.load_ai_provider_groups();
+                if let Some(d) = self.ai.provider_draft.as_mut() {
+                    d.discovered = models
+                        .into_iter()
+                        .filter(|m| !d.models.contains(m))
+                        .collect();
+                } else {
+                    self.ai.discovered_models = models;
+                    self.ai.provider_groups = self.backend.load_ai_provider_groups();
+                }
             }
             UiEvent::AiHostStatus {
                 connection_id,
@@ -1716,6 +1727,13 @@ impl LiteConnectGpuiApp {
             }
             if let Some(run_id) = self.pending_ai_approval().map(|r| r.id.clone()) {
                 self.answer_ai_approval(&run_id, crate::backend::AiToolApproval::Reject);
+                cx.notify();
+                return;
+            }
+            if self.ai.show_config {
+                if self.ai.provider_draft.take().is_none() {
+                    self.ai.show_config = false;
+                }
                 cx.notify();
                 return;
             }
@@ -5862,6 +5880,9 @@ impl Render for LiteConnectGpuiApp {
         }
         if let Some(pending) = &self.paste_confirm {
             root = root.child(Self::render_paste_confirm_modal(pending, cx));
+        }
+        if self.ai.show_config {
+            root = root.child(self.render_ai_settings_modal(cx));
         }
         if let Some(run) = self.pending_ai_approval() {
             root = root.child(Self::render_ai_approval_modal(run, cx));

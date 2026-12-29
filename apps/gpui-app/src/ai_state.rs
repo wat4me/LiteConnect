@@ -8,6 +8,10 @@ use std::collections::HashMap;
 // Independent UI flags, not a state machine.
 #[allow(clippy::struct_excessive_bools)]
 pub(crate) struct AiState {
+    /// Provider being added or edited in the AI settings dialog.
+    pub(crate) provider_draft: Option<crate::ai_settings::AiProviderDraft>,
+    pub(crate) providers: Vec<crate::backend::ai_providers::AiProviderConfig>,
+    pub(crate) active_provider_id: Option<String>,
     /// Text of the selectable blocks rendered this frame, keyed by `(group, order)`.
     pub(crate) sel_registry: std::cell::RefCell<HashMap<(u64, u64), gpui::SharedString>>,
     pub(crate) profile: AiProviderProfile,

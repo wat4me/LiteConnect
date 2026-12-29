@@ -22,6 +22,7 @@ impl LiteConnectGpuiApp {
             && self.sftp.dir_sync_modal.is_none()
             && self.sftp.conflict_modal.is_none()
             && self.paste_confirm.is_none()
+            && !self.ai.show_config
             && self.pending_ai_approval().is_none()
             && self.tab_context_menu.is_none()
             && self.tool_context_menu.is_none()
