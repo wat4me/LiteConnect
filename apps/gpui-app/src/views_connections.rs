@@ -1178,6 +1178,8 @@ impl LiteConnectGpuiApp {
 
         // Bottom pinned "+ 新建分组" footer matching main branch.
         let new_group_footer = div()
+            .relative()
+            .child(self.edit_zone_probe(crate::edit_dismiss::EditZone::GroupNew))
             .flex()
             .flex_col()
             .gap(spx(6.0))

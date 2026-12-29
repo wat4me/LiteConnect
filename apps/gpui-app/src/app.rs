@@ -341,6 +341,7 @@ pub(crate) struct ConnectionModal {
 pub struct LiteConnectGpuiApp {
     pub(crate) backend: Arc<GpuiBackend>,
     pub(crate) focus_handle: FocusHandle,
+    pub(crate) edit_zones: crate::edit_dismiss::EditZones,
     pub(crate) app_mode: AppMode,
     pub(crate) home_active: bool,
     pub(crate) show_settings: bool,
@@ -720,6 +721,7 @@ impl LiteConnectGpuiApp {
         let mut app = Self {
             backend,
             focus_handle,
+            edit_zones: crate::edit_dismiss::EditZones::default(),
             app_mode: AppMode::Ssh,
             home_active: true,
             show_settings: false,
@@ -5558,10 +5560,12 @@ impl LiteConnectGpuiApp {
             };
             Some(
                 div()
+                    .relative()
                     .flex()
                     .items_center()
                     .gap(spx(5.0))
                     .mb(spx(6.0))
+                    .child(self.edit_zone_probe(crate::edit_dismiss::EditZone::SftpInlineOp))
                     .child(div().text_size(spx(10.5)).text_color(accent()).child(tag))
                     .child(div().flex_1().child(self.input_view(InputId::SftpRename)))
                     .child(
@@ -5606,10 +5610,12 @@ impl LiteConnectGpuiApp {
         let mkdir_bar = if self.sftp.mkdir_open {
             Some(
                 div()
+                    .relative()
                     .flex()
                     .items_center()
                     .gap(spx(5.0))
                     .mb(spx(6.0))
+                    .child(self.edit_zone_probe(crate::edit_dismiss::EditZone::SftpMkdir))
                     .child(div().flex_1().child(self.input_view(InputId::SftpMkdir)))
                     .child(
                         div()
@@ -5762,6 +5768,7 @@ impl Render for LiteConnectGpuiApp {
                     this.finish_pointer_drag(cx);
                 }),
             )
+            .child(self.outside_click_listener(cx))
             .child(self.render_titlebar(cx))
             .child({
                 let show_rail = self.show_settings

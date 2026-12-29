@@ -633,14 +633,7 @@ fn on_input_event(
                     app.blur_inputs(window, cx);
                 }
                 InputId::SftpPath => {
-                    let target = app.sftp.path_draft.trim().to_owned();
-                    app.sftp.path_editing = false;
-                    if !target.is_empty()
-                        && let Some(idx) = app.active_session_idx
-                    {
-                        let sid = app.sessions[idx].session_id.clone();
-                        app.backend.load_sftp_path_chain(sid, target);
-                    }
+                    app.submit_sftp_path_draft();
                     app.blur_inputs(window, cx);
                 }
                 InputId::SftpMkdir => {

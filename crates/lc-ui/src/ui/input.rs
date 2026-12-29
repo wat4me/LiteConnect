@@ -141,6 +141,11 @@ impl TextInput {
         self.focus_handle.is_focused(window)
     }
 
+    /// Whether point falls inside the input box as laid out in the last painted frame.
+    pub fn contains_point(&self, point: Point<Pixels>) -> bool {
+        self.last_bounds.contains(&point)
+    }
+
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_handle.focus(window, cx);
     }
