@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main, exp/rust-gpui]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  check:
+    name: Windows check
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      # Installs the toolchain pinned in rust-toolchain.toml.
+      - name: Install Rust toolchain
+        run: |
+          rustup toolchain install
+          rustup show active-toolchain
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      - name: Crate layering
+        run: ./scripts/check-architecture.ps1
+
+      - name: Clippy (ratchet)
+        run: ./scripts/check-clippy.ps1
+
+      - name: Tests
+        run: cargo test --workspace --locked
+
+      - name: Build app
+        run: cargo build -p liteconnect-gpui --locked
