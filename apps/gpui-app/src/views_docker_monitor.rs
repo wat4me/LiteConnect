@@ -443,7 +443,7 @@ impl LiteConnectGpuiApp {
             .border_color(border_subtle())
             .text_size(spx(11.0))
             .text_color(text_secondary())
-            .child(div().w(spx(72.0)).flex_shrink_0().child("状态"))
+            .child(div().min_w(spx(72.0)).flex_shrink_0().child("状态"))
             .child(div().flex_1().min_w_0().child("容器 / 镜像"))
             .when(!has_detail, |d| {
                 d.child(div().w(spx(190.0)).flex_shrink_0().child("端口 / 运行状态"))
@@ -491,6 +491,17 @@ impl LiteConnectGpuiApp {
                 } else {
                     ports_str
                 };
+                let row_tip = format!(
+                    "{}\n{}\n{}\n{}",
+                    c.display_name,
+                    if c.image.is_empty() {
+                        "—"
+                    } else {
+                        c.image.as_str()
+                    },
+                    runtime_top,
+                    c.status
+                );
                 let cid_select = c.id.clone();
                 let sid_act = sess.session_id.clone();
                 let cid_act = c.id.clone();
@@ -500,6 +511,7 @@ impl LiteConnectGpuiApp {
                 list = list.child(
                     div()
                         .id(("docker-row", i))
+                        .tooltip(crate::ui::make_tooltip(row_tip))
                         .flex()
                         .items_center()
                         .px(spx(10.0))
@@ -517,7 +529,7 @@ impl LiteConnectGpuiApp {
                             cx.notify();
                         }))
                         .child(
-                            div().w(spx(72.0)).flex_shrink_0().child(
+                            div().min_w(spx(72.0)).flex_shrink_0().child(
                                 div()
                                     .flex()
                                     .items_center()
@@ -575,14 +587,12 @@ impl LiteConnectGpuiApp {
                                             .font_family(metrics::mono_font())
                                             .text_size(spx(10.5))
                                             .text_color(text_primary())
-                                            .truncate()
                                             .child(runtime_top),
                                     )
                                     .child(
                                         div()
                                             .text_size(spx(10.5))
                                             .text_color(text_secondary())
-                                            .truncate()
                                             .child(c.status.clone()),
                                     ),
                             )
@@ -710,7 +720,7 @@ impl LiteConnectGpuiApp {
             .child(table_card);
 
         if has_detail {
-            col = col.w(spx(420.0)).flex_shrink_0();
+            col = col.w(gpui::relative(0.4)).min_w(spx(280.0)).flex_shrink_0();
         } else {
             col = col.flex_1();
         }
@@ -1164,8 +1174,8 @@ impl LiteConnectGpuiApp {
                                 .font_family(metrics::mono_font())
                                 .text_size(spx(11.0))
                                 .text_color(text_primary())
+                                .flex_1()
                                 .min_w_0()
-                                .truncate()
                                 .child(format!("{src} -> {}", m.destination)),
                         )
                         .child(badge_pill(
