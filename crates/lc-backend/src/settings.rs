@@ -8,6 +8,7 @@
 //! Defaults and ranges follow the Electron `SettingsStore` unless a row in
 //! `docs/parity/ipc.md` records a deliberate difference.
 use lc_protocol::appearance::{MONO_FONT, UI_FONT, clamp_ui_scale, normalize_font_family};
+use lc_protocol::terminal_highlight::{self, TerminalHighlightRule};
 use lc_protocol::workspace_layout::WorkspaceDockLayout;
 use lc_protocol::{LcError, LcResult};
 use lc_store::AppDatabase;
@@ -96,6 +97,8 @@ mod keys {
     pub const AUTO_UPDATE_CHECK: &str = "autoUpdateEnabled";
     pub const SKIPPED_UPDATE_VERSION: &str = "skippedUpdateVersion";
     pub const PASTE_CONFIRM_MAX_CHARS: &str = "terminalPasteConfirmMaxChars";
+    pub const HIGHLIGHT_ENABLED: &str = "terminalHighlightEnabled";
+    pub const HIGHLIGHT_RULES: &str = "terminalHighlightRules";
 }
 
 /// Standalone snippet singleton written by earlier Rust builds; read as a fallback.
@@ -137,6 +140,9 @@ pub struct AppPreferences {
     pub auto_update_check: bool,
     /// Release the user chose to skip; startup checks stay quiet about it.
     pub skipped_update_version: String,
+    /// Keyword highlighting of terminal output (Electron default on).
+    pub terminal_highlight_enabled: bool,
+    pub terminal_highlight_rules: Vec<TerminalHighlightRule>,
 }
 
 impl Default for AppPreferences {
@@ -170,6 +176,8 @@ impl Default for AppPreferences {
             terminal_paste_confirm_max_chars: 400,
             auto_update_check: false,
             skipped_update_version: String::new(),
+            terminal_highlight_enabled: true,
+            terminal_highlight_rules: terminal_highlight::default_rules(),
         }
     }
 }
@@ -330,11 +338,18 @@ impl AppPreferences {
                 .trim_start_matches('v')
                 .clone_into(&mut p.skipped_update_version);
         }
+        if let Some(b) = v.get(keys::HIGHLIGHT_ENABLED).and_then(Value::as_bool) {
+            p.terminal_highlight_enabled = b;
+        }
+        if let Some(raw) = v.get(keys::HIGHLIGHT_RULES) {
+            p.terminal_highlight_rules = terminal_highlight::sanitize_rules(raw);
+        }
         p
     }
 
     /// Writes these settings into the document, leaving unrelated keys (AI config,
     /// Electron-only settings, snippets) untouched.
+    #[allow(clippy::too_many_lines)]
     pub fn write_json(&self, obj: &mut Map<String, Value>) {
         let mut put = |key: &str, aliases: &[&str], value: Value| {
             for alias in aliases {
@@ -437,6 +452,16 @@ impl AppPreferences {
             keys::SKIPPED_UPDATE_VERSION,
             &[],
             json!(self.skipped_update_version),
+        );
+        put(
+            keys::HIGHLIGHT_ENABLED,
+            &[],
+            json!(self.terminal_highlight_enabled),
+        );
+        put(
+            keys::HIGHLIGHT_RULES,
+            &[],
+            serde_json::to_value(&self.terminal_highlight_rules).unwrap_or_else(|_| json!([])),
         );
     }
 }
@@ -610,6 +635,24 @@ pub(crate) fn save_snippets(db: &Mutex<AppDatabase>, items: &[CommandSnippet]) -
 mod tests {
     use super::*;
 
+    #[test]
+    fn highlight_settings_default_on_and_round_trip() {
+        let p = AppPreferences::from_json(&json!({}));
+        assert!(p.terminal_highlight_enabled);
+        assert_eq!(p.terminal_highlight_rules.len(), 5);
+        let mut q = p.clone();
+        q.terminal_highlight_enabled = false;
+        q.terminal_highlight_rules[0].enabled = false;
+        let mut obj = Map::new();
+        q.write_json(&mut obj);
+        assert_eq!(obj["terminalHighlightRules"][0]["isRegex"], true);
+        let back = AppPreferences::from_json(&Value::Object(obj));
+        assert!(!back.terminal_highlight_enabled);
+        assert!(!back.terminal_highlight_rules[0].enabled);
+        // An empty array from Electron means "no rules", not "defaults".
+        let none = AppPreferences::from_json(&json!({ "terminalHighlightRules": [] }));
+        assert_eq!(none.terminal_highlight_rules.len(), 0);
+    }
     #[test]
     fn empty_document_yields_defaults_matching_electron() {
         let p = AppPreferences::from_json(&json!({}));

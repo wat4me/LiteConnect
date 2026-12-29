@@ -9,6 +9,7 @@ rust-version.workspace = true
 bytes = { workspace = true }
 gpui = { workspace = true }
 lc-protocol = { workspace = true }
+regex = { workspace = true }
 vt100 = { workspace = true }
 
 [lints]

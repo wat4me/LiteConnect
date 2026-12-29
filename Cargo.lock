@@ -3650,6 +3650,7 @@ dependencies = [
  "bytes",
  "gpui",
  "lc-protocol",
+ "regex",
  "vt100",
 ]
 

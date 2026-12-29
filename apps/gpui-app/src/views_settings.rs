@@ -1039,6 +1039,7 @@ impl LiteConnectGpuiApp {
                     ),
             )
             .child(self.render_paste_settings_card(cx))
+            .child(self.render_highlight_settings_card(cx))
     }
 
     fn render_update_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1121,6 +1122,331 @@ impl LiteConnectGpuiApp {
                 ));
         }
         card
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn render_highlight_settings_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        use lc_protocol::terminal_highlight::HighlightColor;
+        fn chip_color(c: HighlightColor) -> gpui::Hsla {
+            let idx = match c {
+                HighlightColor::Red => 1,
+                HighlightColor::Green => 2,
+                HighlightColor::Yellow => 3,
+                HighlightColor::Blue => 4,
+                HighlightColor::Magenta => 5,
+                HighlightColor::Cyan => 6,
+            };
+            crate::theme::vt_color_to_hsla(vt100::Color::Idx(idx), text_primary().into())
+        }
+        fn next_color(c: HighlightColor) -> HighlightColor {
+            let all = HighlightColor::ALL;
+            let i = all.iter().position(|x| *x == c).unwrap_or(0);
+            all[(i + 1) % all.len()]
+        }
+
+        let enabled = self.prefs.terminal_highlight_enabled;
+        let mut card = div()
+            .flex()
+            .flex_col()
+            .gap(spx(12.0))
+            .p(spx(16.0))
+            .rounded(spx(10.0))
+            .bg(bg_panel())
+            .border_1()
+            .border_color(border_subtle())
+            .child(
+                div()
+                    .text_size(spx(13.0))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(text_primary())
+                    .child("关键字高亮"),
+            )
+            .child(setting_row(
+                "高亮终端输出",
+                "按规则给 ERROR、WARN、IP 等关键字着色。已有颜色的文字和全屏程序（vim、htop）不受影响，只作用于新输出。",
+                setting_toggle_pill(
+                    "settings-hl-enabled",
+                    enabled,
+                    cx.listener(|this, _, _, cx| {
+                        this.prefs.terminal_highlight_enabled =
+                            !this.prefs.terminal_highlight_enabled;
+                        this.backend.save_preferences(&this.prefs);
+                        this.apply_terminal_highlight();
+                        cx.notify();
+                    }),
+                ),
+            ));
+        if !enabled {
+            return card;
+        }
+
+        let mut list = div().flex().flex_col().gap(spx(4.0));
+        for (i, rule) in self.prefs.terminal_highlight_rules.iter().enumerate() {
+            let color = chip_color(rule.color);
+            let on = rule.enabled;
+            let mut meta = Vec::new();
+            if rule.is_regex {
+                meta.push("正则");
+            }
+            if rule.case_sensitive {
+                meta.push("区分大小写");
+            }
+            if rule.bold {
+                meta.push("粗体");
+            }
+            if rule.background {
+                meta.push("背景");
+            }
+            list = list.child(
+                div()
+                    .id(("hl-rule", i))
+                    .flex()
+                    .items_center()
+                    .gap(spx(10.0))
+                    .px(spx(10.0))
+                    .py(spx(6.0))
+                    .rounded(spx(6.0))
+                    .bg(bg_secondary())
+                    .when(!on, |d| d.opacity(0.55))
+                    .child(
+                        div()
+                            .id(("hl-color", i))
+                            .size(spx(14.0))
+                            .flex_shrink_0()
+                            .rounded(spx(4.0))
+                            .bg(color)
+                            .cursor_pointer()
+                            .tooltip(crate::ui::make_tooltip("切换颜色"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(r) = this.prefs.terminal_highlight_rules.get_mut(i) {
+                                    r.color = next_color(r.color);
+                                }
+                                this.backend.save_preferences(&this.prefs);
+                                this.apply_terminal_highlight();
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(spx(6.0))
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(spx(12.5))
+                                            .text_color(color)
+                                            .when(rule.bold, |d| {
+                                                d.font_weight(gpui::FontWeight::BOLD)
+                                            })
+                                            .child(rule.name.clone()),
+                                    )
+                                    .when(!meta.is_empty(), |d| {
+                                        d.child(
+                                            div()
+                                                .text_size(spx(10.5))
+                                                .text_color(text_secondary())
+                                                .child(meta.join(" · ")),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .font_family(metrics::mono_font())
+                                    .text_size(spx(11.0))
+                                    .text_color(text_secondary())
+                                    .child(rule.pattern.clone()),
+                            ),
+                    )
+                    .child(setting_toggle_pill(
+                        ("hl-toggle", i),
+                        on,
+                        cx.listener(move |this, _, _, cx| {
+                            if let Some(r) = this.prefs.terminal_highlight_rules.get_mut(i) {
+                                r.enabled = !r.enabled;
+                            }
+                            this.backend.save_preferences(&this.prefs);
+                            this.apply_terminal_highlight();
+                            cx.notify();
+                        }),
+                    ))
+                    .when(!rule.builtin, |d| {
+                        d.child(
+                            div()
+                                .id(("hl-del", i))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .size(spx(22.0))
+                                .rounded(spx(5.0))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(bg_hover()))
+                                .tooltip(crate::ui::make_tooltip("删除规则"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if i < this.prefs.terminal_highlight_rules.len() {
+                                        this.prefs.terminal_highlight_rules.remove(i);
+                                    }
+                                    this.backend.save_preferences(&this.prefs);
+                                    this.apply_terminal_highlight();
+                                    cx.notify();
+                                }))
+                                .child(
+                                    svg()
+                                        .path("icons/trash.svg")
+                                        .size(spx(12.0))
+                                        .text_color(danger()),
+                                ),
+                        )
+                    }),
+            );
+        }
+        card = card.child(list);
+
+        // Add-rule row: pattern, regex toggle, color, add.
+        let draft_color = self.term.hl_color;
+        let draft_regex = self.term.hl_regex;
+        let mut colors = div().flex().items_center().gap(spx(4.0));
+        for c in HighlightColor::ALL {
+            let selected = c == draft_color;
+            colors = colors.child(
+                div()
+                    .id(SharedString::from(format!("hl-new-color-{}", c.as_str())))
+                    .size(spx(16.0))
+                    .rounded(spx(4.0))
+                    .bg(chip_color(c))
+                    .border_2()
+                    .border_color(if selected {
+                        gpui::Hsla::from(text_primary())
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.term.hl_color = c;
+                        cx.notify();
+                    })),
+            );
+        }
+        let at_limit =
+            self.prefs.terminal_highlight_rules.len() >= lc_protocol::terminal_highlight::MAX_RULES;
+        card = card
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(spx(8.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(self.input_view(InputId::HighlightPattern)),
+                    )
+                    .child(
+                        div()
+                            .id("hl-new-regex")
+                            .px(spx(8.0))
+                            .py(spx(4.0))
+                            .rounded(spx(5.0))
+                            .border_1()
+                            .border_color(if draft_regex {
+                                accent()
+                            } else {
+                                border_color()
+                            })
+                            .text_size(spx(11.5))
+                            .text_color(if draft_regex {
+                                accent()
+                            } else {
+                                text_secondary()
+                            })
+                            .cursor_pointer()
+                            .tooltip(crate::ui::make_tooltip("按正则表达式匹配"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.term.hl_regex = !this.term.hl_regex;
+                                this.term.hl_error = None;
+                                cx.notify();
+                            }))
+                            .child(".*"),
+                    )
+                    .child(colors)
+                    .child(
+                        crate::ui::Button::new("hl-new-add", "添加")
+                            .variant(crate::ui::ButtonVariant::Primary)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.add_highlight_rule(window, cx);
+                            })),
+                    ),
+            )
+            .when_some(self.term.hl_error.clone(), |d, err| {
+                d.child(div().text_size(spx(11.5)).text_color(danger()).child(err))
+            })
+            .when(at_limit, |d| {
+                d.child(
+                    div()
+                        .text_size(spx(11.5))
+                        .text_color(text_secondary())
+                        .child("规则已达上限（50 条）。"),
+                )
+            })
+            .child(div().flex().justify_end().child(
+                crate::ui::Button::new("hl-reset", "恢复默认规则").on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.prefs.terminal_highlight_rules =
+                            lc_protocol::terminal_highlight::default_rules();
+                        this.backend.save_preferences(&this.prefs);
+                        this.apply_terminal_highlight();
+                        "已恢复默认高亮规则".clone_into(&mut this.status_line);
+                        cx.notify();
+                    },
+                )),
+            ));
+        card
+    }
+
+    pub(crate) fn add_highlight_rule(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        let pattern = self.term.hl_draft.trim().to_owned();
+        if let Some(err) = crate::terminal_highlight::validate_pattern(&pattern, self.term.hl_regex)
+        {
+            self.term.hl_error = Some(err);
+            cx.notify();
+            return;
+        }
+        if self.prefs.terminal_highlight_rules.len() >= lc_protocol::terminal_highlight::MAX_RULES {
+            return;
+        }
+        let name: String = pattern
+            .chars()
+            .take(lc_protocol::terminal_highlight::MAX_NAME_LEN)
+            .collect();
+        self.prefs.terminal_highlight_rules.push(
+            lc_protocol::terminal_highlight::TerminalHighlightRule {
+                id: format!("rule-{}", uuid::Uuid::new_v4()),
+                name,
+                pattern,
+                is_regex: self.term.hl_regex,
+                case_sensitive: false,
+                color: self.term.hl_color,
+                bold: true,
+                background: false,
+                override_color: false,
+                enabled: true,
+                builtin: false,
+            },
+        );
+        self.backend.save_preferences(&self.prefs);
+        self.apply_terminal_highlight();
+        self.term.hl_draft.clear();
+        self.term.hl_error = None;
+        self.set_input_value(InputId::HighlightPattern, "", cx);
+        self.blur_inputs(window, cx);
+        cx.notify();
     }
 
     fn render_paste_settings_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2553,7 +2879,7 @@ fn setting_row(title: &'static str, desc: &'static str, control: impl IntoElemen
 }
 
 fn setting_toggle_pill(
-    id: &'static str,
+    id: impl Into<gpui::ElementId>,
     enabled: bool,
     on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> impl IntoElement {

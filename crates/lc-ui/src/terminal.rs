@@ -62,6 +62,7 @@ pub struct GpuiTerminal {
     origin: gpui::Point<gpui::Pixels>,
     cell_width: f32,
     force_resize: bool,
+    highlighter: crate::terminal_highlight::Highlighter,
 }
 
 impl GpuiTerminal {
@@ -83,6 +84,7 @@ impl GpuiTerminal {
             origin: gpui::Point::default(),
             cell_width: 0.0,
             force_resize: false,
+            highlighter: crate::terminal_highlight::Highlighter::default(),
         }
     }
 
@@ -199,10 +201,21 @@ impl GpuiTerminal {
         (cols, rows)
     }
 
+    /// Keyword highlight rules applied to output from now on (shared across terminals).
+    pub fn set_highlight_rules(
+        &mut self,
+        rules: std::sync::Arc<crate::terminal_highlight::HighlightRules>,
+    ) {
+        self.highlighter.set_rules(rules);
+    }
+
     pub fn feed_bytes(&mut self, bytes: &[u8]) {
         self.search_hit = None;
         self.search_current = false;
-        self.parser.process(bytes);
+        // Full-screen apps (vim, htop, less) run on the alternate screen; leave them alone.
+        let skip = self.parser.screen().alternate_screen();
+        let bytes = self.highlighter.transform(bytes, skip);
+        self.parser.process(&bytes);
         if self.scroll_offset > 0 {
             self.parser.screen_mut().set_scrollback(self.scroll_offset);
         }

@@ -3,7 +3,7 @@
 mod app;
 mod assets;
 pub(crate) use lc_backend as backend;
-pub(crate) use lc_ui::{host_tabs, pwd_tracker, terminal, theme, ui};
+pub(crate) use lc_ui::{host_tabs, pwd_tracker, terminal, terminal_highlight, theme, ui};
 mod ai_settings;
 mod ai_state;
 mod conn_state;

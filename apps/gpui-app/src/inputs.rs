@@ -27,6 +27,7 @@ pub(crate) enum InputId {
     SftpRename,
     SftpBookmarkRename,
     SftpChmodOctal,
+    HighlightPattern,
     SftpEditor,
     SnippetName,
     SnippetCmd,
@@ -196,6 +197,10 @@ pub(crate) fn init_inputs(
     reg(
         InputId::SftpMkdir,
         cx.new(|cx| TextInput::new(cx, "新目录名，回车创建…").with_compact(true)),
+    );
+    reg(
+        InputId::HighlightPattern,
+        cx.new(|cx| TextInput::new(cx, "新关键字，如 timeout 或 deploy").with_compact(true)),
     );
     reg(
         InputId::SftpChmodOctal,
@@ -528,6 +533,10 @@ fn on_input_event(
                     }
                 }
                 InputId::SftpBookmarkRename => app.sftp.bookmark_rename_draft.clone_from(val),
+                InputId::HighlightPattern => {
+                    app.term.hl_draft.clone_from(val);
+                    app.term.hl_error = None;
+                }
                 InputId::SftpChmodOctal => {
                     if let Some(m) = app.sftp.props_modal.as_mut() {
                         match crate::backend::parse_chmod_mode(val) {
@@ -668,6 +677,7 @@ fn on_input_event(
                     app.set_input_value(InputId::SftpMkdir, "", cx);
                     app.blur_inputs(window, cx);
                 }
+                InputId::HighlightPattern => app.add_highlight_rule(window, cx),
                 InputId::SftpBookmarkRename => {
                     app.commit_sftp_bookmark_rename();
                     app.blur_inputs(window, cx);

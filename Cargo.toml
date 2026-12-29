@@ -84,6 +84,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 tree-sitter = "0.27"
 tree-sitter-bash = "0.25"
 uuid = { version = "1", features = ["v4", "serde"] }
+regex = "1"
 vt100 = "0.18"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
 

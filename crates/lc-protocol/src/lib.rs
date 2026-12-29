@@ -3,6 +3,7 @@ pub mod connection;
 pub mod error;
 pub mod session;
 pub mod sftp;
+pub mod terminal_highlight;
 pub mod workspace_layout;
 
 pub use connection::{

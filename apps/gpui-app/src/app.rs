@@ -338,10 +338,20 @@ pub(crate) struct ConnectionModal {
 }
 
 #[allow(clippy::struct_excessive_bools)]
+fn compile_highlight_rules(prefs: &AppPreferences) -> crate::terminal_highlight::HighlightRules {
+    if prefs.terminal_highlight_enabled {
+        crate::terminal_highlight::HighlightRules::compile(&prefs.terminal_highlight_rules)
+    } else {
+        crate::terminal_highlight::HighlightRules::default()
+    }
+}
+
 pub struct LiteConnectGpuiApp {
     pub(crate) backend: Arc<GpuiBackend>,
     pub(crate) focus_handle: FocusHandle,
     pub(crate) edit_zones: crate::edit_dismiss::EditZones,
+    /// Compiled keyword highlight rules shared by all terminals (empty when disabled).
+    pub(crate) highlight_rules: Arc<crate::terminal_highlight::HighlightRules>,
     pub(crate) app_mode: AppMode,
     pub(crate) home_active: bool,
     pub(crate) show_settings: bool,
@@ -727,6 +737,7 @@ impl LiteConnectGpuiApp {
             backend,
             focus_handle,
             edit_zones: crate::edit_dismiss::EditZones::default(),
+            highlight_rules: Arc::new(compile_highlight_rules(&prefs)),
             app_mode: AppMode::Ssh,
             home_active: true,
             show_settings: false,
@@ -790,6 +801,10 @@ impl LiteConnectGpuiApp {
                 search_hits: Vec::new(),
                 search_task: None,
                 search_idx: 0,
+                hl_draft: String::new(),
+                hl_regex: false,
+                hl_color: lc_protocol::terminal_highlight::HighlightColor::Yellow,
+                hl_error: None,
             },
             host_tabs: Default::default(),
             host_scroll: gpui::ScrollHandle::new(),
@@ -991,6 +1006,7 @@ impl LiteConnectGpuiApp {
                     return;
                 }
                 let mut term = GpuiTerminal::new(120, 36);
+                term.set_highlight_rules(self.highlight_rules.clone());
                 term.set_font_size(self.prefs.terminal_font_size);
                 term.line_spacing = self.prefs.line_spacing;
                 let sid = snapshot.session_id.clone();
@@ -1243,6 +1259,7 @@ impl LiteConnectGpuiApp {
                         terminal_id,
                         terminal: {
                             let mut term = GpuiTerminal::new(110, 30);
+                            term.set_highlight_rules(self.highlight_rules.clone());
                             term.set_font_size(self.prefs.terminal_font_size);
                             term.line_spacing = self.prefs.line_spacing;
                             term
@@ -2317,6 +2334,19 @@ impl LiteConnectGpuiApp {
         }
     }
 
+    /// Recompiles highlight rules from prefs and hands them to every open terminal.
+    pub(crate) fn apply_terminal_highlight(&mut self) {
+        self.highlight_rules = Arc::new(compile_highlight_rules(&self.prefs));
+        for session in &mut self.sessions {
+            session
+                .terminal
+                .set_highlight_rules(self.highlight_rules.clone());
+            if let Some(exec) = &mut session.docker_exec {
+                exec.terminal
+                    .set_highlight_rules(self.highlight_rules.clone());
+            }
+        }
+    }
     pub(crate) fn apply_terminal_font_size(&mut self, size: f32) {
         self.prefs.terminal_font_size = size;
         self.apply_terminal_appearance();
