@@ -7,6 +7,7 @@ pub(crate) use lc_ui::{host_tabs, pwd_tracker, terminal, theme, ui};
 mod ai_state;
 mod conn_state;
 mod inputs;
+mod paste_guard;
 mod quick_connect;
 mod sftp_events;
 mod sftp_state;

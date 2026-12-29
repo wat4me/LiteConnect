@@ -1029,6 +1029,67 @@ impl LiteConnectGpuiApp {
                             .child(ka_row),
                     ),
             )
+            .child(self.render_paste_settings_card(cx))
+    }
+
+    fn render_paste_settings_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let enabled = self.prefs.terminal_paste_confirm;
+        let max_entity = cx.entity().downgrade();
+        let max_control = crate::ui::segmented_control(
+            crate::backend::settings::PASTE_CONFIRM_MAX_CHARS_OPTIONS
+                .into_iter()
+                .map(|n| crate::ui::SegmentedOption {
+                    id: format!("paste-max-{n}").into(),
+                    label: n.to_string().into(),
+                    value: n,
+                })
+                .collect(),
+            &self.prefs.terminal_paste_confirm_max_chars,
+            move |n, _, cx| {
+                let _ = max_entity.update(cx, |app, cx| {
+                    app.prefs.terminal_paste_confirm_max_chars = n;
+                    app.backend.save_preferences(&app.prefs);
+                    app.status_line = format!("单行粘贴超过 {n} 个字符时确认");
+                    cx.notify();
+                });
+            },
+        );
+        div()
+            .flex()
+            .flex_col()
+            .gap(spx(12.0))
+            .p(spx(16.0))
+            .rounded(spx(10.0))
+            .bg(bg_panel())
+            .border_1()
+            .border_color(border_subtle())
+            .child(
+                div()
+                    .text_size(spx(13.0))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(text_primary())
+                    .child("粘贴保护"),
+            )
+            .child(setting_row(
+                "粘贴前确认",
+                "多行内容或较长的单行内容粘贴前先确认，并提示高风险命令。超过 64 KB 的内容始终确认。",
+                setting_toggle_pill(
+                    "settings-paste-confirm",
+                    enabled,
+                    cx.listener(|this, _, _, cx| {
+                        this.prefs.terminal_paste_confirm = !this.prefs.terminal_paste_confirm;
+                        this.backend.save_preferences(&this.prefs);
+                        cx.notify();
+                    }),
+                ),
+            ))
+            .when(enabled, |el| {
+                el.child(setting_row(
+                    "单行确认阈值",
+                    "单行内容超过这个字符数时也需要确认。",
+                    max_control,
+                ))
+            })
     }
 
     #[allow(clippy::too_many_lines)]

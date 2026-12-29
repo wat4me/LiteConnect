@@ -55,6 +55,8 @@ pub const DB_QUERY_TIMEOUT_SECS_RANGE: (u32, u32) = (1, 600);
 pub const DIR_TRANSFER_CONCURRENCY_RANGE: (u8, u8) = (1, 8);
 pub const MONITOR_INTERVAL_MS_RANGE: (u32, u32) = (2_000, 30_000);
 pub const AUTO_RECONNECT_MAX_RETRIES_RANGE: (u8, u8) = (0, 20);
+/// Electron `PASTE_CONFIRM_MAX_CHARS_OPTIONS`; other values fall back to 400.
+pub const PASTE_CONFIRM_MAX_CHARS_OPTIONS: [u32; 5] = [100, 200, 400, 800, 1600];
 
 /// Canonical JSON keys. Aliases listed next to a key are read as fallbacks and also
 /// written, so builds that only know the alias keep working.
@@ -90,6 +92,8 @@ mod keys {
     pub const X11_SERVER_PATH: &str = "x11ServerPath";
     pub const X11_SERVER_PATH_ALIASES: &[&str] = &["x11ExecutablePath"];
     pub const COMMAND_SNIPPETS: &str = "commandSnippets";
+    pub const PASTE_CONFIRM: &str = "terminalPasteConfirmEnabled";
+    pub const PASTE_CONFIRM_MAX_CHARS: &str = "terminalPasteConfirmMaxChars";
 }
 
 /// Standalone snippet singleton written by earlier Rust builds; read as a fallback.
@@ -123,6 +127,10 @@ pub struct AppPreferences {
     pub monitor_interval_ms: u32,
     pub x11_auto_start: bool,
     pub x11_executable_path: String,
+    /// Confirm multi-line or long pastes into a terminal.
+    pub terminal_paste_confirm: bool,
+    /// Single-line pastes longer than this are confirmed too.
+    pub terminal_paste_confirm_max_chars: u32,
 }
 
 impl Default for AppPreferences {
@@ -152,6 +160,8 @@ impl Default for AppPreferences {
             monitor_interval_ms: 5_000,
             x11_auto_start: true,
             x11_executable_path: String::new(),
+            terminal_paste_confirm: true,
+            terminal_paste_confirm_max_chars: 400,
         }
     }
 }
@@ -295,6 +305,15 @@ impl AppPreferences {
         {
             s.trim().clone_into(&mut p.x11_executable_path);
         }
+        if let Some(b) = v.get(keys::PASTE_CONFIRM).and_then(Value::as_bool) {
+            p.terminal_paste_confirm = b;
+        }
+        if let Some(n) = get_rounded(v, keys::PASTE_CONFIRM_MAX_CHARS, &[])
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|n| PASTE_CONFIRM_MAX_CHARS_OPTIONS.contains(n))
+        {
+            p.terminal_paste_confirm_max_chars = n;
+        }
         p
     }
 
@@ -390,6 +409,12 @@ impl AppPreferences {
             keys::X11_SERVER_PATH,
             keys::X11_SERVER_PATH_ALIASES,
             json!(self.x11_executable_path.trim()),
+        );
+        put(keys::PASTE_CONFIRM, &[], json!(self.terminal_paste_confirm));
+        put(
+            keys::PASTE_CONFIRM_MAX_CHARS,
+            &[],
+            json!(self.terminal_paste_confirm_max_chars),
         );
     }
 }
@@ -574,6 +599,16 @@ mod tests {
         assert_eq!(p.sftp_concurrency, 3);
         assert_eq!(p.sftp_conflict_strategy, ConflictStrategy::Ask);
         assert!(p.auto_reconnect && p.monitor_enabled && p.x11_auto_start);
+        assert!(p.terminal_paste_confirm);
+        assert_eq!(p.terminal_paste_confirm_max_chars, 400);
+        let custom = AppPreferences::from_json(&json!({
+            "terminalPasteConfirmEnabled": false,
+            "terminalPasteConfirmMaxChars": 1600,
+        }));
+        assert!(!custom.terminal_paste_confirm);
+        assert_eq!(custom.terminal_paste_confirm_max_chars, 1600);
+        let bad = AppPreferences::from_json(&json!({ "terminalPasteConfirmMaxChars": 123 }));
+        assert_eq!(bad.terminal_paste_confirm_max_chars, 400);
     }
 
     #[test]

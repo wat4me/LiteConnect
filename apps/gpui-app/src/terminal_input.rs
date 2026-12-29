@@ -21,6 +21,7 @@ impl LiteConnectGpuiApp {
             && self.sftp.props_modal.is_none()
             && self.sftp.dir_sync_modal.is_none()
             && self.sftp.conflict_modal.is_none()
+            && self.paste_confirm.is_none()
             && self.tab_context_menu.is_none()
             && self.tool_context_menu.is_none()
             && self.term_context_menu.is_none()
@@ -43,7 +44,21 @@ impl LiteConnectGpuiApp {
         Some(&mut session.terminal)
     }
 
+    /// Pastes into the focused terminal, asking first when the text is multi-line,
+    /// long, or very large (see `paste_guard`).
     pub(super) fn paste_terminal(&mut self, text: String) {
+        if crate::paste_guard::needs_confirmation(
+            &text,
+            self.prefs.terminal_paste_confirm,
+            self.prefs.terminal_paste_confirm_max_chars,
+        ) {
+            self.paste_confirm = Some(crate::paste_guard::PendingPaste::new(text));
+            return;
+        }
+        self.send_paste(&text);
+    }
+
+    pub(crate) fn send_paste(&mut self, text: &str) {
         let bracketed = self
             .focused_idx()
             .and_then(|i| self.sessions.get(i))

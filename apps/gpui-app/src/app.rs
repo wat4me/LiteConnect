@@ -347,6 +347,8 @@ pub struct LiteConnectGpuiApp {
     term_search_hits: Vec<crate::terminal::SearchHit>,
     term_search_task: Option<gpui::Task<()>>,
     pub(crate) sftp: crate::sftp_state::SftpState,
+    /// Paste waiting for confirmation (see `paste_guard`).
+    pub(crate) paste_confirm: Option<crate::paste_guard::PendingPaste>,
     term_search_idx: usize,
     // Per-connection test results
     // AI sidebar & standalone workspace state
@@ -767,6 +769,7 @@ impl LiteConnectGpuiApp {
             term_search_hits: Vec::new(),
             term_search_task: None,
             sftp: crate::sftp_state::SftpState::new(sftp_global_bookmarks),
+            paste_confirm: None,
             term_search_idx: 0,
             ai: crate::ai_state::AiState {
                 profile: ai_profile,
@@ -1617,6 +1620,12 @@ impl LiteConnectGpuiApp {
             }
             if self.sftp.more_menu_open {
                 self.sftp.more_menu_open = false;
+                cx.notify();
+                return;
+            }
+            if self.paste_confirm.is_some() {
+                self.paste_confirm = None;
+                "已取消粘贴".clone_into(&mut self.status_line);
                 cx.notify();
                 return;
             }
@@ -5730,6 +5739,9 @@ impl Render for LiteConnectGpuiApp {
         if let Some(conflict) = &self.sftp.conflict_modal {
             let pending = self.sftp.conflict_queue.len();
             root = root.child(Self::render_sftp_conflict_modal(conflict, pending, cx));
+        }
+        if let Some(pending) = &self.paste_confirm {
+            root = root.child(Self::render_paste_confirm_modal(pending, cx));
         }
         if let Some(ctx_target) = &self.sftp.context_menu {
             root =

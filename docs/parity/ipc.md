@@ -215,8 +215,8 @@ Rust 侧设置统一存于 SQLite 单例 `settings`（与 Electron `SINGLETONS.s
 | settings:getTerminalFontFamily | electron/ipc/settings/terminal.ts:13 | `terminalFontFamily`，默认 'Cascadia Code, Fira Code, Consolas, Courier New, monospace' | store.rs:945（`normalize_font_family`）；lib.rs:80 默认 `MONO_FONT`；UI views_settings.rs:809/835；消费 app.rs:753、2475 | 已实现 | 默认取 lc_ui MONO_FONT，CSS 字体栈需经 normalize 才能用于原生字体 |
 | settings:getTerminalFontSize | electron/ipc/settings/terminal.ts:8 | `terminalFontSize`，默认 14，10–24 | store.rs:939 clamp 10–24；lib.rs:79 默认 13.5；UI views_settings.rs:953/981（±1）；消费 app.rs:1035、1480、2480 | 有差异 | 默认 13.5 vs 14（已有键时一致）；Rust 支持小数 |
 | settings:getTerminalPalette | electron/ipc/settings/terminal.ts:24 | `terminalPalette`，默认 auto（auto/主题预设/dracula/solarized-dark/monokai） | 无（crates/lc-ui/src/theme.rs:336 按主题明暗选 ANSI 色） | 未实现 | 终端配色跟随 UI 主题，不可单独选择 |
-| settings:getTerminalPasteConfirmEnabled | electron/ipc/settings/terminal.ts:47 | `terminalPasteConfirmEnabled`，默认 true | 无 | 未实现 | 多行/长文本粘贴无确认，属安全相关缺失 |
-| settings:getTerminalPasteConfirmMaxChars | electron/ipc/settings/terminal.ts:58 | `terminalPasteConfirmMaxChars`，默认 400，取值 {100,200,400,800,1600} | 无 | 未实现 |  |
+| settings:getTerminalPasteConfirmEnabled | electron/ipc/settings/terminal.ts:47 | `terminalPasteConfirmEnabled`，默认 true | crates/lc-backend/src/settings.rs `terminal_paste_confirm`；apps/gpui-app/src/paste_guard.rs | 已实现 | 默认开启。多行或超过阈值的单行粘贴先弹窗确认，并提示高风险命令（Electron 规则的子集）；超过 64 KB 始终确认 |
+| settings:getTerminalPasteConfirmMaxChars | electron/ipc/settings/terminal.ts:58 | `terminalPasteConfirmMaxChars`，默认 400，取值 {100,200,400,800,1600} | crates/lc-backend/src/settings.rs `terminal_paste_confirm_max_chars` | 已实现 | 选项 100/200/400/800/1600，默认 400，其他值回退 400，与 Electron 一致 |
 | settings:getTerminalScrollback | electron/ipc/settings/terminal.ts:35 | `terminalScrollback`，默认 5000，2000–20000 | 无 | 未实现 | 回滚行数不可配（终端内部固定值） |
 | settings:getWorkspaceRestoreEnabled | electron/ipc/settings/workspace.ts:119 | `workspaceRestoreEnabled`，默认 false | 无 | 未实现 | 无重启恢复标签页 |
 | settings:getWorkspaceTabs | electron/ipc/settings/workspace.ts:129 | `workspaceTabs` {version:1, groups(sessionCount 1–8, activeIndex)} | 无（store.rs:973 `gpuiWorkspaceLayout` 仅保存停靠面板布局） | 未实现 | gpuiWorkspaceLayout 是面板布局，与 SSH 标签恢复无关 |
@@ -259,8 +259,8 @@ Rust 侧设置统一存于 SQLite 单例 `settings`（与 Electron `SINGLETONS.s
 | settings:setTerminalFontFamily | electron/ipc/settings/terminal.ts:18 | string，空→默认栈 | views_settings.rs:835 → store.rs:1053 | 已实现 |  |
 | settings:setTerminalFontSize | electron/ipc/settings/terminal.ts:86 | 10–24，越界抛错 | views_settings.rs:953/981 clamp 10–24 → app.rs:2490 → store.rs:1049 | 已实现 | 范围一致，默认值差异见 get |
 | settings:setTerminalPalette | electron/ipc/settings/terminal.ts:29 | string | 无 | 未实现 |  |
-| settings:setTerminalPasteConfirmEnabled | electron/ipc/settings/terminal.ts:52 | bool | 无 | 未实现 |  |
-| settings:setTerminalPasteConfirmMaxChars | electron/ipc/settings/terminal.ts:63 | 仅 {100,200,400,800,1600} | 无 | 未实现 |  |
+| settings:setTerminalPasteConfirmEnabled | electron/ipc/settings/terminal.ts:52 | bool | views_settings.rs 终端页“粘贴保护” | 已实现 | 同上 |
+| settings:setTerminalPasteConfirmMaxChars | electron/ipc/settings/terminal.ts:63 | 仅 {100,200,400,800,1600} | views_settings.rs 终端页“单行确认阈值” | 已实现 | 同上 |
 | settings:setTerminalScrollback | electron/ipc/settings/terminal.ts:40 | 2000–20000 | 无 | 未实现 |  |
 | settings:setWorkspaceRestoreEnabled | electron/ipc/settings/workspace.ts:124 | bool | 无 | 未实现 |  |
 | settings:setWorkspaceTabs | electron/ipc/settings/workspace.ts:134 | 对象或 null | 无 | 未实现 |  |
