@@ -3,12 +3,11 @@
 //! and known destructive commands are called out.
 use crate::app::LiteConnectGpuiApp;
 use crate::theme::{danger, text_secondary};
-use crate::ui::{metrics, spx};
-use gpui::{Context, IntoElement, ParentElement, Styled, div, prelude::*};
+use crate::ui::spx;
+use gpui::{Context, IntoElement, ParentElement, Styled, div};
 
 /// Pastes this large always ask, even with confirmation turned off (Electron `LARGE_TERMINAL_PASTE_BYTES`).
 pub(crate) const LARGE_PASTE_BYTES: usize = 64 * 1024;
-const PREVIEW_CHARS: usize = 480;
 
 pub(crate) struct PendingPaste {
     pub(crate) text: String,
@@ -105,16 +104,6 @@ pub(crate) fn command_risks(text: &str) -> Vec<&'static str> {
     out
 }
 
-fn preview(text: &str) -> String {
-    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
-    if normalized.chars().count() <= PREVIEW_CHARS {
-        return normalized;
-    }
-    let mut cut: String = normalized.chars().take(PREVIEW_CHARS).collect();
-    cut.push('…');
-    cut
-}
-
 impl PendingPaste {
     pub(crate) fn new(text: String) -> Self {
         let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
@@ -129,6 +118,7 @@ impl PendingPaste {
 
 impl LiteConnectGpuiApp {
     pub(crate) fn render_paste_confirm_modal(
+        &self,
         pending: &PendingPaste,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -139,7 +129,7 @@ impl LiteConnectGpuiApp {
             "确认粘贴到终端"
         };
         let summary = format!(
-            "将粘贴 {} 行、{} 个字符。多行内容会被终端逐行执行。",
+            "将粘贴 {} 行、{} 个字符。多行内容会被终端逐行执行，可以先在下面修改。",
             pending.lines, pending.chars
         );
         let mut body = div().flex().flex_col().gap(spx(8.0)).child(
@@ -156,24 +146,12 @@ impl LiteConnectGpuiApp {
                     .child(format!("检测到：{}", pending.risks.join("、"))),
             );
         }
-        body = body.child(
-            div()
-                .id("paste-confirm-preview")
-                .max_h(spx(220.0))
-                .overflow_y_scroll()
-                .p(spx(8.0))
-                .rounded(spx(metrics::RADIUS))
-                .bg(crate::theme::bg_primary())
-                .font_family(metrics::mono_font())
-                .text_size(spx(12.0))
-                .whitespace_normal()
-                .child(preview(&pending.text)),
-        );
+        body = body.child(self.input_view(crate::inputs::InputId::PasteConfirm));
         crate::ui::modal_backdrop("paste-confirm-backdrop").child(
             crate::ui::modal_card(
                 "paste-confirm-card",
                 "paste-confirm-close",
-                520.0,
+                640.0,
                 title,
                 cx.listener(|this, _, _, cx| {
                     this.paste_confirm = None;
@@ -203,10 +181,13 @@ impl LiteConnectGpuiApp {
                         } else {
                             crate::ui::ButtonVariant::Primary
                         })
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(p) = this.paste_confirm.take() {
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if let Some(p) = this.paste_confirm.take()
+                                && !p.text.is_empty()
+                            {
                                 this.send_paste(&p.text);
                             }
+                            this.blur_inputs(window, cx);
                             cx.notify();
                         })),
                     ),

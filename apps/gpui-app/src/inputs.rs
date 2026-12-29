@@ -36,6 +36,7 @@ pub(crate) enum InputId {
     AiApiKey,
     AiProviderName,
     AiNewModel,
+    PasteConfirm,
     KnowledgeTitle,
     KnowledgeContent,
     DbSql,
@@ -212,6 +213,15 @@ pub(crate) fn init_inputs(
         }),
     );
 
+    reg(
+        InputId::PasteConfirm,
+        cx.new(|cx| {
+            TextInput::new(cx, "")
+                .with_monospace(true)
+                .with_multiline(true)
+                .with_height(260.0)
+        }),
+    );
     // Snippets / Batch / MCP
     reg(
         InputId::SnippetName,
@@ -529,6 +539,12 @@ fn on_input_event(
                 InputId::AiNewModel => {
                     if let Some(d) = app.ai.provider_draft.as_mut() {
                         d.new_model.clone_from(val);
+                    }
+                }
+                InputId::PasteConfirm => {
+                    if app.paste_confirm.is_some() {
+                        app.paste_confirm =
+                            Some(crate::paste_guard::PendingPaste::new(val.clone()));
                     }
                 }
                 InputId::KnowledgeTitle => app.ai.knowledge_title_draft.clone_from(val),

@@ -1877,7 +1877,7 @@ impl LiteConnectGpuiApp {
                     .and_then(|item| item.text())
                     .filter(|s| !s.is_empty())
                 {
-                    self.paste_terminal(text);
+                    self.paste_terminal(&text, cx);
                     cx.notify();
                 }
                 return;
@@ -5879,7 +5879,7 @@ impl Render for LiteConnectGpuiApp {
             root = root.child(Self::render_sftp_conflict_modal(conflict, pending, cx));
         }
         if let Some(pending) = &self.paste_confirm {
-            root = root.child(Self::render_paste_confirm_modal(pending, cx));
+            root = root.child(self.render_paste_confirm_modal(pending, cx));
         }
         if self.ai.show_config {
             root = root.child(self.render_ai_settings_modal(cx));
@@ -7730,7 +7730,7 @@ impl LiteConnectGpuiApp {
                         .and_then(|item| item.text())
                         .filter(|s| !s.is_empty())
                     {
-                        this.paste_terminal(text);
+                        this.paste_terminal(&text, cx);
                     }
                     cx.notify();
                 }),

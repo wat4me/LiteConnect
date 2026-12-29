@@ -48,16 +48,19 @@ impl LiteConnectGpuiApp {
 
     /// Pastes into the focused terminal, asking first when the text is multi-line,
     /// long, or very large (see `paste_guard`).
-    pub(super) fn paste_terminal(&mut self, text: String) {
+    pub(super) fn paste_terminal(&mut self, text: &str, cx: &mut gpui::Context<Self>) {
         if crate::paste_guard::needs_confirmation(
             &text,
             self.prefs.terminal_paste_confirm,
             self.prefs.terminal_paste_confirm_max_chars,
         ) {
-            self.paste_confirm = Some(crate::paste_guard::PendingPaste::new(text));
+            // Shown in an editable box; the user can fix the text before pasting.
+            let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+            self.set_input_value(crate::inputs::InputId::PasteConfirm, normalized.clone(), cx);
+            self.paste_confirm = Some(crate::paste_guard::PendingPaste::new(normalized));
             return;
         }
-        self.send_paste(&text);
+        self.send_paste(text);
     }
 
     pub(crate) fn send_paste(&mut self, text: &str) {
