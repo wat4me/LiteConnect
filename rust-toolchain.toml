@@ -1,0 +1,6 @@
+# Pinned so local runs and CI share the same rustfmt/clippy lint set;
+# the clippy baseline in scripts/clippy-baseline.txt depends on it.
+# Bump deliberately and refresh the baseline in the same commit.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]

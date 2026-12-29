@@ -1,69 +1,36 @@
-# Dependencies
-node_modules/
-
-# Build output
-dist/
-dist-electron/
-release/
-build/third-party/vcxsrv-runtime/
+# Rust build artifacts
+/target/
+*.rs.bk
+third-party/vcxsrv-runtime/
 
 # Logs
-logs
+logs/
 *.log
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-pnpm-debug.log*
 
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
-.idea
+.idea/
 *.suo
-*.ntvs*
-*.njsproj
-*.sln
 *.sw?
 
 # OS files
 .DS_Store
 Thumbs.db
 
-# Environment
+# Environment & credentials
 .env
 .env.local
 .env.*.local
-
-# Credentials (敏感数据)
 *.pfx
 *.p12
 connections.json
 groups.json
 
-# Build info
-tsconfig.tsbuildinfo
-
-# Claude Code local config
+# Local data & agent scratch
+.liteconnect-dev-data/
 .claude/
-# Accidental Grok CLI installer drop
-install.ps1
-
-# Local Playwright / automation scratch
-.playwright-cli/
-
-# Local agent state and session memory
 .workbuddy/
 .antigravitycli/
-
-# Isolated LiteConnect development profile
-.liteconnect-dev-data/
-
-# Rust workspace build artifacts
-rust/target/
-rust/apps/gpui-app/target/
-rust/apps/tauri-app/dist-vue/
-.vite-tauri-cache/
-*.rs.bk
-!rust/apps/tauri-app/dist/
-!rust/apps/tauri-app/dist/**
-
+.playwright-cli/
+node_modules/

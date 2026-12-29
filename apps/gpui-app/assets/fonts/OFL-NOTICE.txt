@@ -1,0 +1,12 @@
+Bundled Open-Source Fonts
+==========================
+
+1. JetBrains Mono (JetBrainsMono-Regular.ttf, JetBrainsMono-Bold.ttf)
+   Copyright (c) 2020 JetBrains s.r.o. (https://www.jetbrains.com/lp/mono/)
+   Licensed under the SIL Open Font License, Version 1.1.
+   Source: https://github.com/JetBrains/JetBrainsMono
+
+2. Fira Code (FiraCode-Regular.ttf, FiraCode-Bold.ttf)
+   Copyright (c) 2014-2022 The Fira Code Project Authors (https://github.com/tonsky/FiraCode)
+   Licensed under the SIL Open Font License, Version 1.1.
+   Source: https://github.com/tonsky/FiraCode
