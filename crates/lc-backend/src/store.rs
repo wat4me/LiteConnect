@@ -10,7 +10,7 @@ use lc_store::AppDatabase;
 use lc_store::{ElectronCompatibleProtector, SecretProtector};
 use serde_json::{Value, json};
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
@@ -1884,18 +1884,14 @@ impl GpuiBackend {
     }
 }
 
-pub(super) fn build_secret_protector() -> Arc<dyn SecretProtector> {
-    if let Ok(appdata) = std::env::var("APPDATA") {
-        let electron_local_state = PathBuf::from(appdata)
-            .join("lite-connect")
-            .join("Local State");
-        if electron_local_state.exists() {
-            return Arc::new(ElectronCompatibleProtector::with_electron_local_state(
-                electron_local_state,
-            ));
-        }
+/// `local_state` is the Chromium `Local State` file chosen by `data_dir::prepare`
+/// (own copy first, then the Electron install). Without it, Electron `v10` secrets
+/// cannot be decrypted; DPAPI secrets written by this app still work.
+pub(super) fn build_secret_protector(local_state: Option<&Path>) -> Arc<dyn SecretProtector> {
+    match local_state {
+        Some(path) => Arc::new(ElectronCompatibleProtector::with_electron_local_state(path)),
+        None => Arc::new(ElectronCompatibleProtector::new()),
     }
-    Arc::new(ElectronCompatibleProtector::new())
 }
 
 #[cfg(test)]

@@ -21,7 +21,7 @@
 
 按影响排序，详细依据见各领域表格及其"要点"。
 
-1. **老用户数据迁移不到新应用。** Rust 使用 `%APPDATA%\com.liteconnect.rust-exp\liteconnect.sqlite`（`crates/lc-backend/src/lib.rs:586`），Electron 使用 `%APPDATA%\lite-connect\`，两者之间没有导入或复制逻辑。密钥解密已经兼容（`crates/lc-store/src/safe_storage.rs:126`），但下面几类数据的存储位置或格式不同，复制数据库文件也读不到：
+1. **老用户数据：数据库已能自动导入，部分数据格式仍不兼容。** 首次启动会把 Electron（`%APPDATA%\lite-connect\`）的数据库和 `Local State` 复制到 `%APPDATA%\com.liteconnect.app\`（`crates/lc-backend/src/data_dir.rs`），连接、分组、known hosts、设置、AI 会话随之可用。但下面几类数据的存储位置或格式不同，导入后仍读不到：
    - ~~命令片段~~：已改为读写 `settings.commandSnippets`，保存时保留 Electron 的扩展字段。
    - DB 查询历史：存在不同的表里，字段名也不同（`at`/`rowCount` 对 `timestampMs`/`rows`）。兼容读取函数 `crates/lc-store/src/db.rs:675` 已经写了，但没有调用。
    - SFTP 书签、DB 保存的查询：Electron 存在 `renderer-state:*` 下，Rust 用了新的键名。
@@ -163,7 +163,7 @@ Rust 路径相对于 `D:\project\liteSSH-rust`。
 
 ## 要点
 
-- **数据目录不共享，也没有自动迁移**：Rust 打开 `%APPDATA%\com.liteconnect.rust-exp\liteconnect.sqlite`（crates/lc-backend/src/lib.rs:586），Electron 的数据在 `%APPDATA%\lite-connect\liteconnect.sqlite`。首次启动不会复制或导入 Electron 数据库，用户已有的连接、分组、known hosts 都看不到。只有手动复制 sqlite 文件或用 JSON 导入才能拿到。
+- **（已解决：首次启动自动导入，见 `crates/lc-backend/src/data_dir.rs`）数据目录不共享，也没有自动迁移**：Rust 打开 `%APPDATA%\com.liteconnect.rust-exp\liteconnect.sqlite`（crates/lc-backend/src/lib.rs:586），Electron 的数据在 `%APPDATA%\lite-connect\liteconnect.sqlite`。首次启动不会复制或导入 Electron 数据库，用户已有的连接、分组、known hosts 都看不到。只有手动复制 sqlite 文件或用 JSON 导入才能拿到。
 - **加密密钥能解密**：`ElectronCompatibleProtector` 会读取 `%APPDATA%\lite-connect\Local State` 的 `os_crypt.encrypted_key`，并解密 v10/v11 AES-GCM 密文（crates/lc-store/src/safe_storage.rs:126、crates/lc-backend/src/store.rs:2036），有单元测试。所以只要 sqlite 文件被搬过来，密钥是可用的。新写入的密钥是原始 DPAPI 格式。
 - **renderer-state 数据不兼容**：Electron 把 SFTP 书签、DB 收藏查询和草稿、批量命令历史存在 `renderer-state:*` singleton，DB 查询历史存在 `db-query-history` 集合。Rust 用的是 `sftp-bookmarks:{id}`、`db-saved-queries`、`db-query-history`（singleton）。即使共用一个数据库，这些数据也读不到。
 - **JSON 导入的语义不同**：按原 ID 覆盖本地记录，不按名称合并分组，不按 host/user/port 去重，不做字段规范化，没有 skipped 统计。导出只有脱敏版，没有“含密钥”导出。

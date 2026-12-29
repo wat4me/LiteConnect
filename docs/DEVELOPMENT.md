@@ -84,7 +84,7 @@ cargo test --workspace --locked
 
 ## 数据目录与兼容性
 
-- Windows 默认数据目录（目前仍是与 Electron 版分开的实验目录，尚无数据导入流程）：`%APPDATA%\com.liteconnect.rust-exp\liteconnect.sqlite`
+- Windows 数据目录：`%APPDATA%\com.liteconnect.app\liteconnect.sqlite`。首次启动时如果它不存在，会从 `com.liteconnect.rust-exp`（早期 Rust 测试版）或 Electron 的 `lite-connect` / `LiteConnect` 导入，规则见 `ARCHITECTURE.md`“持久化与 Electron 兼容”。想重新测试导入，删除 `com.liteconnect.app` 目录后再启动。
 - 存储格式保持 `liteconnect.sqlite`（WAL + STRICT schema v2）camelCase JSON 兼容，支持读取 Electron `Local State` 的 `v10` AES-256-GCM 密文与 DPAPI 凭据。
 - 设置键兼容 Electron 命名（如 `dbDefaultQueryTimeoutSec`、`downloadConflictStrategy`、`dirTransferConcurrency`、`autoReconnectEnabled`、`x11AutoStartEnabled`、`x11ServerPath`）。
 

@@ -1,6 +1,7 @@
 #![allow(missing_debug_implementations)]
 
 mod ai_mcp;
+pub mod data_dir;
 mod docker_db;
 pub mod settings;
 mod ssh_sftp;
@@ -41,7 +42,7 @@ use lc_ssh::{
     SftpEditorSaveResult, SftpEditorSnapshot, TerminalEventSink, TransferEventSink,
     TransferTracker,
 };
-use lc_store::{AppDatabase, DB_FILE_NAME, SecretProtector};
+use lc_store::{AppDatabase, SecretProtector};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
@@ -541,13 +542,11 @@ impl GpuiBackend {
     pub fn new() -> Result<(Arc<Self>, async_channel::Receiver<UiEvent>), Box<dyn std::error::Error>>
     {
         let rt = Runtime::new()?;
-        let data_dir = dirs::data_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("com.liteconnect.rust-exp");
-        let db_path = data_dir.join(DB_FILE_NAME);
-        let db = Arc::new(Mutex::new(AppDatabase::open(&db_path)?));
+        let base = dirs::data_dir().unwrap_or_else(|| PathBuf::from("."));
+        let data = data_dir::prepare(&base);
+        let db = Arc::new(Mutex::new(AppDatabase::open(&data.db_path)?));
 
-        let secrets = store::build_secret_protector();
+        let secrets = store::build_secret_protector(data.local_state.as_deref());
         let host_keys: Arc<dyn HostKeyStore> = Arc::new(SqliteHostKeyStore {
             db: Arc::clone(&db),
         });
@@ -559,6 +558,13 @@ impl GpuiBackend {
         let ai_client = HttpAiClient::new()?;
         let ai_streams = AiStreamTracker::new();
         let (ui_tx, ui_rx) = async_channel::unbounded();
+        if let Some((source, from)) = &data.imported {
+            let _ = ui_tx.try_send(UiEvent::StatusNotice(format!(
+                "已从{}导入数据：{}（原数据未改动）",
+                source.label(),
+                from.display()
+            )));
+        }
         let mcp_jobs = McpJobStore::new();
         {
             let tx_changed = ui_tx.clone();
