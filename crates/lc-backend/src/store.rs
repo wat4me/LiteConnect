@@ -754,6 +754,9 @@ fn parse_usage(item: &Value) -> Option<lc_ai::AiUsage> {
     }
     Some(lc_ai::AiUsage {
         input_tokens,
+        cached_input_tokens: u.get("cachedPromptTokens").and_then(Value::as_u64),
+        cache_write_tokens: u.get("cacheCreationPromptTokens").and_then(Value::as_u64),
+        reasoning_tokens: u.get("reasoningTokens").and_then(Value::as_u64),
         output_tokens,
         total_tokens,
     })
@@ -769,6 +772,18 @@ fn serialize_usage(usage: &lc_ai::AiUsage) -> Value {
     }
     if let Some(t) = usage.total_tokens {
         map.insert("totalTokens".to_owned(), json!(t));
+    }
+    if let Some(c) = usage.cached_input_tokens {
+        map.insert("cachedPromptTokens".to_owned(), json!(c));
+    }
+    if let Some(u) = usage.uncached_input_tokens() {
+        map.insert("uncachedPromptTokens".to_owned(), json!(u));
+    }
+    if let Some(w) = usage.cache_write_tokens {
+        map.insert("cacheCreationPromptTokens".to_owned(), json!(w));
+    }
+    if let Some(r) = usage.reasoning_tokens {
+        map.insert("reasoningTokens".to_owned(), json!(r));
     }
     Value::Object(map)
 }

@@ -399,18 +399,12 @@ impl StreamAccumulator {
         }
 
         if let Some(u) = v.get("usage").and_then(Value::as_object) {
-            let input = u.get("prompt_tokens").and_then(Value::as_u64);
-            let output = u.get("completion_tokens").and_then(Value::as_u64);
-            let total = u.get("total_tokens").and_then(Value::as_u64);
-            if input.is_some() || output.is_some() || total.is_some() {
-                self.emit_usage(
-                    AiUsage {
-                        input_tokens: input,
-                        output_tokens: output,
-                        total_tokens: total,
-                    },
-                    sink,
-                );
+            let usage = openai_chat_usage(u);
+            if usage.input_tokens.is_some()
+                || usage.output_tokens.is_some()
+                || usage.total_tokens.is_some()
+            {
+                self.emit_usage(usage, sink);
             }
         }
     }
@@ -480,14 +474,7 @@ impl StreamAccumulator {
                     .and_then(|r| r.get("usage"))
                     .and_then(Value::as_object)
                 {
-                    self.emit_usage(
-                        AiUsage {
-                            input_tokens: u.get("input_tokens").and_then(Value::as_u64),
-                            output_tokens: u.get("output_tokens").and_then(Value::as_u64),
-                            total_tokens: u.get("total_tokens").and_then(Value::as_u64),
-                        },
-                        sink,
-                    );
+                    self.emit_usage(openai_responses_usage(u), sink);
                 }
             }
             _ => {}
@@ -498,14 +485,13 @@ impl StreamAccumulator {
         let kind = event_name.or_else(|| v.get("type").and_then(Value::as_str));
         match kind {
             Some("message_start") => {
-                if let Some(input) = v
+                if let Some(u) = v
                     .get("message")
                     .and_then(|m| m.get("usage"))
-                    .and_then(|u| u.get("input_tokens"))
-                    .and_then(Value::as_u64)
+                    .and_then(Value::as_object)
                 {
                     let mut usage = self.usage.clone().unwrap_or_default();
-                    usage.input_tokens = Some(input);
+                    apply_anthropic_input(&mut usage, u);
                     self.emit_usage(usage, sink);
                 }
             }
@@ -566,12 +552,14 @@ impl StreamAccumulator {
                 {
                     self.finish_reason = Some(reason.to_owned());
                 }
-                if let Some(output) = v
-                    .get("usage")
-                    .and_then(|u| u.get("output_tokens"))
-                    .and_then(Value::as_u64)
+                if let Some(u) = v.get("usage").and_then(Value::as_object)
+                    && let Some(output) = u.get("output_tokens").and_then(Value::as_u64)
                 {
                     let mut usage = self.usage.clone().unwrap_or_default();
+                    // Some gateways repeat the cumulative input counts here.
+                    if u.contains_key("input_tokens") || u.contains_key("cache_read_input_tokens") {
+                        apply_anthropic_input(&mut usage, u);
+                    }
                     usage.output_tokens = Some(output);
                     if let Some(input) = usage.input_tokens {
                         usage.total_tokens = Some(input.saturating_add(output));
@@ -933,5 +921,115 @@ mod tests {
         assert_eq!(summary.tool_calls[0].id, "call_9");
         assert_eq!(summary.tool_calls[0].name, "exec");
         assert_eq!(summary.tool_calls[0].arguments, "{\"command\":\"uptime\"}");
+    }
+}
+
+fn u64_at(u: &serde_json::Map<String, Value>, path: &[&str]) -> Option<u64> {
+    let (first, rest) = path.split_first()?;
+    let mut cur = u.get(*first)?;
+    for key in rest {
+        cur = cur.get(*key)?;
+    }
+    cur.as_u64()
+}
+
+/// Chat Completions usage. `prompt_tokens` includes cached tokens; `DeepSeek` reports
+/// `prompt_cache_hit_tokens` instead of `prompt_tokens_details.cached_tokens`.
+fn openai_chat_usage(u: &serde_json::Map<String, Value>) -> AiUsage {
+    AiUsage {
+        input_tokens: u64_at(u, &["prompt_tokens"]),
+        cached_input_tokens: u64_at(u, &["prompt_tokens_details", "cached_tokens"])
+            .or_else(|| u64_at(u, &["prompt_cache_hit_tokens"])),
+        cache_write_tokens: None,
+        reasoning_tokens: u64_at(u, &["completion_tokens_details", "reasoning_tokens"])
+            .or_else(|| u64_at(u, &["reasoning_tokens"])),
+        output_tokens: u64_at(u, &["completion_tokens"]),
+        total_tokens: u64_at(u, &["total_tokens"]),
+    }
+}
+
+/// Responses API usage; `input_tokens` includes cached tokens.
+fn openai_responses_usage(u: &serde_json::Map<String, Value>) -> AiUsage {
+    AiUsage {
+        input_tokens: u64_at(u, &["input_tokens"]),
+        cached_input_tokens: u64_at(u, &["input_tokens_details", "cached_tokens"]),
+        cache_write_tokens: None,
+        reasoning_tokens: u64_at(u, &["output_tokens_details", "reasoning_tokens"]),
+        output_tokens: u64_at(u, &["output_tokens"]),
+        total_tokens: u64_at(u, &["total_tokens"]),
+    }
+}
+
+/// `Anthropic` reports uncached input, cache reads and cache writes separately; the
+/// total prompt is their sum, matching the `OpenAI` meaning of `input_tokens`.
+fn apply_anthropic_input(usage: &mut AiUsage, u: &serde_json::Map<String, Value>) {
+    let uncached = u64_at(u, &["input_tokens"]).unwrap_or(0);
+    let read = u64_at(u, &["cache_read_input_tokens"]);
+    let write = u64_at(u, &["cache_creation_input_tokens"]);
+    usage.input_tokens = Some(uncached + read.unwrap_or(0) + write.unwrap_or(0));
+    usage.cached_input_tokens = read.or(Some(0));
+    usage.cache_write_tokens = write;
+    if let Some(output) = usage.output_tokens {
+        usage.total_tokens = usage.input_tokens.map(|i| i.saturating_add(output));
+    }
+}
+
+#[cfg(test)]
+mod usage_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn obj(v: &Value) -> serde_json::Map<String, Value> {
+        v.as_object().cloned().unwrap_or_default()
+    }
+
+    #[test]
+    fn openai_chat_reports_cached_and_reasoning_tokens() {
+        let u = openai_chat_usage(&obj(&json!({
+            "prompt_tokens": 1000, "completion_tokens": 200, "total_tokens": 1200,
+            "prompt_tokens_details": { "cached_tokens": 800 },
+            "completion_tokens_details": { "reasoning_tokens": 50 }
+        })));
+        assert_eq!(u.input_tokens, Some(1000));
+        assert_eq!(u.cached_input_tokens, Some(800));
+        assert_eq!(u.uncached_input_tokens(), Some(200));
+        assert_eq!(u.reasoning_tokens, Some(50));
+        assert!((u.cache_hit_rate().unwrap_or(0.0) - 0.8).abs() < 1e-9);
+    }
+
+    #[test]
+    fn deepseek_cache_hit_field_is_understood() {
+        let u = openai_chat_usage(&obj(&json!({
+            "prompt_tokens": 100, "prompt_cache_hit_tokens": 60, "prompt_cache_miss_tokens": 40,
+            "completion_tokens": 5
+        })));
+        assert_eq!(u.cached_input_tokens, Some(60));
+        assert_eq!(u.uncached_input_tokens(), Some(40));
+    }
+
+    #[test]
+    fn responses_usage_reads_input_details() {
+        let u = openai_responses_usage(&obj(&json!({
+            "input_tokens": 500, "output_tokens": 20, "total_tokens": 520,
+            "input_tokens_details": { "cached_tokens": 128 },
+            "output_tokens_details": { "reasoning_tokens": 8 }
+        })));
+        assert_eq!(u.cached_input_tokens, Some(128));
+        assert_eq!(u.reasoning_tokens, Some(8));
+    }
+
+    #[test]
+    fn anthropic_prompt_is_sum_of_uncached_read_and_write() {
+        let mut u = AiUsage::default();
+        apply_anthropic_input(
+            &mut u,
+            &obj(&json!({
+                "input_tokens": 10, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 20
+            })),
+        );
+        assert_eq!(u.input_tokens, Some(130));
+        assert_eq!(u.cached_input_tokens, Some(100));
+        assert_eq!(u.cache_write_tokens, Some(20));
+        assert_eq!(u.uncached_input_tokens(), Some(30));
     }
 }

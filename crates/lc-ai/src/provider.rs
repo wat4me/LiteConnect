@@ -141,12 +141,38 @@ impl fmt::Debug for AiStreamRequest {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiUsage {
+    /// All prompt tokens, cached or not (Electron `promptTokens`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input_tokens: Option<u64>,
+    /// Prompt tokens served from the provider's cache; a subset of `input_tokens`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cached_input_tokens: Option<u64>,
+    /// Prompt tokens written to the cache (Anthropic); a subset of the uncached part.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_write_tokens: Option<u64>,
+    /// Reasoning tokens, already included in `output_tokens`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_tokens: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output_tokens: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub total_tokens: Option<u64>,
+}
+
+impl AiUsage {
+    /// Prompt tokens not served from cache.
+    pub fn uncached_input_tokens(&self) -> Option<u64> {
+        let input = self.input_tokens?;
+        Some(input.saturating_sub(self.cached_input_tokens.unwrap_or(0)))
+    }
+
+    /// Share of prompt tokens served from cache, `0.0..=1.0`.
+    pub fn cache_hit_rate(&self) -> Option<f64> {
+        let input = self.input_tokens.filter(|&n| n > 0)?;
+        let cached = self.cached_input_tokens?;
+        #[allow(clippy::cast_precision_loss)]
+        Some((cached.min(input) as f64) / (input as f64))
+    }
 }
 
 /// Incremental streaming events pushed to UI adapters (e.g. Tauri `ipc::Channel`).
