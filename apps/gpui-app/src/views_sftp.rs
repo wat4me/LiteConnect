@@ -1151,10 +1151,12 @@ impl LiteConnectGpuiApp {
                     .when(self.sftp.bookmarks_open, |d| d.bg(bg_active_pill()))
                     .hover(|s| s.bg(bg_active_pill()))
                     .tooltip(make_tooltip("目录书签"))
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         this.sftp.bookmarks_open = !this.sftp.bookmarks_open;
+                        this.sftp.bookmark_rename = None;
                         if this.sftp.bookmarks_open {
                             this.sftp.more_menu_open = false;
+                            this.refresh_sftp_bookmark_names(idx);
                         }
                         cx.notify();
                     }))
@@ -1247,52 +1249,8 @@ impl LiteConnectGpuiApp {
             );
         } else {
             for (bi, path) in bookmarks.iter().enumerate() {
-                let p_open = path.clone();
-                let p_del = path.clone();
-                let sid_open = sid.clone();
-                box_el = box_el.child(
-                    div()
-                        .id(("sftp-bm-item", bi))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .px(spx(6.0))
-                        .py(spx(3.0))
-                        .rounded(spx(4.0))
-                        .hover(|s| s.bg(bg_hover()))
-                        .child(
-                            div()
-                                .id(("sftp-bm-go", bi))
-                                .flex_1()
-                                .cursor_pointer()
-                                .font_family(metrics::mono_font())
-                                .text_size(spx(11.0))
-                                .text_color(text_primary())
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.sftp.bookmarks_open = false;
-                                    this.backend
-                                        .load_sftp_path_chain(sid_open.clone(), p_open.clone());
-                                    cx.notify();
-                                }))
-                                .child(path.clone()),
-                        )
-                        .child(
-                            div()
-                                .id(("sftp-bm-del", bi))
-                                .px(spx(4.0))
-                                .cursor_pointer()
-                                .text_size(spx(11.0))
-                                .text_color(text_secondary())
-                                .hover(|s| s.text_color(danger()))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.toggle_sftp_bookmark(idx, &p_del);
-                                    cx.notify();
-                                }))
-                                .child("×"),
-                        ),
-                );
+                box_el =
+                    box_el.child(self.render_sftp_bookmark_item(idx, sid, path, bi, false, cx));
             }
         }
         if !global_bookmarks.is_empty() {
@@ -1305,57 +1263,181 @@ impl LiteConnectGpuiApp {
                         .child("全局书签"),
                 );
             for (gi, path) in global_bookmarks.iter().enumerate() {
-                let p_open = path.clone();
-                let p_del = path.clone();
-                let sid_open = sid.clone();
-                box_el = box_el.child(
-                    div()
-                        .id(("sftp-gbm-item", gi))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .px(spx(6.0))
-                        .py(spx(3.0))
-                        .rounded(spx(4.0))
-                        .hover(|s| s.bg(bg_hover()))
-                        .child(
-                            div()
-                                .id(("sftp-gbm-go", gi))
-                                .flex_1()
-                                .cursor_pointer()
-                                .font_family(metrics::mono_font())
-                                .text_size(spx(11.0))
-                                .text_color(accent())
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.sftp.bookmarks_open = false;
-                                    this.backend
-                                        .load_sftp_path_chain(sid_open.clone(), p_open.clone());
-                                    cx.notify();
-                                }))
-                                .child(path.clone()),
-                        )
-                        .child(
-                            div()
-                                .id(("sftp-gbm-del", gi))
-                                .px(spx(4.0))
-                                .cursor_pointer()
-                                .text_size(spx(11.0))
-                                .text_color(text_secondary())
-                                .hover(|s| s.text_color(danger()))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.sftp.global_bookmarks.retain(|b| b != &p_del);
-                                    this.backend
-                                        .save_sftp_global_bookmarks(&this.sftp.global_bookmarks);
-                                    cx.notify();
-                                }))
-                                .child("×"),
-                        ),
-                );
+                box_el = box_el.child(self.render_sftp_bookmark_item(idx, sid, path, gi, true, cx));
             }
         }
         box_el
+    }
+
+    fn sftp_bookmark_scope(&self, idx: usize, global: bool) -> Option<String> {
+        if global {
+            Some(crate::backend::user_data::GLOBAL_BOOKMARK_SCOPE.to_owned())
+        } else {
+            self.sessions.get(idx).map(|s| s.connection_id.clone())
+        }
+    }
+
+    /// Reloads bookmark names for the active connection and the global scope.
+    pub(crate) fn refresh_sftp_bookmark_names(&mut self, idx: usize) {
+        for global in [false, true] {
+            if let Some(scope) = self.sftp_bookmark_scope(idx, global) {
+                let names = self.backend.load_sftp_bookmark_names(&scope);
+                self.sftp.bookmark_names.insert(scope, names);
+            }
+        }
+    }
+
+    fn sftp_bookmark_name(&self, scope: &str, path: &str) -> String {
+        self.sftp
+            .bookmark_names
+            .get(scope)
+            .and_then(|m| m.get(path))
+            .cloned()
+            .unwrap_or_else(|| crate::backend::user_data::default_bookmark_name(path))
+    }
+
+    pub(crate) fn commit_sftp_bookmark_rename(&mut self) {
+        let Some((scope, path)) = self.sftp.bookmark_rename.take() else {
+            return;
+        };
+        let draft = std::mem::take(&mut self.sftp.bookmark_rename_draft);
+        self.backend.rename_sftp_bookmark(&scope, &path, &draft);
+        let names = self.backend.load_sftp_bookmark_names(&scope);
+        self.sftp.bookmark_names.insert(scope, names);
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn render_sftp_bookmark_item(
+        &self,
+        idx: usize,
+        sid: &SessionId,
+        path: &str,
+        pos: usize,
+        global: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let key = if global { "sftp-gbm" } else { "sftp-bm" };
+        let scope = self.sftp_bookmark_scope(idx, global).unwrap_or_default();
+        let name = self.sftp_bookmark_name(&scope, path);
+        let renaming = self
+            .sftp
+            .bookmark_rename
+            .as_ref()
+            .is_some_and(|(s, p)| s == &scope && p == path);
+        let p_open = path.to_owned();
+        let p_del = path.to_owned();
+        let p_ren = path.to_owned();
+        let name_ren = name.clone();
+        let sid_open = sid.clone();
+
+        let label: gpui::AnyElement = if renaming {
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(self.input_view(InputId::SftpBookmarkRename))
+                .into_any_element()
+        } else {
+            div()
+                .id((SharedString::from(format!("{key}-go")), pos))
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .cursor_pointer()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.sftp.bookmarks_open = false;
+                    this.backend
+                        .load_sftp_path_chain(sid_open.clone(), p_open.clone());
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(spx(11.5))
+                        .text_color(if global { accent() } else { text_primary() })
+                        .child(name.clone()),
+                )
+                .when(name != path, |d| {
+                    d.child(
+                        div()
+                            .truncate()
+                            .font_family(metrics::mono_font())
+                            .text_size(spx(10.0))
+                            .text_color(text_secondary())
+                            .child(path.to_owned()),
+                    )
+                })
+                .into_any_element()
+        };
+
+        div()
+            .id((SharedString::from(format!("{key}-item")), pos))
+            .flex()
+            .items_center()
+            .gap(spx(4.0))
+            .px(spx(6.0))
+            .py(spx(3.0))
+            .rounded(spx(4.0))
+            .hover(|s| s.bg(bg_hover()))
+            .child(label)
+            .when(!renaming, |d| {
+                d.child(
+                    div()
+                        .id((SharedString::from(format!("{key}-ren")), pos))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(spx(18.0))
+                        .rounded(spx(4.0))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(bg_active_pill()))
+                        .tooltip(make_tooltip("重命名"))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            let Some(scope) = this.sftp_bookmark_scope(idx, global) else {
+                                return;
+                            };
+                            this.sftp.bookmark_rename = Some((scope, p_ren.clone()));
+                            this.sftp.bookmark_rename_draft.clone_from(&name_ren);
+                            this.set_input_value(InputId::SftpBookmarkRename, name_ren.clone(), cx);
+                            this.focus_input(InputId::SftpBookmarkRename, window, cx);
+                            cx.notify();
+                        }))
+                        .child(
+                            svg()
+                                .path("icons/edit.svg")
+                                .size(spx(11.0))
+                                .text_color(icon_muted()),
+                        ),
+                )
+                .child(
+                    div()
+                        .id((SharedString::from(format!("{key}-del")), pos))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .size(spx(18.0))
+                        .rounded(spx(4.0))
+                        .cursor_pointer()
+                        .text_size(spx(11.0))
+                        .text_color(text_secondary())
+                        .hover(|s| s.bg(bg_active_pill()).text_color(danger()))
+                        .tooltip(make_tooltip("删除书签"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if global {
+                                this.sftp.global_bookmarks.retain(|b| b != &p_del);
+                                this.backend
+                                    .save_sftp_global_bookmarks(&this.sftp.global_bookmarks);
+                            } else {
+                                this.toggle_sftp_bookmark(idx, &p_del);
+                            }
+                            cx.notify();
+                        }))
+                        .child("×"),
+                )
+            })
+            .into_any_element()
     }
 
     pub(crate) fn close_sftp_search(&mut self, window: &mut gpui::Window, cx: &mut Context<Self>) {

@@ -1003,6 +1003,26 @@ impl GpuiBackend {
         self.save_sftp_bookmarks(crate::user_data::GLOBAL_BOOKMARK_SCOPE, paths);
     }
 
+    /// Bookmark display names for a connection id or the global scope, keyed by path.
+    pub fn load_sftp_bookmark_names(
+        &self,
+        scope: &str,
+    ) -> std::collections::HashMap<String, String> {
+        self.db
+            .lock()
+            .map(|db| crate::user_data::load_bookmark_names(&db, scope))
+            .unwrap_or_default()
+    }
+    pub fn rename_sftp_bookmark(&self, scope: &str, path: &str, name: &str) {
+        let result = self
+            .db
+            .lock()
+            .map_err(|_| LcError::Internal("db lock poisoned".to_owned()))
+            .and_then(|db| crate::user_data::rename_bookmark(&db, scope, path, name));
+        if let Err(err) = result {
+            tracing::error!("rename SFTP bookmark failed: {err}");
+        }
+    }
     // --- Preferences, Known Hosts & Snippets persistence ---
 
     pub fn load_preferences(&self) -> AppPreferences {

@@ -63,7 +63,7 @@ pub fn normalize_bookmark_path(raw: &str) -> String {
 }
 
 /// Electron `defaultBookmarkName`.
-fn default_bookmark_name(path: &str) -> String {
+pub fn default_bookmark_name(path: &str) -> String {
     if path == "/" {
         return "/".to_owned();
     }
@@ -163,6 +163,71 @@ pub(crate) fn save_bookmarks(db: &AppDatabase, scope: &str, paths: &[String]) ->
     write_json_string(db, BOOKMARKS_KEY, &merged)?;
     db.delete_singleton(&legacy_bookmarks_key(scope))?;
     Ok(())
+}
+
+/// Display names of one scope's bookmarks, keyed by normalized path.
+pub(crate) fn load_bookmark_names(
+    db: &AppDatabase,
+    scope: &str,
+) -> std::collections::HashMap<String, String> {
+    read_json_string(db, BOOKMARKS_KEY)
+        .unwrap_or_default()
+        .iter()
+        .filter(|r| bookmark_in_scope(r, scope))
+        .filter_map(|r| {
+            let path = normalize_bookmark_path(r.get("path").and_then(Value::as_str)?);
+            let name = r.get("name").and_then(Value::as_str)?.trim().to_owned();
+            (!name.is_empty()).then_some((path, name))
+        })
+        .collect()
+}
+
+/// Electron `renamePathBookmark`: a blank name falls back to the default name.
+/// Returns false when the bookmark is not stored (yet).
+pub(crate) fn rename_bookmark_in(
+    items: &mut [Value],
+    scope: &str,
+    path: &str,
+    name: &str,
+    now: i64,
+) -> bool {
+    let path = normalize_bookmark_path(path);
+    let trimmed = name.trim();
+    let next = if trimmed.is_empty() {
+        default_bookmark_name(&path)
+    } else {
+        trimmed.to_owned()
+    };
+    let Some(Value::Object(obj)) = items.iter_mut().find(|r| {
+        bookmark_in_scope(r, scope)
+            && r.get("path")
+                .and_then(Value::as_str)
+                .map(normalize_bookmark_path)
+                .as_deref()
+                == Some(path.as_str())
+    }) else {
+        return false;
+    };
+    obj.insert("name".to_owned(), json!(next));
+    obj.insert("updatedAt".to_owned(), json!(now));
+    true
+}
+
+pub(crate) fn rename_bookmark(
+    db: &AppDatabase,
+    scope: &str,
+    path: &str,
+    name: &str,
+) -> LcResult<()> {
+    let mut items = read_json_string(db, BOOKMARKS_KEY).unwrap_or_default();
+    if !rename_bookmark_in(&mut items, scope, path, name, now_ms()) {
+        // Bookmark only known from the legacy Rust key: store it canonically first.
+        let paths = load_bookmarks(db, scope);
+        save_bookmarks(db, scope, &paths)?;
+        items = read_json_string(db, BOOKMARKS_KEY).unwrap_or_default();
+        rename_bookmark_in(&mut items, scope, path, name, now_ms());
+    }
+    write_json_string(db, BOOKMARKS_KEY, &items)
 }
 
 // --- DB saved queries (UI shape adds `updatedAt`; Electron keeps `createdAt`) ---
@@ -352,6 +417,59 @@ mod tests {
         assert_eq!(merged[1]["createdAt"], 99);
         assert_eq!(merged[2]["id"], "1", "existing bookmark keeps id");
         assert_eq!(merged[2]["name"], "my logs");
+    }
+
+    #[test]
+    fn renaming_a_bookmark_keeps_path_and_falls_back_to_default_name() {
+        let db = db();
+        save_bookmarks(&db, "c1", &["/var/log".into()]).expect("save");
+        save_bookmarks(&db, GLOBAL_BOOKMARK_SCOPE, &["/var/log".into()]).expect("save");
+        rename_bookmark(&db, "c1", "/var/log/", "  日志  ").expect("rename");
+        assert_eq!(load_bookmarks(&db, "c1"), vec!["/var/log"]);
+        assert_eq!(
+            load_bookmark_names(&db, "c1")
+                .get("/var/log")
+                .map(String::as_str),
+            Some("日志")
+        );
+        assert_eq!(
+            load_bookmark_names(&db, GLOBAL_BOOKMARK_SCOPE)
+                .get("/var/log")
+                .map(String::as_str),
+            Some("log"),
+            "other scope untouched"
+        );
+        rename_bookmark(&db, "c1", "/var/log", " ").expect("rename");
+        assert_eq!(
+            load_bookmark_names(&db, "c1")
+                .get("/var/log")
+                .map(String::as_str),
+            Some("log")
+        );
+        // Name survives a later save of the same scope.
+        save_bookmarks(&db, "c1", &["/var/log".into(), "/etc".into()]).expect("save");
+        rename_bookmark(&db, "c1", "/etc", "配置").expect("rename");
+        save_bookmarks(&db, "c1", &["/etc".into()]).expect("save");
+        assert_eq!(
+            load_bookmark_names(&db, "c1")
+                .get("/etc")
+                .map(String::as_str),
+            Some("配置")
+        );
+    }
+
+    #[test]
+    fn renaming_a_legacy_only_bookmark_migrates_it() {
+        let db = db();
+        db.set_singleton("sftp-bookmarks:c1", &vec!["/opt".to_owned()])
+            .expect("seed");
+        rename_bookmark(&db, "c1", "/opt", "软件").expect("rename");
+        assert_eq!(
+            load_bookmark_names(&db, "c1")
+                .get("/opt")
+                .map(String::as_str),
+            Some("软件")
+        );
     }
 
     #[test]

@@ -101,6 +101,12 @@ impl LiteConnectGpuiApp {
             self.set_input_value(InputId::SftpMkdir, "", cx);
             changed = true;
         }
+        if self.sftp.bookmark_rename.is_some()
+            && !self.input_contains(InputId::SftpBookmarkRename, pos, cx)
+        {
+            self.commit_sftp_bookmark_rename();
+            changed = true;
+        }
         if self.group_panel.rename_id.is_some()
             && !self.input_contains(InputId::GroupRename, pos, cx)
         {

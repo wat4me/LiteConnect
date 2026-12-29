@@ -25,6 +25,7 @@ pub(crate) enum InputId {
     SftpPath,
     SftpMkdir,
     SftpRename,
+    SftpBookmarkRename,
     SftpEditor,
     SnippetName,
     SnippetCmd,
@@ -194,6 +195,10 @@ pub(crate) fn init_inputs(
     reg(
         InputId::SftpMkdir,
         cx.new(|cx| TextInput::new(cx, "新目录名，回车创建…").with_compact(true)),
+    );
+    reg(
+        InputId::SftpBookmarkRename,
+        cx.new(|cx| TextInput::new(cx, "书签名称…").with_compact(true)),
     );
     reg(
         InputId::SftpRename,
@@ -512,6 +517,7 @@ fn on_input_event(
                         value.clone_from(val);
                     }
                 }
+                InputId::SftpBookmarkRename => app.sftp.bookmark_rename_draft.clone_from(val),
                 InputId::SftpEditor => {
                     if let Some(ed) = &mut app.sftp.editor {
                         ed.content.clone_from(val);
@@ -641,6 +647,10 @@ fn on_input_event(
                     app.set_input_value(InputId::SftpMkdir, "", cx);
                     app.blur_inputs(window, cx);
                 }
+                InputId::SftpBookmarkRename => {
+                    app.commit_sftp_bookmark_rename();
+                    app.blur_inputs(window, cx);
+                }
                 InputId::SftpRename => {
                     app.submit_sftp_inline_op();
                     app.blur_inputs(window, cx);
@@ -711,6 +721,7 @@ fn on_input_event(
                 InputId::SftpPath => app.sftp.path_editing = false,
                 InputId::SftpMkdir => app.sftp.mkdir_open = false,
                 InputId::SftpRename => app.sftp.inline_op = None,
+                InputId::SftpBookmarkRename => app.sftp.bookmark_rename = None,
                 InputId::GroupNew => app.new_group_open = false,
                 InputId::GroupRename => {
                     app.group_panel.rename_id = None;

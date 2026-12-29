@@ -9,7 +9,7 @@ use crate::views_sftp::{
     TransferRecord, TransferStatusFilter,
 };
 use std::cell::Cell;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
 // UI flags for independent panels and popovers, not a state machine.
@@ -43,6 +43,12 @@ pub(crate) struct SftpState {
     pub(crate) mkdir_name: String,
     pub(crate) inline_op: Option<SftpInlineOp>,
     pub(crate) editor: Option<SftpEditorModal>,
+    /// Bookmark display names per scope (connection id or global), loaded when the
+    /// bookmark menu opens.
+    pub(crate) bookmark_names: HashMap<String, HashMap<String, String>>,
+    /// Bookmark being renamed: (scope, path).
+    pub(crate) bookmark_rename: Option<(String, String)>,
+    pub(crate) bookmark_rename_draft: String,
 }
 
 impl SftpState {
@@ -74,6 +80,9 @@ impl SftpState {
             mkdir_name: String::new(),
             inline_op: None,
             editor: None,
+            bookmark_names: HashMap::new(),
+            bookmark_rename: None,
+            bookmark_rename_draft: String::new(),
         }
     }
 
