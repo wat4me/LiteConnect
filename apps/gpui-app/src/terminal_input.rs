@@ -12,7 +12,7 @@ impl LiteConnectGpuiApp {
             && !self.jump_open
             && !self.show_shortcuts
             && !self.show_resources_popup
-            && !self.conn_modal.open
+            && !self.conn.modal.open
             && !self.db_ui.modal.open
             && self.quick_connect.is_none()
             && self.sftp.editor.is_none()
@@ -24,7 +24,7 @@ impl LiteConnectGpuiApp {
             && self.tab_context_menu.is_none()
             && self.tool_context_menu.is_none()
             && self.term_context_menu.is_none()
-            && !self.ai_knowledge_open
+            && !self.ai.knowledge_open
             && self.active_session_idx.is_some()
     }
 

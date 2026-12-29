@@ -345,10 +345,10 @@ impl LiteConnectGpuiApp {
                 value,
             })
             .collect(),
-            &self.conn_compact,
+            &self.conn.compact,
             move |compact, _, cx| {
                 let _ = density_entity.update(cx, |app, cx| {
-                    app.conn_compact = compact;
+                    app.conn.compact = compact;
                     app.prefs.compact_connections = compact;
                     app.backend.save_preferences(&app.prefs);
                     cx.notify();
@@ -721,7 +721,7 @@ impl LiteConnectGpuiApp {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.prefs = crate::backend::AppPreferences::default();
                                 set_theme_by_id(&this.prefs.theme);
-                                this.conn_compact = this.prefs.compact_connections;
+                                this.conn.compact = this.prefs.compact_connections;
                                 this.sync_workspace_layout_from_prefs();
                                 this.apply_terminal_appearance();
                                 this.backend.save_preferences(&this.prefs);

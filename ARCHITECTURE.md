@@ -33,7 +33,7 @@ apps/gpui-app (liteconnect-gpui)      视图、交互状态、装配根
 | `lc-dnd` | Windows `DoDragDrop` 虚拟文件流 | 其他平台的实现 |
 | `lc-ui` | 基础组件（按钮、输入、菜单、弹窗、分栏、滚动条、提示）、主题、度量、终端模型、PWD 跟踪 | 业务状态；后端调用 |
 | `lc-backend` | `GpuiBackend`：拥有 tokio 运行时和各服务实例；把 UI 命令转成异步任务；通过 `UiEvent` 回报结果；设置与应用数据的读写 | GPUI 类型；视图状态（不依赖 `lc-ui`） |
-| `liteconnect-gpui` | 窗口、`LiteConnectGpuiApp` 状态、各 `views_*` 渲染与交互、事件分发 | 直接 IO（应经 `lc-backend`） |
+| `liteconnect-gpui` | 窗口、`LiteConnectGpuiApp` 状态、各 `views_*` 渲染与交互、事件分发。按功能分组的状态在 `sftp_state.rs`、`ai_state.rs`、`conn_state.rs`，分别通过 `app.sftp`、`app.ai`、`app.conn` 访问；功能自己的事件处理放在 `<功能>_events.rs`（目前有 SFTP） | 直接 IO（应经 `lc-backend`） |
 
 ## 依赖规则
 
@@ -113,7 +113,7 @@ CI（`.github/workflows/ci.yml`，Windows）依次执行：
 |---|---|---|---|
 | 0 门禁（已完成） | Rust 分支没有 CI；本文档描述的是 Electron | 恢复 CI，加入分层检查和 clippy 基线，固定工具链，重写本文档 | CI 通过；本文提到的模块真实存在 |
 | 1 设置单一来源（已完成） | `store.rs` 解析 `AppPreferences`，`ssh_sftp.rs` 又直接读原始 JSON，两边默认值不同，已导致下载冲突策略 bug；策略值是字符串；`lc-backend` 依赖 `lc-ui` | `lc_backend::settings` 作为唯一读写入口，策略用 enum，Electron 键名与别名集中定义；纯数据和纯函数迁出 `lc-ui` | 分层检查强制只有 `settings.rs` 引用 `Singletons::SETTINGS`；`lc-backend -> lc-ui` 例外已移除 |
-| 2 拆分应用状态（进行中：SFTP 已收进 `SftpState`，182 → 157 个字段） | 所有功能共用一个 182 字段的结构体，任意视图可改任意状态；46 个变体集中在一个 `match` | 按功能收拢状态：先 SFTP（26 个 `sftp_*` 字段）收入 `SftpState`，再改为独立 GPUI `Entity` 并自行处理本功能事件；随后 AI、连接管理 | 每批后应用字段数下降；被拆出功能的事件不再经过 `handle_ui_event` 主 `match` |
+| 2 拆分应用状态（进行中：`SftpState`、`AiState`、`ConnState` 已拆出，182 → 93 个字段；SFTP 事件已移到 `sftp_events.rs`） | 所有功能共用一个 182 字段的结构体，任意视图可改任意状态；46 个变体集中在一个 `match` | 按功能收拢状态：先 SFTP（26 个 `sftp_*` 字段）收入 `SftpState`，再改为独立 GPUI `Entity` 并自行处理本功能事件；随后 AI、连接管理 | 每批后应用字段数下降；被拆出功能的事件不再经过 `handle_ui_event` 主 `match` |
 | 3 后端稳健性 | UI 线程有约 120 处同步 `load_/save_/get_` 调用持锁访问 SQLite；154 处 `let _ = tx.try_send`、15 处 `lock().ok()` 静默丢弃错误 | 存储访问移出 UI 线程；错误进入日志或用户提示 | 剩余的 `let _ =` 都有注释说明可以忽略的原因 |
 
 测试和每一批同步补：改哪个模块，先把 `electron` 分支对应的 `*.test.ts` 用例转成 Rust 测试或夹具。

@@ -264,7 +264,7 @@ pub(crate) fn init_inputs(
                 .with_height(320.0)
         }),
     );
-    let ai_url = app.ai_profile.base_url.clone();
+    let ai_url = app.ai.profile.base_url.clone();
     reg(
         InputId::AiBaseUrl,
         cx.new(|cx| {
@@ -275,7 +275,7 @@ pub(crate) fn init_inputs(
             t
         }),
     );
-    let ai_model = app.ai_profile.model.clone();
+    let ai_model = app.ai.profile.model.clone();
     reg(
         InputId::AiModel,
         cx.new(|cx| {
@@ -286,7 +286,7 @@ pub(crate) fn init_inputs(
             t
         }),
     );
-    let ai_key = app.ai_profile.api_key.clone();
+    let ai_key = app.ai.profile.api_key.clone();
     reg(
         InputId::AiApiKey,
         cx.new(|cx| {
@@ -449,8 +449,8 @@ fn on_input_event(
             match id {
                 InputId::ConnSearch => {
                     app.search_query.clone_from(val);
-                    app.conn_cursor = None;
-                    app.conn_scroll.scroll_to_top_of_item(0);
+                    app.conn.cursor = None;
+                    app.conn.scroll.scroll_to_top_of_item(0);
                 }
                 InputId::GroupSearch => app.group_search_query.clone_from(val),
                 InputId::GroupNew => app.new_group_name.clone_from(val),
@@ -469,13 +469,13 @@ fn on_input_event(
                     app.docker_search_query.clone_from(val);
                     app.docker_list_scroll.scroll_to_top_of_item(0);
                 }
-                InputId::ModalName => app.conn_modal.name.clone_from(val),
-                InputId::ModalHost => app.conn_modal.host.clone_from(val),
-                InputId::ModalPort => app.conn_modal.port.clone_from(val),
-                InputId::ModalUsername => app.conn_modal.username.clone_from(val),
-                InputId::ModalPassword => app.conn_modal.password.clone_from(val),
-                InputId::ModalPrivateKey => app.conn_modal.private_key.clone_from(val),
-                InputId::ModalNote => app.conn_modal.note.clone_from(val),
+                InputId::ModalName => app.conn.modal.name.clone_from(val),
+                InputId::ModalHost => app.conn.modal.host.clone_from(val),
+                InputId::ModalPort => app.conn.modal.port.clone_from(val),
+                InputId::ModalUsername => app.conn.modal.username.clone_from(val),
+                InputId::ModalPassword => app.conn.modal.password.clone_from(val),
+                InputId::ModalPrivateKey => app.conn.modal.private_key.clone_from(val),
+                InputId::ModalNote => app.conn.modal.note.clone_from(val),
                 InputId::SftpFilter => {
                     app.sftp.filter_query.clone_from(val);
                     app.sftp.scroll.scroll_to_top_of_item(0);
@@ -496,12 +496,12 @@ fn on_input_event(
                 InputId::SnippetCmd => app.snippet_cmd_draft.clone_from(val),
                 InputId::BatchCommand => app.batch_command.clone_from(val),
                 InputId::McpPort => app.mcp_port_draft.clone_from(val),
-                InputId::AiPrompt => app.ai_prompt.clone_from(val),
-                InputId::AiBaseUrl => app.ai_profile.base_url.clone_from(val),
-                InputId::AiModel => app.ai_profile.model.clone_from(val),
-                InputId::AiApiKey => app.ai_profile.api_key.clone_from(val),
-                InputId::KnowledgeTitle => app.ai_knowledge_title_draft.clone_from(val),
-                InputId::KnowledgeContent => app.ai_knowledge_content_draft.clone_from(val),
+                InputId::AiPrompt => app.ai.prompt.clone_from(val),
+                InputId::AiBaseUrl => app.ai.profile.base_url.clone_from(val),
+                InputId::AiModel => app.ai.profile.model.clone_from(val),
+                InputId::AiApiKey => app.ai.profile.api_key.clone_from(val),
+                InputId::KnowledgeTitle => app.ai.knowledge_title_draft.clone_from(val),
+                InputId::KnowledgeContent => app.ai.knowledge_content_draft.clone_from(val),
                 InputId::DbSql => app.set_active_db_sql(val.clone()),
                 InputId::DbNavSearch => app.db_ui.nav_search.clone_from(val),
                 InputId::DbTableFilter => app.set_active_db_table_where(val.clone()),
@@ -647,7 +647,7 @@ fn on_input_event(
             }
         }
         TextInputEvent::Escape => {
-            if app.conn_modal.open
+            if app.conn.modal.open
                 || app.db_ui.modal.open
                 || app.db_ui.create_db_modal.is_some()
                 || app.db_ui.drop_confirm_modal.is_some()
@@ -747,12 +747,12 @@ impl LiteConnectGpuiApp {
     }
 
     pub(crate) fn sync_conn_modal_inputs(&self, cx: &mut Context<Self>) {
-        let is_edit = self.conn_modal.editing_id.is_some();
-        self.set_input_value(InputId::ModalName, self.conn_modal.name.clone(), cx);
-        self.set_input_value(InputId::ModalHost, self.conn_modal.host.clone(), cx);
-        self.set_input_value(InputId::ModalPort, self.conn_modal.port.clone(), cx);
-        self.set_input_value(InputId::ModalUsername, self.conn_modal.username.clone(), cx);
-        self.set_input_value(InputId::ModalPassword, self.conn_modal.password.clone(), cx);
+        let is_edit = self.conn.modal.editing_id.is_some();
+        self.set_input_value(InputId::ModalName, self.conn.modal.name.clone(), cx);
+        self.set_input_value(InputId::ModalHost, self.conn.modal.host.clone(), cx);
+        self.set_input_value(InputId::ModalPort, self.conn.modal.port.clone(), cx);
+        self.set_input_value(InputId::ModalUsername, self.conn.modal.username.clone(), cx);
+        self.set_input_value(InputId::ModalPassword, self.conn.modal.password.clone(), cx);
         self.set_input_placeholder(
             InputId::ModalPassword,
             if is_edit {
@@ -764,10 +764,10 @@ impl LiteConnectGpuiApp {
         );
         self.set_input_value(
             InputId::ModalPrivateKey,
-            self.conn_modal.private_key.clone(),
+            self.conn.modal.private_key.clone(),
             cx,
         );
-        self.set_input_value(InputId::ModalNote, self.conn_modal.note.clone(), cx);
+        self.set_input_value(InputId::ModalNote, self.conn.modal.note.clone(), cx);
     }
 
     pub(crate) fn sync_db_modal_inputs(&self, cx: &mut Context<Self>) {

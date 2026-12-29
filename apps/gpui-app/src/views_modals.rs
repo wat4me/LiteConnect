@@ -92,7 +92,7 @@ impl LiteConnectGpuiApp {
 
     #[allow(clippy::too_many_lines)]
     pub(crate) fn render_connection_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let modal_title = if self.conn_modal.editing_id.is_some() {
+        let modal_title = if self.conn.modal.editing_id.is_some() {
             "编辑 SSH 连接"
         } else {
             "新建 SSH 连接"
@@ -138,7 +138,7 @@ impl LiteConnectGpuiApp {
                     .flex_wrap()
                     .items_center()
                     .gap(spx(5.0));
-                let none_sel = self.conn_modal.group_id.is_none();
+                let none_sel = self.conn.modal.group_id.is_none();
                 grp_row = grp_row.child(
                     div()
                         .id("modal-grp-none")
@@ -154,14 +154,14 @@ impl LiteConnectGpuiApp {
                             text_secondary()
                         })
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.conn_modal.group_id = None;
+                            this.conn.modal.group_id = None;
                             cx.notify();
                         }))
                         .child("未分组"),
                 );
                 for (gi, g) in self.groups.iter().enumerate() {
                     let gid = g.id.clone();
-                    let is_sel = self.conn_modal.group_id.as_deref() == Some(g.id.as_str());
+                    let is_sel = self.conn.modal.group_id.as_deref() == Some(g.id.as_str());
                     grp_row = grp_row.child(
                         div()
                             .id(("modal-grp", gi))
@@ -177,7 +177,7 @@ impl LiteConnectGpuiApp {
                                 text_secondary()
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.conn_modal.group_id = Some(gid.clone());
+                                this.conn.modal.group_id = Some(gid.clone());
                                 cx.notify();
                             }))
                             .child(g.name.clone()),
@@ -188,7 +188,7 @@ impl LiteConnectGpuiApp {
             .child({
                 let mut swatch_row = div().flex().flex_wrap().items_center().gap(spx(7.0));
                 for (ci, &(tag_id, tag_label, hex)) in COLOR_TAG_SWATCHES.iter().enumerate() {
-                    let is_sel = self.conn_modal.color_tag == tag_id;
+                    let is_sel = self.conn.modal.color_tag == tag_id;
                     swatch_row = swatch_row.child(
                         div()
                             .id(("modal-tag-color", ci))
@@ -204,7 +204,7 @@ impl LiteConnectGpuiApp {
                             .cursor_pointer()
                             .tooltip(crate::ui::make_tooltip(tag_label))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                tag_id.clone_into(&mut this.conn_modal.color_tag);
+                                tag_id.clone_into(&mut this.conn.modal.color_tag);
                                 cx.notify();
                             })),
                     );
@@ -212,8 +212,8 @@ impl LiteConnectGpuiApp {
                 crate::ui::form_field("颜色标签", swatch_row)
             })
             .child({
-                let x11_on = self.conn_modal.x11_forwarding;
-                let x11_disp = self.conn_modal.x11_display;
+                let x11_on = self.conn.modal.x11_forwarding;
+                let x11_disp = self.conn.modal.x11_display;
                 let mut x11_row = div().flex().flex_wrap().items_center().gap(spx(8.0)).child(
                     div()
                         .id("modal-x11-toggle")
@@ -231,18 +231,18 @@ impl LiteConnectGpuiApp {
                         .text_size(spx(11.5))
                         .text_color(if x11_on { accent() } else { text_secondary() })
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.conn_modal.x11_forwarding = !this.conn_modal.x11_forwarding;
+                            this.conn.modal.x11_forwarding = !this.conn.modal.x11_forwarding;
                             cx.notify();
                         }))
                         .child(if x11_on { "已开启" } else { "未开启" }),
                 );
                 if x11_on {
-                    let is_auto = self.conn_modal.x11_mode == lc_protocol::X11Mode::Auto;
+                    let is_auto = self.conn.modal.x11_mode == lc_protocol::X11Mode::Auto;
                     for (mode, label) in [
                         (lc_protocol::X11Mode::Auto, "自动 (内置)"),
                         (lc_protocol::X11Mode::Custom, "手动"),
                     ] {
-                        let sel = self.conn_modal.x11_mode == mode;
+                        let sel = self.conn.modal.x11_mode == mode;
                         x11_row = x11_row.child(
                             div()
                                 .id(gpui::SharedString::from(format!("modal-x11-mode-{label}")))
@@ -254,7 +254,7 @@ impl LiteConnectGpuiApp {
                                 .bg(if sel { accent() } else { bg_tertiary() })
                                 .text_color(if sel { accent_text() } else { text_secondary() })
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.conn_modal.x11_mode = mode;
+                                    this.conn.modal.x11_mode = mode;
                                     cx.notify();
                                 }))
                                 .child(label),
@@ -274,7 +274,7 @@ impl LiteConnectGpuiApp {
                                     .bg(if sel { accent() } else { bg_tertiary() })
                                     .text_color(if sel { accent_text() } else { text_secondary() })
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.conn_modal.x11_display = disp;
+                                        this.conn.modal.x11_display = disp;
                                         cx.notify();
                                     }))
                                     .child(format!(":{disp}")),
@@ -294,25 +294,25 @@ impl LiteConnectGpuiApp {
                         crate::ui::Button::new("modal-test-conn", "测试连接")
                             .icon("icons/connection-test.svg")
                             .on_click(cx.listener(|this, _, _, cx| {
-                                let host = this.conn_modal.host.trim().to_owned();
-                                let user = this.conn_modal.username.trim().to_owned();
-                                let port = this.conn_modal.port.trim().parse::<u16>().unwrap_or(22);
+                                let host = this.conn.modal.host.trim().to_owned();
+                                let user = this.conn.modal.username.trim().to_owned();
+                                let port = this.conn.modal.port.trim().parse::<u16>().unwrap_or(22);
                                 if host.is_empty() || user.is_empty() {
                                     "请先填写主机和用户名".clone_into(&mut this.status_line);
                                 } else {
-                                    let label = if this.conn_modal.name.trim().is_empty() {
+                                    let label = if this.conn.modal.name.trim().is_empty() {
                                         format!("{user}@{host}")
                                     } else {
-                                        this.conn_modal.name.trim().to_owned()
+                                        this.conn.modal.name.trim().to_owned()
                                     };
-                                    let pk = this.conn_modal.private_key.trim();
+                                    let pk = this.conn.modal.private_key.trim();
                                     let req = SshConnectRequest {
-                                        connection_id: this.conn_modal.editing_id.clone(),
+                                        connection_id: this.conn.modal.editing_id.clone(),
                                         host,
                                         port,
                                         username: user,
-                                        password: (!this.conn_modal.password.is_empty())
-                                            .then(|| this.conn_modal.password.clone()),
+                                        password: (!this.conn.modal.password.is_empty())
+                                            .then(|| this.conn.modal.password.clone()),
                                         private_key: (!pk.is_empty()).then(|| pk.to_owned()),
                                         passphrase: None,
                                         cols: 80,

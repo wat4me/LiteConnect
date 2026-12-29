@@ -969,7 +969,7 @@ impl LiteConnectGpuiApp {
     ) -> impl IntoElement + use<> {
         let sidebar = self.render_ai_workspace_sidebar(cx);
         let header = self.render_ai_workspace_header(cx);
-        let host_picker_card = self.ai_host_picker_open.then(|| {
+        let host_picker_card = self.ai.host_picker_open.then(|| {
             div()
                 .p(spx(12.0))
                 .rounded(spx(10.0))
@@ -981,20 +981,21 @@ impl LiteConnectGpuiApp {
                 .into_any_element()
         });
         let config_card = self
-            .ai_show_config
+            .ai
+            .show_config
             .then(|| self.render_ai_config_panel(cx).into_any_element());
 
-        let total_msgs = self.ai_messages.len();
-        if self.ai_ws_list.item_count() != total_msgs {
-            self.ai_ws_list.reset(total_msgs);
+        let total_msgs = self.ai.messages.len();
+        if self.ai.ws_list.item_count() != total_msgs {
+            self.ai.ws_list.reset(total_msgs);
             if total_msgs > 0 {
-                self.ai_ws_list.set_follow_mode(gpui::FollowMode::Tail);
-                self.ai_ws_list.scroll_to_end();
+                self.ai.ws_list.set_follow_mode(gpui::FollowMode::Tail);
+                self.ai.ws_list.scroll_to_end();
             }
         }
 
         let scroll_btn =
-            self.render_ai_scroll_to_bottom("ai-ws-scroll-bottom", self.ai_ws_list.clone(), cx);
+            self.render_ai_scroll_to_bottom("ai-ws-scroll-bottom", self.ai.ws_list.clone(), cx);
         let float_bottom = if scroll_btn.is_some() { 52.0 } else { 14.0 };
         let msg_area = if total_msgs == 0 {
             div()
@@ -1029,12 +1030,12 @@ impl LiteConnectGpuiApp {
                 )
         } else {
             let ws_list = gpui::list(
-                self.ai_ws_list.clone(),
+                self.ai.ws_list.clone(),
                 cx.processor(|this, idx, _window, cx| {
-                    let Some(msg) = this.ai_messages.get(idx) else {
+                    let Some(msg) = this.ai.messages.get(idx) else {
                         return div().into_any_element();
                     };
-                    let is_last = idx + 1 == this.ai_messages.len();
+                    let is_last = idx + 1 == this.ai.messages.len();
                     div()
                         .w_full()
                         .child(
@@ -1062,7 +1063,7 @@ impl LiteConnectGpuiApp {
                 .child(ws_list)
                 .child(crate::ui::list_vertical_scrollbar(
                     "ai-ws-messages-sb",
-                    self.ai_ws_list.clone(),
+                    self.ai.ws_list.clone(),
                 ))
                 .when_some(scroll_btn, gpui::ParentElement::child)
                 .when_some(
@@ -1105,16 +1106,16 @@ impl LiteConnectGpuiApp {
                         .on_mouse_down(
                             gpui::MouseButton::Left,
                             cx.listener(|this, _, _, cx| {
-                                this.ai_host_picker_open = false;
-                                this.ai_show_config = false;
+                                this.ai.host_picker_open = false;
+                                this.ai.show_config = false;
                                 cx.notify();
                             }),
                         )
                         .on_mouse_down(
                             gpui::MouseButton::Right,
                             cx.listener(|this, _, _, cx| {
-                                this.ai_host_picker_open = false;
-                                this.ai_show_config = false;
+                                this.ai.host_picker_open = false;
+                                this.ai.show_config = false;
                                 cx.notify();
                             }),
                         ),
@@ -1152,8 +1153,8 @@ impl LiteConnectGpuiApp {
 
     #[allow(clippy::too_many_lines)]
     fn render_ai_workspace_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let active_count = self.ai_threads.iter().filter(|t| !t.archived).count();
-        let archived_count = self.ai_threads.iter().filter(|t| t.archived).count();
+        let active_count = self.ai.threads.iter().filter(|t| !t.archived).count();
+        let archived_count = self.ai.threads.iter().filter(|t| t.archived).count();
 
         let back_link = div()
             .id("ai-ws-back-connections")
@@ -1172,7 +1173,7 @@ impl LiteConnectGpuiApp {
                     .text_color(text_primary())
             })
             .on_click(cx.listener(|this, _, _, cx| {
-                this.ai_workspace_active = false;
+                this.ai.workspace_active = false;
                 this.home_active = true;
                 cx.notify();
             }))
@@ -1207,7 +1208,7 @@ impl LiteConnectGpuiApp {
             .text_color(text_primary())
             .on_click(cx.listener(|this, _, window, cx| {
                 this.new_ai_thread();
-                this.ai_confirm_exec_key = None;
+                this.ai.confirm_exec_key = None;
                 this.focus_input(InputId::AiPrompt, window, cx);
                 cx.notify();
             }))
@@ -1220,10 +1221,10 @@ impl LiteConnectGpuiApp {
             .child("新建对话");
 
         // Currently active session card under "已打开会话"
-        let active_thread = self
-            .ai_threads
-            .iter()
-            .find(|t| t.scope_id == self.ai_active_scope_id && t.id == self.ai_active_thread_id);
+        let active_thread =
+            self.ai.threads.iter().find(|t| {
+                t.scope_id == self.ai.active_scope_id && t.id == self.ai.active_thread_id
+            });
         let active_card = active_thread.map(|t| {
             let live_any = t.connection_ids.iter().any(|cid| {
                 self.sessions
@@ -1315,7 +1316,7 @@ impl LiteConnectGpuiApp {
                 div()
                     .text_size(spx(11.0))
                     .text_color(gpui::Hsla::from(text_secondary()).alpha(0.85))
-                    .child(if self.ai_show_archived {
+                    .child(if self.ai.show_archived {
                         format!("已归档 {archived_count}")
                     } else {
                         format!("历史会话 {active_count}")
@@ -1330,16 +1331,16 @@ impl LiteConnectGpuiApp {
                     .rounded(spx(4.0))
                     .hover(|s| s.bg(bg_hover()).text_color(text_primary()))
                     .text_size(spx(11.0))
-                    .text_color(if self.ai_show_archived {
+                    .text_color(if self.ai.show_archived {
                         accent()
                     } else {
                         text_secondary()
                     })
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.ai_show_archived = !this.ai_show_archived;
+                        this.ai.show_archived = !this.ai.show_archived;
                         cx.notify();
                     }))
-                    .child(if self.ai_show_archived {
+                    .child(if self.ai.show_archived {
                         "返回列表"
                     } else {
                         "已归档"
@@ -1347,16 +1348,17 @@ impl LiteConnectGpuiApp {
             );
 
         let filtered_threads: Vec<(usize, &AiThreadSummary)> = self
-            .ai_threads
+            .ai
+            .threads
             .iter()
             .enumerate()
-            .filter(|(_, t)| t.archived == self.ai_show_archived)
+            .filter(|(_, t)| t.archived == self.ai.show_archived)
             .collect();
         let total_filtered = filtered_threads.len();
 
         let mut thread_rows = div()
             .id("ai-ws-threads-scroll")
-            .track_scroll(&self.ai_threads_scroll)
+            .track_scroll(&self.ai.threads_scroll)
             .flex()
             .flex_col()
             .flex_1()
@@ -1369,7 +1371,7 @@ impl LiteConnectGpuiApp {
 
         let mut last_date_label = String::new();
         let mut shown = 0usize;
-        for (idx, thread) in filtered_threads.into_iter().take(self.ai_history_limit) {
+        for (idx, thread) in filtered_threads.into_iter().take(self.ai.history_limit) {
             shown += 1;
             let day_label = if thread.pinned {
                 "已置顶".to_owned()
@@ -1397,14 +1399,14 @@ impl LiteConnectGpuiApp {
                     .py(spx(16.0))
                     .text_size(spx(11.5))
                     .text_color(text_secondary())
-                    .child(if self.ai_show_archived {
+                    .child(if self.ai.show_archived {
                         "暂无已归档对话"
                     } else {
                         "暂无对话记录"
                     }),
             );
-        } else if total_filtered > self.ai_history_limit || self.ai_history_limit > 20 {
-            let remaining = total_filtered.saturating_sub(self.ai_history_limit);
+        } else if total_filtered > self.ai.history_limit || self.ai.history_limit > 20 {
+            let remaining = total_filtered.saturating_sub(self.ai.history_limit);
             let mut pager = div()
                 .flex()
                 .items_center()
@@ -1427,13 +1429,13 @@ impl LiteConnectGpuiApp {
                         .text_size(spx(11.0))
                         .text_color(text_secondary())
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.ai_history_limit += 20;
+                            this.ai.history_limit += 20;
                             cx.notify();
                         }))
                         .child(format!("展开更多（剩余 {remaining}）")),
                 );
             }
-            if self.ai_history_limit > 20 && total_filtered > 20 {
+            if self.ai.history_limit > 20 && total_filtered > 20 {
                 pager = pager.child(
                     div()
                         .id("ai-ws-threads-collapse")
@@ -1445,8 +1447,8 @@ impl LiteConnectGpuiApp {
                         .text_size(spx(11.0))
                         .text_color(text_secondary())
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.ai_history_limit = 20;
-                            this.ai_threads_scroll.scroll_to_top_of_item(0);
+                            this.ai.history_limit = 20;
+                            this.ai.threads_scroll.scroll_to_top_of_item(0);
                             cx.notify();
                         }))
                         .child("收起"),
@@ -1464,7 +1466,7 @@ impl LiteConnectGpuiApp {
             .child(thread_rows)
             .child(crate::ui::vertical_scrollbar(
                 "ai-ws-threads-sb",
-                self.ai_threads_scroll.clone(),
+                self.ai.threads_scroll.clone(),
             ));
 
         let manage_models_footer = div()
@@ -1487,10 +1489,10 @@ impl LiteConnectGpuiApp {
                     .text_size(spx(12.0))
                     .text_color(text_secondary())
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.ai_show_config = !this.ai_show_config;
-                        if this.ai_show_config {
-                            this.ai_show_model_picker = false;
-                            this.ai_host_picker_open = false;
+                        this.ai.show_config = !this.ai.show_config;
+                        if this.ai.show_config {
+                            this.ai.show_model_picker = false;
+                            this.ai.host_picker_open = false;
                         }
                         cx.notify();
                     }))
@@ -1536,7 +1538,7 @@ impl LiteConnectGpuiApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let is_active =
-            thread.scope_id == self.ai_active_scope_id && thread.id == self.ai_active_thread_id;
+            thread.scope_id == self.ai.active_scope_id && thread.id == self.ai.active_thread_id;
         let sw_scope = thread.scope_id.clone();
         let sw_id = thread.id.clone();
         let pin_scope = thread.scope_id.clone();
@@ -1571,7 +1573,7 @@ impl LiteConnectGpuiApp {
             })
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.switch_ai_thread(sw_scope.clone(), sw_id.clone());
-                this.ai_confirm_exec_key = None;
+                this.ai.confirm_exec_key = None;
                 cx.notify();
             }))
             .child(
@@ -1690,7 +1692,7 @@ impl LiteConnectGpuiApp {
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             cx.stop_propagation();
                                             this.delete_ai_thread(&del_scope, &del_id);
-                                            this.ai_confirm_exec_key = None;
+                                            this.ai.confirm_exec_key = None;
                                             cx.notify();
                                         }))
                                         .child("×"),
@@ -1725,7 +1727,7 @@ impl LiteConnectGpuiApp {
 
     #[allow(clippy::too_many_lines)]
     fn render_ai_ws_hosts_section(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let host_count = self.ai_workspace_hosts.len();
+        let host_count = self.ai.workspace_hosts.len();
         let header = div()
             .flex()
             .items_center()
@@ -1753,26 +1755,26 @@ impl LiteConnectGpuiApp {
                     .py(px(2.0))
                     .rounded(spx(5.0))
                     .cursor_pointer()
-                    .when(self.ai_host_picker_open, |d| d.bg(bg_active_pill()))
+                    .when(self.ai.host_picker_open, |d| d.bg(bg_active_pill()))
                     .hover(|s| s.bg(bg_hover()))
                     .text_size(spx(11.0))
-                    .text_color(if self.ai_host_picker_open {
+                    .text_color(if self.ai.host_picker_open {
                         accent()
                     } else {
                         text_secondary()
                     })
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.ai_host_picker_open = !this.ai_host_picker_open;
+                        this.ai.host_picker_open = !this.ai.host_picker_open;
                         cx.notify();
                     }))
-                    .child(if self.ai_host_picker_open {
+                    .child(if self.ai.host_picker_open {
                         "完成"
                     } else {
                         "选择主机"
                     }),
             );
 
-        let picker = self.ai_host_picker_open.then(|| {
+        let picker = self.ai.host_picker_open.then(|| {
             let mut list = div()
                 .id("ai-ws-host-picker-scroll")
                 .flex()
@@ -1798,7 +1800,7 @@ impl LiteConnectGpuiApp {
             } else {
                 for (ci, conn) in self.connections.iter().enumerate() {
                     let cid = conn.profile.id.clone();
-                    let checked = self.ai_workspace_hosts.iter().any(|id| id == &cid);
+                    let checked = self.ai.workspace_hosts.iter().any(|id| id == &cid);
                     list = list.child(
                         div()
                             .id(("ai-ws-pick-conn", ci))
@@ -1874,7 +1876,7 @@ impl LiteConnectGpuiApp {
             .overflow_y_scroll();
 
         let mut rendered_any = false;
-        for (hi, cid) in self.ai_workspace_hosts.iter().enumerate() {
+        for (hi, cid) in self.ai.workspace_hosts.iter().enumerate() {
             let Some(conn) = self.connections.iter().find(|c| &c.profile.id == cid) else {
                 continue;
             };
@@ -1980,7 +1982,7 @@ impl LiteConnectGpuiApp {
             );
         }
 
-        if !rendered_any && !self.ai_host_picker_open {
+        if !rendered_any && !self.ai.host_picker_open {
             attached = attached.child(
                 div()
                     .px(spx(4.0))
@@ -2002,20 +2004,22 @@ impl LiteConnectGpuiApp {
     #[allow(clippy::too_many_lines)]
     fn render_ai_workspace_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let title = self
-            .ai_threads
+            .ai
+            .threads
             .iter()
-            .find(|t| t.scope_id == self.ai_active_scope_id && t.id == self.ai_active_thread_id)
+            .find(|t| t.scope_id == self.ai.active_scope_id && t.id == self.ai.active_thread_id)
             .map(|t| t.title.trim())
             .filter(|t| !t.is_empty())
             .unwrap_or("新对话")
             .to_owned();
 
-        let total_hosts = self.ai_workspace_hosts.len();
+        let total_hosts = self.ai.workspace_hosts.len();
         let live_hosts = self
-            .ai_workspace_hosts
+            .ai
+            .workspace_hosts
             .iter()
             .filter(|cid| {
-                self.ai_connected_hosts.get(*cid).copied().unwrap_or(false)
+                self.ai.connected_hosts.get(*cid).copied().unwrap_or(false)
                     || self
                         .sessions
                         .iter()
@@ -2025,7 +2029,7 @@ impl LiteConnectGpuiApp {
         let host_pill_label = if total_hosts == 0 {
             "选择主机".to_owned()
         } else if total_hosts == 1 {
-            let name = self.ai_workspace_hosts.first().and_then(|cid| {
+            let name = self.ai.workspace_hosts.first().and_then(|cid| {
                 self.connections
                     .iter()
                     .find(|c| &c.profile.id == cid)
@@ -2043,7 +2047,7 @@ impl LiteConnectGpuiApp {
         } else {
             format!("已连接 {live_hosts}/{total_hosts}")
         };
-        let first_host_id = self.ai_workspace_hosts.first().cloned();
+        let first_host_id = self.ai.workspace_hosts.first().cloned();
 
         div()
             .flex()
@@ -2080,7 +2084,7 @@ impl LiteConnectGpuiApp {
                             .h(spx(24.0))
                             .px(spx(8.0))
                             .rounded(spx(6.0))
-                            .bg(if self.ai_host_picker_open {
+                            .bg(if self.ai.host_picker_open {
                                 bg_active_pill()
                             } else {
                                 bg_tertiary()
@@ -2096,10 +2100,10 @@ impl LiteConnectGpuiApp {
                                 text_secondary()
                             })
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.ai_host_picker_open = !this.ai_host_picker_open;
-                                if this.ai_host_picker_open {
-                                    this.ai_show_config = false;
-                                    this.ai_show_model_picker = false;
+                                this.ai.host_picker_open = !this.ai.host_picker_open;
+                                if this.ai.host_picker_open {
+                                    this.ai.show_config = false;
+                                    this.ai.show_model_picker = false;
                                 }
                                 cx.notify();
                             }))
@@ -2160,9 +2164,9 @@ impl LiteConnectGpuiApp {
                         )
                         .tooltip(crate::ui::make_tooltip("清空当前对话"))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.ai_messages.clear();
+                            this.ai.messages.clear();
                             this.sync_ai_lists_reset(false);
-                            this.ai_confirm_exec_key = None;
+                            this.ai.confirm_exec_key = None;
                             this.persist_ai_history();
                             "已清空当前对话".clone_into(&mut this.status_line);
                             cx.notify();
@@ -2346,7 +2350,7 @@ impl LiteConnectGpuiApp {
                 .text_color(text_secondary())
                 .hover(|s| s.text_color(text_primary()))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(m) = this.ai_messages.get_mut(msg_idx)
+                    if let Some(m) = this.ai.messages.get_mut(msg_idx)
                         && !m.expanded_segments.remove(&seg_idx)
                     {
                         m.expanded_segments.insert(seg_idx);
@@ -2435,7 +2439,7 @@ impl LiteConnectGpuiApp {
                 })
                 .hover(|s| s.text_color(text_primary()))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(m) = this.ai_messages.get_mut(msg_idx)
+                    if let Some(m) = this.ai.messages.get_mut(msg_idx)
                         && !m.expanded_segments.remove(&group_key)
                     {
                         m.expanded_segments.insert(group_key);
@@ -2486,7 +2490,7 @@ impl LiteConnectGpuiApp {
                                 .text_color(text_secondary())
                                 .hover(|s| s.bg(bg_hover()).text_color(text_primary()))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(m) = this.ai_messages.get_mut(msg_idx)
+                                    if let Some(m) = this.ai.messages.get_mut(msg_idx)
                                         && !m.expanded_steps.remove(&step_key)
                                     {
                                         m.expanded_steps.insert(step_key);
@@ -2575,7 +2579,7 @@ impl LiteConnectGpuiApp {
                                     .cursor_pointer()
                                     .hover(|s| s.bg(bg_hover()))
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        if let Some(m) = this.ai_messages.get_mut(msg_idx)
+                                        if let Some(m) = this.ai.messages.get_mut(msg_idx)
                                             && !m.expanded_steps.remove(&step_key)
                                         {
                                             m.expanded_steps.insert(step_key);
@@ -2711,7 +2715,7 @@ impl LiteConnectGpuiApp {
                 .filter(|&t| t > 0)
                 .map(|t| (t, u.input_tokens, u.output_tokens))
         });
-        let popover_open = self.ai_usage_popover_msg == Some(idx);
+        let popover_open = self.ai.usage_popover_msg == Some(idx);
 
         div()
             .flex()
@@ -2739,10 +2743,10 @@ impl LiteConnectGpuiApp {
                                 .text_size(spx(10.5))
                                 .text_color(gpui::Hsla::from(text_secondary()).alpha(0.85))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    if this.ai_usage_popover_msg == Some(idx) {
-                                        this.ai_usage_popover_msg = None;
+                                    if this.ai.usage_popover_msg == Some(idx) {
+                                        this.ai.usage_popover_msg = None;
                                     } else {
-                                        this.ai_usage_popover_msg = Some(idx);
+                                        this.ai.usage_popover_msg = Some(idx);
                                     }
                                     cx.notify();
                                 }))
@@ -2842,7 +2846,7 @@ impl LiteConnectGpuiApp {
                             cx.notify();
                         })),
                     )
-                    .when(is_last && self.ai_active_request_id.is_none(), |d| {
+                    .when(is_last && self.ai.active_request_id.is_none(), |d| {
                         d.child(
                             icon_btn(
                                 ("ai-ws-msg-regen", idx),
@@ -2870,8 +2874,8 @@ impl LiteConnectGpuiApp {
                         )
                         .tooltip(crate::ui::make_tooltip("删除此消息"))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if idx < this.ai_messages.len() {
-                                this.ai_messages.remove(idx);
+                            if idx < this.ai.messages.len() {
+                                this.ai.messages.remove(idx);
                                 this.sync_ai_lists_splice(idx..idx + 1, 0, false);
                                 this.persist_ai_history();
                             }
@@ -2889,7 +2893,8 @@ impl LiteConnectGpuiApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let sel_range = self
-            .ai_text_selection
+            .ai
+            .text_selection
             .as_ref()
             .filter(|s| s.block_key == block_key)
             .and_then(crate::app::AiTextSelection::range);
@@ -2921,7 +2926,7 @@ impl LiteConnectGpuiApp {
                     } else {
                         (ix, ix, true)
                     };
-                    this.ai_text_selection = Some(crate::app::AiTextSelection {
+                    this.ai.text_selection = Some(crate::app::AiTextSelection {
                         block_key,
                         text: text_down.clone(),
                         anchor,
@@ -2934,7 +2939,7 @@ impl LiteConnectGpuiApp {
                 }),
             )
             .on_mouse_move(cx.listener(move |this, ev: &gpui::MouseMoveEvent, _, cx| {
-                let Some(sel) = this.ai_text_selection.as_mut() else {
+                let Some(sel) = this.ai.text_selection.as_mut() else {
                     return;
                 };
                 if sel.block_key != block_key || !sel.dragging {
@@ -2956,7 +2961,7 @@ impl LiteConnectGpuiApp {
             .on_mouse_up(
                 gpui::MouseButton::Left,
                 cx.listener(move |this, _, _, _| {
-                    if let Some(sel) = this.ai_text_selection.as_mut()
+                    if let Some(sel) = this.ai.text_selection.as_mut()
                         && sel.block_key == block_key
                     {
                         sel.dragging = false;
@@ -2966,7 +2971,7 @@ impl LiteConnectGpuiApp {
             .on_mouse_up_out(
                 gpui::MouseButton::Left,
                 cx.listener(move |this, _, _, _| {
-                    if let Some(sel) = this.ai_text_selection.as_mut()
+                    if let Some(sel) = this.ai.text_selection.as_mut()
                         && sel.block_key == block_key
                     {
                         sel.dragging = false;
@@ -2977,7 +2982,8 @@ impl LiteConnectGpuiApp {
                 gpui::MouseButton::Right,
                 cx.listener(move |this, _, _, cx| {
                     if let Some(sel_text) = this
-                        .ai_text_selection
+                        .ai
+                        .text_selection
                         .as_ref()
                         .filter(|s| s.block_key == block_key)
                         .and_then(crate::app::AiTextSelection::selected_text)
@@ -3179,15 +3185,15 @@ impl LiteConnectGpuiApp {
         compact: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let is_streaming = self.ai_active_request_id.is_some();
-        let has_prompt = !self.ai_prompt.trim().is_empty();
+        let is_streaming = self.ai.active_request_id.is_some();
+        let has_prompt = !self.ai.prompt.trim().is_empty();
         let kb_hosts = self.current_ai_host_ids();
         let has_kb = !kb_hosts.is_empty();
-        let kb_count = self.ai_knowledge_total_count;
-        let kb_mode = self.ai_knowledge_mode;
-        let can_distill = !is_streaming && !self.ai_messages.is_empty();
+        let kb_count = self.ai.knowledge_total_count;
+        let kb_mode = self.ai.knowledge_mode;
+        let can_distill = !is_streaming && !self.ai.messages.is_empty();
         let (ctx_used, ctx_window, ctx_pct) =
-            estimate_context_usage(&self.ai_messages, &self.ai_profile.model);
+            estimate_context_usage(&self.ai.messages, &self.ai.profile.model);
         let ctx_ring_pct = (ctx_pct.round().clamp(0.0, 100.0)) as u32;
 
         div()
@@ -3356,7 +3362,7 @@ impl LiteConnectGpuiApp {
                             })
                             .cursor_pointer()
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                if this.ai_active_request_id.is_some() {
+                                if this.ai.active_request_id.is_some() {
                                     this.abort_active_ai_request();
                                 } else {
                                     this.submit_ai_prompt();
@@ -3382,7 +3388,7 @@ impl LiteConnectGpuiApp {
                             ),
                     ),
             )
-            .when(self.ai_show_model_picker, |d| {
+            .when(self.ai.show_model_picker, |d| {
                 d.child(gpui::deferred(
                     div()
                         .absolute()
@@ -3463,7 +3469,7 @@ impl LiteConnectGpuiApp {
         compact: bool,
         cx: &mut Context<Self>,
     ) -> crate::ui::Dropdown {
-        let current = self.ai_tool_permission;
+        let current = self.ai.tool_permission;
         let trigger_label = match current {
             AiToolPermission::AutoExec => {
                 if compact {
@@ -3501,7 +3507,7 @@ impl LiteConnectGpuiApp {
                 .description("允许 AI 自动执行运维与查询工具，明确高危操作仍会拦截或确认")
                 .selected(current == AiToolPermission::AutoExec)
                 .on_select(cx.listener(|this, _, _, cx| {
-                    this.ai_tool_permission = AiToolPermission::AutoExec;
+                    this.ai.tool_permission = AiToolPermission::AutoExec;
                     cx.notify();
                 })),
         )
@@ -3511,7 +3517,7 @@ impl LiteConnectGpuiApp {
                 .accent_color(accent())
                 .selected(current == AiToolPermission::ReadOnly)
                 .on_select(cx.listener(|this, _, _, cx| {
-                    this.ai_tool_permission = AiToolPermission::ReadOnly;
+                    this.ai.tool_permission = AiToolPermission::ReadOnly;
                     cx.notify();
                 })),
         )
@@ -3570,10 +3576,10 @@ impl LiteConnectGpuiApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let host_ids = self.current_ai_host_ids();
-        let active_host = self.ai_knowledge_host_id.as_deref();
-        let mode = self.ai_knowledge_mode;
-        let selected_id = self.ai_knowledge_selected_id.as_deref();
-        let always = self.ai_knowledge_always_include;
+        let active_host = self.ai.knowledge_host_id.as_deref();
+        let mode = self.ai.knowledge_mode;
+        let selected_id = self.ai.knowledge_selected_id.as_deref();
+        let always = self.ai.knowledge_always_include;
         let has_selected = selected_id.is_some();
 
         let mut host_tabs = div().flex().flex_wrap().gap(spx(4.0));
@@ -3602,7 +3608,7 @@ impl LiteConnectGpuiApp {
                         d.bg(bg_tertiary()).text_color(text_secondary())
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.ai_knowledge_host_id = Some(cid_click.clone());
+                        this.ai.knowledge_host_id = Some(cid_click.clone());
                         this.refresh_ai_knowledge();
                         this.new_ai_knowledge_doc(cx);
                         cx.notify();
@@ -3613,7 +3619,7 @@ impl LiteConnectGpuiApp {
 
         let mut doc_list = div()
             .id("kb-docs-scroll")
-            .track_scroll(&self.ai_knowledge_list_scroll)
+            .track_scroll(&self.ai.knowledge_list_scroll)
             .flex()
             .flex_col()
             .flex_1()
@@ -3621,7 +3627,7 @@ impl LiteConnectGpuiApp {
             .gap(spx(4.0))
             .overflow_y_scroll();
 
-        if self.ai_knowledge_docs.is_empty() {
+        if self.ai.knowledge_docs.is_empty() {
             doc_list = doc_list.child(
                 div()
                     .py(spx(24.0))
@@ -3630,7 +3636,7 @@ impl LiteConnectGpuiApp {
                     .child("暂无知识文档，点击上方新建或用「提炼对话知识」自动生成。"),
             );
         } else {
-            for (di, doc) in self.ai_knowledge_docs.iter().enumerate() {
+            for (di, doc) in self.ai.knowledge_docs.iter().enumerate() {
                 let is_sel = selected_id == Some(doc.id.as_str());
                 let doc_id = doc.id.clone();
                 doc_list = doc_list.child(
@@ -3687,13 +3693,14 @@ impl LiteConnectGpuiApp {
         }
 
         let selected_doc_pair = selected_id.and_then(|id| {
-            self.ai_knowledge_docs
+            self.ai
+                .knowledge_docs
                 .iter()
                 .enumerate()
                 .find(|(_, d)| d.id == id)
         });
-        let editing = self.ai_knowledge_editing || selected_doc_pair.is_none();
-        let history_open = self.ai_knowledge_history_open;
+        let editing = self.ai.knowledge_editing || selected_doc_pair.is_none();
+        let history_open = self.ai.knowledge_history_open;
 
         let card = div()
             .id("ai-knowledge-modal-card")
@@ -3764,7 +3771,7 @@ impl LiteConnectGpuiApp {
                                 .tooltip(crate::ui::make_tooltip("刷新"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.refresh_ai_knowledge();
-                                    if let Some(id) = this.ai_knowledge_selected_id.clone() {
+                                    if let Some(id) = this.ai.knowledge_selected_id.clone() {
                                         this.select_ai_knowledge_doc(&id, cx);
                                     }
                                     cx.notify();
@@ -3781,7 +3788,7 @@ impl LiteConnectGpuiApp {
                                 )
                                 .tooltip(crate::ui::make_tooltip("关闭"))
                                 .on_click(cx.listener(|this, _, window, cx| {
-                                    this.ai_knowledge_open = false;
+                                    this.ai.knowledge_open = false;
                                     this.blur_inputs(window, cx);
                                     cx.notify();
                                 })),
@@ -3875,9 +3882,9 @@ impl LiteConnectGpuiApp {
                                                             .to_owned();
                                                         let _ = entity.update(cx, |app, cx| {
                                                             app.new_ai_knowledge_doc(cx);
-                                                            app.ai_knowledge_title_draft =
+                                                            app.ai.knowledge_title_draft =
                                                                 file_name.clone();
-                                                            app.ai_knowledge_content_draft =
+                                                            app.ai.knowledge_content_draft =
                                                                 content.clone();
                                                             app.set_input_value(
                                                                 InputId::KnowledgeTitle,
@@ -3911,7 +3918,7 @@ impl LiteConnectGpuiApp {
                                     .child(doc_list)
                                     .child(crate::ui::vertical_scrollbar(
                                         "kb-docs-sb",
-                                        self.ai_knowledge_list_scroll.clone(),
+                                        self.ai.knowledge_list_scroll.clone(),
                                     )),
                             ),
                     )
@@ -3953,7 +3960,7 @@ impl LiteConnectGpuiApp {
                                                         .text_size(spx(11.5))
                                                         .on_click(cx.listener(
                                                             |this, _, window, cx| {
-                                                                this.ai_knowledge_editing = true;
+                                                                this.ai.knowledge_editing = true;
                                                                 this.focus_input(
                                                                     InputId::KnowledgeContent,
                                                                     window,
@@ -4060,7 +4067,7 @@ impl LiteConnectGpuiApp {
                                 .child({
                                     let mut preview = div()
                                         .id("kb-preview-scroll")
-                                        .track_scroll(&self.ai_knowledge_preview_scroll)
+                                        .track_scroll(&self.ai.knowledge_preview_scroll)
                                         .flex()
                                         .flex_col()
                                         .flex_1()
@@ -4112,8 +4119,8 @@ impl LiteConnectGpuiApp {
                                                     .text_color(text_secondary())
                                                     .hover(|s| s.text_color(text_primary()))
                                                     .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.ai_knowledge_history_open =
-                                                            !this.ai_knowledge_history_open;
+                                                        this.ai.knowledge_history_open =
+                                                            !this.ai.knowledge_history_open;
                                                         cx.notify();
                                                     }))
                                                     .child(
@@ -4207,7 +4214,7 @@ impl LiteConnectGpuiApp {
                                         .child(preview)
                                         .child(crate::ui::vertical_scrollbar(
                                             "kb-preview-sb",
-                                            self.ai_knowledge_preview_scroll.clone(),
+                                            self.ai.knowledge_preview_scroll.clone(),
                                         ))
                                 });
                         } else {
@@ -4241,8 +4248,8 @@ impl LiteConnectGpuiApp {
                                                     text_secondary()
                                                 })
                                                 .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.ai_knowledge_always_include =
-                                                        !this.ai_knowledge_always_include;
+                                                    this.ai.knowledge_always_include =
+                                                        !this.ai.knowledge_always_include;
                                                     cx.notify();
                                                 }))
                                                 .child(if always {
@@ -4265,7 +4272,7 @@ impl LiteConnectGpuiApp {
                                                             .on_click(cx.listener(
                                                                 |this, _, _, cx| {
                                                                     if let Some(id) = this
-                                                                        .ai_knowledge_selected_id
+                                                                        .ai.knowledge_selected_id
                                                                         .clone()
                                                                     {
                                                                         this.select_ai_knowledge_doc(
@@ -4273,7 +4280,7 @@ impl LiteConnectGpuiApp {
                                                                             cx,
                                                                         );
                                                                     } else {
-                                                                        this.ai_knowledge_editing =
+                                                                        this.ai.knowledge_editing =
                                                                             false;
                                                                     }
                                                                     cx.notify();
@@ -4337,7 +4344,8 @@ impl LiteConnectGpuiApp {
 
     fn render_ai_workspace_empty(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let host_count = self
-            .ai_workspace_hosts
+            .ai
+            .workspace_hosts
             .iter()
             .filter(|cid| self.connections.iter().any(|c| &c.profile.id == *cid))
             .count();
@@ -4416,7 +4424,8 @@ impl LiteConnectGpuiApp {
             .and_then(|i| self.sessions.get(i))
             .map(|s| s.session_id.as_str());
         let mut jobs: Vec<&lc_mcp::McpJobSummary> = self
-            .ai_bg_jobs
+            .ai
+            .bg_jobs
             .iter()
             .filter(|j| {
                 if let Some(cid) = j.connection_id.as_deref()
@@ -4429,7 +4438,7 @@ impl LiteConnectGpuiApp {
                 {
                     return true;
                 }
-                j.ai_scope_id.as_deref() == Some(self.ai_active_scope_id.as_str())
+                j.ai_scope_id.as_deref() == Some(self.ai.active_scope_id.as_str())
                     || target_cids.is_empty()
             })
             .collect();
@@ -4478,15 +4487,15 @@ impl LiteConnectGpuiApp {
         });
         let is_running = running_count > 0;
         let is_scheduled_only = !is_running && scheduled_count > 0;
-        let is_dragging = self.ai_task_float_drag.is_some_and(|d| d.active);
+        let is_dragging = self.ai.task_float_drag.is_some_and(|d| d.active);
         let tucked_edge = if is_dragging {
             None
         } else {
-            self.ai_task_float_tucked
+            self.ai.task_float_tucked
         };
 
-        let bounds_cell = std::rc::Rc::clone(&self.ai_task_float_bounds);
-        let measured = self.ai_task_float_bounds.get();
+        let bounds_cell = std::rc::Rc::clone(&self.ai.task_float_bounds);
+        let measured = self.ai.task_float_bounds.get();
         let cw = f32::from(measured.size.width);
         let ch = f32::from(measured.size.height);
         let has_bounds = cw >= 80.0 && ch >= 80.0;
@@ -4498,15 +4507,15 @@ impl LiteConnectGpuiApp {
         };
         let pad_x = 12.0_f32;
         let pad_top = 10.0_f32;
-        let (left_px, top_px) = if let Some(drag) = self.ai_task_float_drag.filter(|d| d.active) {
+        let (left_px, top_px) = if let Some(drag) = self.ai.task_float_drag.filter(|d| d.active) {
             (drag.current_left, drag.current_top)
         } else if has_bounds {
             let min_x = pad_x;
             let max_x = (cw - pad_x - trigger_size).max(min_x);
             let min_y = pad_top;
             let max_y = (ch - bottom_px - trigger_size).max(min_y);
-            let x = min_x + (max_x - min_x) * self.ai_task_float_x_ratio.clamp(0.0, 1.0);
-            let y = min_y + (max_y - min_y) * self.ai_task_float_y_ratio.clamp(0.0, 1.0);
+            let x = min_x + (max_x - min_x) * self.ai.task_float_x_ratio.clamp(0.0, 1.0);
+            let y = min_y + (max_y - min_y) * self.ai.task_float_y_ratio.clamp(0.0, 1.0);
             match tucked_edge {
                 Some(crate::app::AiTaskFloatEdge::Left) => (-8.0, y),
                 Some(crate::app::AiTaskFloatEdge::Right) => (cw - trigger_size + 8.0, y),
@@ -4526,7 +4535,7 @@ impl LiteConnectGpuiApp {
         )
         .unwrap_or(0);
 
-        let popover_el = self.ai_task_panel_open.then(|| {
+        let popover_el = self.ai.task_panel_open.then(|| {
             let mut body = div()
                 .id(SharedString::from(format!("{id_prefix}-body")))
                 .flex()
@@ -4540,7 +4549,7 @@ impl LiteConnectGpuiApp {
             for (idx, job) in jobs.iter().enumerate() {
                 let job_id = job.job_id.clone();
                 let job_id_stop = job.job_id.clone();
-                let is_expanded = self.ai_task_expanded_jobs.contains(&job.job_id);
+                let is_expanded = self.ai.task_expanded_jobs.contains(&job.job_id);
                 let (dot_color, status_label) = match job.status {
                     lc_mcp::McpJobStatus::Running => (accent(), "运行中"),
                     lc_mcp::McpJobStatus::Scheduled => (text_secondary(), "待执行"),
@@ -4562,7 +4571,7 @@ impl LiteConnectGpuiApp {
                 };
                 let cmd_line = job.command.split_whitespace().collect::<Vec<_>>().join(" ");
                 let detail = is_expanded
-                    .then(|| self.ai_task_job_details.get(&job.job_id))
+                    .then(|| self.ai.task_job_details.get(&job.job_id))
                     .flatten();
 
                 body = body.child(
@@ -4585,10 +4594,10 @@ impl LiteConnectGpuiApp {
                                 .min_w_0()
                                 .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    if !this.ai_task_expanded_jobs.remove(&job_id) {
-                                        this.ai_task_expanded_jobs.insert(job_id.clone());
+                                    if !this.ai.task_expanded_jobs.remove(&job_id) {
+                                        this.ai.task_expanded_jobs.insert(job_id.clone());
                                         if let Some(d) = this.backend.get_bg_job_detail(&job_id) {
-                                            this.ai_task_job_details.insert(job_id.clone(), d);
+                                            this.ai.task_job_details.insert(job_id.clone(), d);
                                         }
                                     }
                                     cx.notify();
@@ -4832,7 +4841,7 @@ impl LiteConnectGpuiApp {
                             .cursor_pointer()
                             .hover(|s| s.bg(bg_hover()))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.ai_task_panel_open = false;
+                                this.ai.task_panel_open = false;
                                 cx.notify();
                             }))
                             .child(
@@ -4887,7 +4896,7 @@ impl LiteConnectGpuiApp {
                 gpui::MouseButton::Left,
                 cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
                     cx.stop_propagation();
-                    let cur_bounds = this.ai_task_float_bounds.get();
+                    let cur_bounds = this.ai.task_float_bounds.get();
                     let w = f32::from(cur_bounds.size.width);
                     let h = f32::from(cur_bounds.size.height);
                     let start_l = if w >= 80.0 {
@@ -4900,7 +4909,7 @@ impl LiteConnectGpuiApp {
                     } else {
                         0.0
                     };
-                    this.ai_task_float_drag = Some(crate::app::AiTaskFloatDrag {
+                    this.ai.task_float_drag = Some(crate::app::AiTaskFloatDrag {
                         start_mouse: ev.position,
                         start_left: start_l,
                         start_top: start_t,
@@ -4914,10 +4923,10 @@ impl LiteConnectGpuiApp {
                 if std::mem::take(&mut this.suppress_next_task_click) {
                     return;
                 }
-                if this.ai_task_float_tucked.is_some() {
-                    this.ai_task_float_tucked = None;
+                if this.ai.task_float_tucked.is_some() {
+                    this.ai.task_float_tucked = None;
                 }
-                this.ai_task_panel_open = !this.ai_task_panel_open;
+                this.ai.task_panel_open = !this.ai.task_panel_open;
                 cx.notify();
             }))
             .child(
@@ -5012,24 +5021,26 @@ impl LiteConnectGpuiApp {
     pub(crate) fn render_ai_drawer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let header = self.render_ai_header(cx);
         let threads_card = self
-            .ai_show_threads
+            .ai
+            .show_threads
             .then(|| self.render_ai_threads_panel(cx).into_any_element());
         let config_card = self
-            .ai_show_config
+            .ai
+            .show_config
             .then(|| self.render_ai_config_panel(cx).into_any_element());
 
-        let total_msgs = self.ai_messages.len();
-        if self.ai_drawer_list.item_count() != total_msgs {
-            self.ai_drawer_list.reset(total_msgs);
+        let total_msgs = self.ai.messages.len();
+        if self.ai.drawer_list.item_count() != total_msgs {
+            self.ai.drawer_list.reset(total_msgs);
             if total_msgs > 0 {
-                self.ai_drawer_list.set_follow_mode(gpui::FollowMode::Tail);
-                self.ai_drawer_list.scroll_to_end();
+                self.ai.drawer_list.set_follow_mode(gpui::FollowMode::Tail);
+                self.ai.drawer_list.scroll_to_end();
             }
         }
 
         let scroll_btn = self.render_ai_scroll_to_bottom(
             "ai-drawer-scroll-bottom",
-            self.ai_drawer_list.clone(),
+            self.ai.drawer_list.clone(),
             cx,
         );
         let float_bottom = if scroll_btn.is_some() { 52.0 } else { 14.0 };
@@ -5057,12 +5068,12 @@ impl LiteConnectGpuiApp {
                 )
         } else {
             let drawer_list = gpui::list(
-                self.ai_drawer_list.clone(),
+                self.ai.drawer_list.clone(),
                 cx.processor(|this, idx, _window, cx| {
-                    let Some(msg) = this.ai_messages.get(idx) else {
+                    let Some(msg) = this.ai.messages.get(idx) else {
                         return div().into_any_element();
                     };
-                    let is_last = idx + 1 == this.ai_messages.len();
+                    let is_last = idx + 1 == this.ai.messages.len();
                     div()
                         .w_full()
                         .px(spx(14.0))
@@ -5084,7 +5095,7 @@ impl LiteConnectGpuiApp {
                 .child(drawer_list)
                 .child(crate::ui::list_vertical_scrollbar(
                     "ai-drawer-messages-sb",
-                    self.ai_drawer_list.clone(),
+                    self.ai.drawer_list.clone(),
                 ))
                 .when_some(scroll_btn, gpui::ParentElement::child)
                 .when_some(
@@ -5120,16 +5131,16 @@ impl LiteConnectGpuiApp {
                         .on_mouse_down(
                             gpui::MouseButton::Left,
                             cx.listener(|this, _, _, cx| {
-                                this.ai_show_threads = false;
-                                this.ai_show_config = false;
+                                this.ai.show_threads = false;
+                                this.ai.show_config = false;
                                 cx.notify();
                             }),
                         )
                         .on_mouse_down(
                             gpui::MouseButton::Right,
                             cx.listener(|this, _, _, cx| {
-                                this.ai_show_threads = false;
-                                this.ai_show_config = false;
+                                this.ai.show_threads = false;
+                                this.ai.show_config = false;
                                 cx.notify();
                             }),
                         ),
@@ -5157,10 +5168,10 @@ impl LiteConnectGpuiApp {
         compact: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let model_label = if self.ai_profile.model.trim().is_empty() {
+        let model_label = if self.ai.profile.model.trim().is_empty() {
             "未配置模型".to_owned()
         } else {
-            self.ai_profile.model.clone()
+            self.ai.profile.model.clone()
         };
 
         div()
@@ -5172,14 +5183,14 @@ impl LiteConnectGpuiApp {
             .px(spx(6.0))
             .py(spx(3.0))
             .rounded(spx(6.0))
-            .when(self.ai_show_model_picker, |d| d.bg(bg_active_pill()))
+            .when(self.ai.show_model_picker, |d| d.bg(bg_active_pill()))
             .hover(|s| s.bg(bg_hover()))
             .cursor_pointer()
             .on_click(cx.listener(|this, _, _, cx| {
-                this.ai_show_model_picker = !this.ai_show_model_picker;
-                if this.ai_show_model_picker {
-                    this.ai_show_threads = false;
-                    this.ai_show_config = false;
+                this.ai.show_model_picker = !this.ai.show_model_picker;
+                if this.ai.show_model_picker {
+                    this.ai.show_threads = false;
+                    this.ai.show_config = false;
                 }
                 cx.notify();
             }))
@@ -5190,7 +5201,7 @@ impl LiteConnectGpuiApp {
                     .truncate()
                     .text_size(spx(12.0))
                     .font_weight(FontWeight::MEDIUM)
-                    .text_color(if self.ai_show_model_picker {
+                    .text_color(if self.ai.show_model_picker {
                         accent()
                     } else {
                         text_primary()
@@ -5202,7 +5213,7 @@ impl LiteConnectGpuiApp {
                     .path("icons/chevron-down.svg")
                     .size(spx(10.5))
                     .flex_shrink_0()
-                    .text_color(if self.ai_show_model_picker {
+                    .text_color(if self.ai.show_model_picker {
                         accent()
                     } else {
                         icon_muted()
@@ -5212,9 +5223,10 @@ impl LiteConnectGpuiApp {
 
     fn render_ai_header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let title = self
-            .ai_threads
+            .ai
+            .threads
             .iter()
-            .find(|t| t.scope_id == self.ai_active_scope_id && t.id == self.ai_active_thread_id)
+            .find(|t| t.scope_id == self.ai.active_scope_id && t.id == self.ai.active_thread_id)
             .map(|t| t.title.trim())
             .filter(|t| !t.is_empty())
             .unwrap_or("AI 助手")
@@ -5294,8 +5306,8 @@ impl LiteConnectGpuiApp {
                     .tooltip(crate::ui::make_tooltip("新对话"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.new_ai_thread();
-                        this.ai_show_threads = false;
-                        this.ai_confirm_exec_key = None;
+                        this.ai.show_threads = false;
+                        this.ai.confirm_exec_key = None;
                         cx.notify();
                     }))
                     .child(
@@ -5316,17 +5328,17 @@ impl LiteConnectGpuiApp {
                     .cursor_pointer()
                     .hover(|s| s.bg(bg_hover()))
                     .tooltip(crate::ui::make_tooltip("历史对话"))
-                    .when(self.ai_show_threads, |d| d.bg(bg_active_pill()))
+                    .when(self.ai.show_threads, |d| d.bg(bg_active_pill()))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.ai_show_threads = !this.ai_show_threads;
-                        if this.ai_show_threads {
-                            this.ai_show_config = false;
-                            this.ai_show_model_picker = false;
+                        this.ai.show_threads = !this.ai.show_threads;
+                        if this.ai.show_threads {
+                            this.ai.show_config = false;
+                            this.ai.show_model_picker = false;
                         }
                         cx.notify();
                     }))
                     .child(svg().path("icons/history.svg").size(spx(14.0)).text_color(
-                        if self.ai_show_threads {
+                        if self.ai.show_threads {
                             accent()
                         } else {
                             icon_muted()
@@ -5339,8 +5351,8 @@ impl LiteConnectGpuiApp {
                     "icons/settings.svg",
                     22.0,
                     12.5,
-                    self.ai_show_config,
-                    if self.ai_show_config {
+                    self.ai.show_config,
+                    if self.ai.show_config {
                         accent()
                     } else {
                         icon_muted()
@@ -5348,10 +5360,10 @@ impl LiteConnectGpuiApp {
                 )
                 .tooltip(crate::ui::make_tooltip("AI 模型设置"))
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.ai_show_config = !this.ai_show_config;
-                    if this.ai_show_config {
-                        this.ai_show_threads = false;
-                        this.ai_show_model_picker = false;
+                    this.ai.show_config = !this.ai.show_config;
+                    if this.ai.show_config {
+                        this.ai.show_threads = false;
+                        this.ai.show_model_picker = false;
                     }
                     cx.notify();
                 })),
@@ -5367,9 +5379,9 @@ impl LiteConnectGpuiApp {
                 )
                 .tooltip(crate::ui::make_tooltip("清空当前对话"))
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.ai_messages.clear();
+                    this.ai.messages.clear();
                     this.sync_ai_lists_reset(false);
-                    this.ai_confirm_exec_key = None;
+                    this.ai.confirm_exec_key = None;
                     this.persist_ai_history();
                     "已清空当前对话".clone_into(&mut this.status_line);
                     cx.notify();
@@ -5399,7 +5411,7 @@ impl LiteConnectGpuiApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let is_active =
-            thread.scope_id == self.ai_active_scope_id && thread.id == self.ai_active_thread_id;
+            thread.scope_id == self.ai.active_scope_id && thread.id == self.ai.active_thread_id;
         let switch_scope = thread.scope_id.clone();
         let switch_id = thread.id.clone();
         let delete_scope = thread.scope_id.clone();
@@ -5430,8 +5442,8 @@ impl LiteConnectGpuiApp {
             .hover(|s| s.bg(bg_hover()))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.switch_ai_thread(switch_scope.clone(), switch_id.clone());
-                this.ai_show_threads = false;
-                this.ai_confirm_exec_key = None;
+                this.ai.show_threads = false;
+                this.ai.confirm_exec_key = None;
                 cx.notify();
             }))
             .child(
@@ -5463,7 +5475,7 @@ impl LiteConnectGpuiApp {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.delete_ai_thread(&delete_scope, &delete_id);
-                        this.ai_confirm_exec_key = None;
+                        this.ai.confirm_exec_key = None;
                         cx.notify();
                     }))
                     .child("×"),
@@ -5479,7 +5491,7 @@ impl LiteConnectGpuiApp {
             .max_h(spx(180.0))
             .overflow_y_scroll();
 
-        if self.ai_threads.is_empty() {
+        if self.ai.threads.is_empty() {
             rows = rows.child(
                 div()
                     .py(spx(6.0))
@@ -5488,7 +5500,7 @@ impl LiteConnectGpuiApp {
                     .child("暂无历史对话"),
             );
         } else {
-            for (idx, thread) in self.ai_threads.iter().enumerate() {
+            for (idx, thread) in self.ai.threads.iter().enumerate() {
                 if !thread.archived {
                     rows = rows.child(self.render_ai_thread_row(idx, thread, cx));
                 }
@@ -5522,8 +5534,8 @@ impl LiteConnectGpuiApp {
                             .text_size(spx(10.5))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.new_ai_thread();
-                                this.ai_show_threads = false;
-                                this.ai_confirm_exec_key = None;
+                                this.ai.show_threads = false;
+                                this.ai.confirm_exec_key = None;
                                 cx.notify();
                             })),
                     ),
@@ -5533,7 +5545,7 @@ impl LiteConnectGpuiApp {
 
     #[allow(clippy::too_many_lines)]
     fn render_ai_model_picker(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let cur_proto = self.ai_profile.protocol;
+        let cur_proto = self.ai.profile.protocol;
         let proto_options: Vec<(AiProtocol, &'static str)> = if cur_proto == AiProtocol::Anthropic {
             vec![
                 (AiProtocol::OpenAiChat, "Chat Completions"),
@@ -5570,11 +5582,11 @@ impl LiteConnectGpuiApp {
                     .cursor_pointer()
                     .hover(|s| s.bg(bg_hover()))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.ai_profile.protocol = proto;
-                        this.ai_show_model_picker = false;
-                        match this.backend.save_ai_profile(&this.ai_profile) {
+                        this.ai.profile.protocol = proto;
+                        this.ai.show_model_picker = false;
+                        match this.backend.save_ai_profile(&this.ai.profile) {
                             Ok(()) => {
-                                this.ai_provider_groups = this.backend.load_ai_provider_groups();
+                                this.ai.provider_groups = this.backend.load_ai_provider_groups();
                                 this.status_line = format!("已切换接口：{label}");
                             }
                             Err(err) => {
@@ -5602,7 +5614,7 @@ impl LiteConnectGpuiApp {
             );
         }
 
-        let has_grouped_models = self.ai_provider_groups.iter().any(|g| !g.models.is_empty());
+        let has_grouped_models = self.ai.provider_groups.iter().any(|g| !g.models.is_empty());
         let mut models_scroll = div()
             .id("ai-picker-models-scroll")
             .flex()
@@ -5614,7 +5626,7 @@ impl LiteConnectGpuiApp {
         if has_grouped_models {
             let mut row_seq = 0usize;
             let mut first_group = true;
-            for group in &self.ai_provider_groups {
+            for group in &self.ai.provider_groups {
                 if group.models.is_empty() {
                     continue;
                 }
@@ -5641,7 +5653,7 @@ impl LiteConnectGpuiApp {
                 for model in &group.models {
                     let provider_id = group.id.clone();
                     let model_id = model.clone();
-                    let active = group.is_active && self.ai_profile.model == *model;
+                    let active = group.is_active && self.ai.profile.model == *model;
                     let item_id = row_seq;
                     row_seq += 1;
                     models_scroll = models_scroll.child(
@@ -5656,21 +5668,21 @@ impl LiteConnectGpuiApp {
                             .cursor_pointer()
                             .hover(|s| s.bg(bg_hover()))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.ai_show_model_picker = false;
+                                this.ai.show_model_picker = false;
                                 match this
                                     .backend
                                     .switch_ai_provider_model(&provider_id, &model_id)
                                 {
                                     Ok(profile) => {
-                                        this.ai_profile = profile;
+                                        this.ai.profile = profile;
                                         this.set_input_value(
                                             InputId::AiModel,
                                             model_id.clone(),
                                             cx,
                                         );
-                                        this.ai_provider_groups =
+                                        this.ai.provider_groups =
                                             this.backend.load_ai_provider_groups();
-                                        this.ai_discovered_models =
+                                        this.ai.discovered_models =
                                             this.backend.load_ai_configured_models();
                                         this.status_line = format!("已切换模型：{model_id}");
                                     }
@@ -5702,7 +5714,7 @@ impl LiteConnectGpuiApp {
                     );
                 }
             }
-        } else if !self.ai_discovered_models.is_empty() {
+        } else if !self.ai.discovered_models.is_empty() {
             models_scroll = models_scroll.child(
                 div()
                     .px(spx(12.0))
@@ -5713,9 +5725,9 @@ impl LiteConnectGpuiApp {
                     .text_color(text_secondary())
                     .child("可用模型"),
             );
-            for (idx, model) in self.ai_discovered_models.iter().enumerate() {
+            for (idx, model) in self.ai.discovered_models.iter().enumerate() {
                 let model_id = model.clone();
-                let active = self.ai_profile.model == *model;
+                let active = self.ai.profile.model == *model;
                 models_scroll = models_scroll.child(
                     div()
                         .id(("ai-picker-model-fb", idx))
@@ -5728,12 +5740,12 @@ impl LiteConnectGpuiApp {
                         .cursor_pointer()
                         .hover(|s| s.bg(bg_hover()))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.ai_profile.model.clone_from(&model_id);
+                            this.ai.profile.model.clone_from(&model_id);
                             this.set_input_value(InputId::AiModel, model_id.clone(), cx);
-                            this.ai_show_model_picker = false;
-                            match this.backend.save_ai_profile(&this.ai_profile) {
+                            this.ai.show_model_picker = false;
+                            match this.backend.save_ai_profile(&this.ai.profile) {
                                 Ok(()) => {
-                                    this.ai_provider_groups =
+                                    this.ai.provider_groups =
                                         this.backend.load_ai_provider_groups();
                                     this.status_line = format!("已切换模型：{model_id}");
                                 }
@@ -5819,7 +5831,7 @@ impl LiteConnectGpuiApp {
                             .text_color(text_secondary())
                             .on_click(cx.listener(|this, _, _, cx| {
                                 "正在拉取模型列表…".clone_into(&mut this.status_line);
-                                this.backend.discover_ai_models(this.ai_profile.clone());
+                                this.backend.discover_ai_models(this.ai.profile.clone());
                                 cx.notify();
                             }))
                             .child("拉取模型"),
@@ -5835,8 +5847,8 @@ impl LiteConnectGpuiApp {
                             .text_size(spx(11.0))
                             .text_color(text_secondary())
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.ai_show_model_picker = false;
-                                this.ai_show_config = true;
+                                this.ai.show_model_picker = false;
+                                this.ai.show_config = true;
                                 cx.notify();
                             }))
                             .child("设置"),
@@ -5911,7 +5923,7 @@ impl LiteConnectGpuiApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let block_key = format!("{msg_idx}:{block_idx}");
-        let confirming = self.ai_confirm_exec_key.as_deref() == Some(block_key.as_str());
+        let confirming = self.ai.confirm_exec_key.as_deref() == Some(block_key.as_str());
         let code_copy = code.to_owned();
         let code_insert = code.to_owned();
         let code_exec = code.to_owned();
@@ -5935,7 +5947,7 @@ impl LiteConnectGpuiApp {
                     .text_color(text_secondary())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(code_copy.clone()));
-                        this.ai_confirm_exec_key = None;
+                        this.ai.confirm_exec_key = None;
                         "已复制代码块".clone_into(&mut this.status_line);
                         cx.notify();
                     }))
@@ -5966,7 +5978,7 @@ impl LiteConnectGpuiApp {
                         } else {
                             "没有可写入的活跃 SSH 终端".clone_into(&mut this.status_line);
                         }
-                        this.ai_confirm_exec_key = None;
+                        this.ai.confirm_exec_key = None;
                         cx.notify();
                     }))
                     .child("填入"),
@@ -5985,7 +5997,7 @@ impl LiteConnectGpuiApp {
                     .text_size(spx(10.0))
                     .text_color(accent_text())
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if this.ai_confirm_exec_key.as_deref() == Some(block_key.as_str()) {
+                        if this.ai.confirm_exec_key.as_deref() == Some(block_key.as_str()) {
                             let trimmed = code_exec.trim_end_matches(['\r', '\n']);
                             let payload = format!("{trimmed}\n");
                             if this
@@ -5995,9 +6007,9 @@ impl LiteConnectGpuiApp {
                             } else {
                                 "没有可执行的活跃 SSH 终端".clone_into(&mut this.status_line);
                             }
-                            this.ai_confirm_exec_key = None;
+                            this.ai.confirm_exec_key = None;
                         } else {
-                            this.ai_confirm_exec_key = Some(block_key.clone());
+                            this.ai.confirm_exec_key = Some(block_key.clone());
                             "再次点击「确认执行?」将在当前终端运行该命令"
                                 .clone_into(&mut this.status_line);
                         }
@@ -6078,7 +6090,7 @@ impl LiteConnectGpuiApp {
             (AiProtocol::OpenAiResponses, "Responses"),
             (AiProtocol::Anthropic, "Claude"),
         ] {
-            let active = self.ai_profile.protocol == proto;
+            let active = self.ai.profile.protocol == proto;
             proto_row = proto_row.child(
                 chip_pill(
                     SharedString::from(format!("ai-proto-{label}")),
@@ -6090,16 +6102,16 @@ impl LiteConnectGpuiApp {
                 .rounded(spx(5.0))
                 .text_size(spx(10.5))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.ai_profile.protocol = proto;
+                    this.ai.profile.protocol = proto;
                     cx.notify();
                 })),
             );
         }
 
         let mut model_chips = div().flex().flex_wrap().gap(spx(4.0));
-        for (i, m) in self.ai_discovered_models.iter().enumerate() {
+        for (i, m) in self.ai.discovered_models.iter().enumerate() {
             let model_id = m.clone();
-            let active = self.ai_profile.model == *m;
+            let active = self.ai.profile.model == *m;
             model_chips = model_chips.child(
                 chip_pill(("ai-model-chip", i), m.clone(), active)
                     .px(spx(6.0))
@@ -6107,7 +6119,7 @@ impl LiteConnectGpuiApp {
                     .rounded(spx(4.0))
                     .text_size(spx(10.0))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.ai_profile.model.clone_from(&model_id);
+                        this.ai.profile.model.clone_from(&model_id);
                         cx.notify();
                     })),
             );
@@ -6132,7 +6144,7 @@ impl LiteConnectGpuiApp {
                 self.input_view(InputId::AiModel),
             ))
             .child(self.render_ai_api_key_field(cx))
-            .when(!self.ai_discovered_models.is_empty(), |d| {
+            .when(!self.ai.discovered_models.is_empty(), |d| {
                 d.child(model_chips)
             })
             .child(Self::render_ai_config_actions(cx))
@@ -6152,7 +6164,7 @@ impl LiteConnectGpuiApp {
                         pill_btn("ai-fetch-models", "拉取模型", false).on_click(cx.listener(
                             |this, _, _, cx| {
                                 "正在拉取模型列表…".clone_into(&mut this.status_line);
-                                this.backend.discover_ai_models(this.ai_profile.clone());
+                                this.backend.discover_ai_models(this.ai.profile.clone());
                                 cx.notify();
                             },
                         )),
@@ -6161,7 +6173,7 @@ impl LiteConnectGpuiApp {
                         pill_btn("ai-test-provider", "测试接口", false).on_click(cx.listener(
                             |this, _, _, cx| {
                                 "正在测试接口连通性…".clone_into(&mut this.status_line);
-                                this.backend.test_ai_profile(this.ai_profile.clone());
+                                this.backend.test_ai_profile(this.ai.profile.clone());
                                 cx.notify();
                             },
                         )),
@@ -6169,11 +6181,11 @@ impl LiteConnectGpuiApp {
             )
             .child(pill_btn("ai-save-cfg", "保存", true).on_click(cx.listener(
                 |this, _, window, cx| {
-                    match this.backend.save_ai_profile(&this.ai_profile) {
+                    match this.backend.save_ai_profile(&this.ai.profile) {
                         Ok(()) => {
-                            this.ai_provider_groups = this.backend.load_ai_provider_groups();
-                            this.ai_discovered_models = this.backend.load_ai_configured_models();
-                            this.ai_show_config = false;
+                            this.ai.provider_groups = this.backend.load_ai_provider_groups();
+                            this.ai.discovered_models = this.backend.load_ai_configured_models();
+                            this.ai.show_config = false;
                             this.focus_input(InputId::AiPrompt, window, cx);
                             "AI 配置已保存".clone_into(&mut this.status_line);
                         }
@@ -6187,7 +6199,7 @@ impl LiteConnectGpuiApp {
     }
 
     fn render_ai_api_key_field(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let toggle_label = if self.ai_reveal_key {
+        let toggle_label = if self.ai.reveal_key {
             "隐藏"
         } else {
             "显示"
@@ -6218,8 +6230,8 @@ impl LiteConnectGpuiApp {
                     .text_size(spx(10.5))
                     .text_color(text_secondary())
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.ai_reveal_key = !this.ai_reveal_key;
-                        this.set_input_masked(InputId::AiApiKey, !this.ai_reveal_key, cx);
+                        this.ai.reveal_key = !this.ai.reveal_key;
+                        this.set_input_masked(InputId::AiApiKey, !this.ai.reveal_key, cx);
                         cx.notify();
                     }))
                     .child(toggle_label),

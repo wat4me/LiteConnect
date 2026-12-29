@@ -1,9 +1,8 @@
 #[path = "terminal_input.rs"]
 mod terminal_input;
 use crate::backend::{
-    AiChatSegment, AiKnowledgeDoc, AiKnowledgeMode, AiProviderProfile, AiTargetHost,
-    AiToolPermission, AiToolRunStatus, AppPreferences, GpuiBackend, LoadedAiMessage,
-    PendingHostKey, SftpLoadSource, UiEvent,
+    AiChatSegment, AiKnowledgeMode, AiTargetHost, AiToolPermission, AiToolRunStatus,
+    AppPreferences, GpuiBackend, LoadedAiMessage, PendingHostKey, UiEvent,
 };
 use crate::inputs::InputId;
 use crate::pwd_tracker::TerminalPwdTracker;
@@ -17,10 +16,9 @@ use crate::ui::spx;
 use crate::ui::{IconButton, TextInput, WorkspaceToolUi as _, make_tooltip, metrics};
 use crate::views_ai::{AiChatBubble, AiThreadSummary};
 use crate::views_batch_mcp::{BatchExecOutput, McpClientTab};
-use crate::views_connections::{ConnContextMenu, ConnSortMode, GroupContextMenu};
+use crate::views_connections::{ConnSortMode, GroupContextMenu};
 use crate::views_db::DbWorkbenchState;
 use crate::views_settings::SettingsTab;
-use crate::views_sftp::{SftpSidebarTab, TransferItemStatus, TransferRecord};
 use crate::views_snippets::SnippetEntry;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -33,10 +31,8 @@ use lc_ai::{AiMessage, AiRole, AiStreamEvent};
 use lc_db::DbConnectionConfig;
 use lc_docker::{DockerAvailability, DockerContainerSummary, DockerExecEvent, DockerLogEvent};
 use lc_mcp::McpServerStatus;
-use lc_protocol::{
-    Connection, Group, KnownHostEntry, SessionId, SftpEntry, SshConnectProfile, TransferEvent,
-};
-use lc_ssh::{MonitorData, SftpEditorSaveResult};
+use lc_protocol::{Connection, Group, KnownHostEntry, SessionId, SftpEntry, SshConnectProfile};
+use lc_ssh::MonitorData;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -297,15 +293,9 @@ pub struct LiteConnectGpuiApp {
     pub(crate) new_group_name: String,
     pub(crate) new_group_parent_id: Option<String>,
     pub(crate) group_context_menu: Option<GroupContextMenu>,
-    pub(crate) conn_tools_menu_open: bool,
-    pub(crate) conn_tag_dropdown_open: bool,
-    pub(crate) conn_sort_dropdown_open: bool,
+    pub(crate) conn: crate::conn_state::ConnState,
     pub(crate) connections: Vec<Connection>,
     pub(crate) groups: Vec<Group>,
-    pub(crate) conn_sort_mode: ConnSortMode,
-    pub(crate) conn_color_filter: Option<String>,
-    pub(crate) conn_cursor: Option<String>,
-    pub(crate) conn_scroll: gpui::ScrollHandle,
     pub(crate) group_panel_scroll: gpui::ScrollHandle,
     pub(crate) settings_scroll: gpui::ScrollHandle,
     pub(crate) docker_list_scroll: gpui::ScrollHandle,
@@ -313,10 +303,6 @@ pub struct LiteConnectGpuiApp {
     pub(crate) docker_overview_scroll: gpui::ScrollHandle,
     pub(crate) docker_inspect_scroll: gpui::ScrollHandle,
     pub(crate) docker_search_query: String,
-    pub(crate) conn_compact: bool,
-    pub(crate) conn_selected_ids: Vec<String>,
-    pub(crate) conn_last_selected_id: Option<String>,
-    pub(crate) conn_context_menu: Option<ConnContextMenu>,
     pub(crate) term_context_menu: Option<(usize, gpui::Point<gpui::Pixels>)>,
     host_tabs: crate::host_tabs::HostTabs,
     host_scroll: gpui::ScrollHandle,
@@ -342,7 +328,6 @@ pub struct LiteConnectGpuiApp {
     tool_context_menu: Option<crate::ui::ToolContextMenu>,
     tab_context_menu: Option<TabContextMenu>,
     ssh_workspace_bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
-    pub(crate) conn_drag: Option<crate::ui::ConnDragState>,
     pub(crate) monitors: HashMap<String, MonitorData>,
     // Snippets drawer state
     pub(crate) snippets: Vec<SnippetEntry>,
@@ -364,62 +349,10 @@ pub struct LiteConnectGpuiApp {
     pub(crate) sftp: crate::sftp_state::SftpState,
     term_search_idx: usize,
     // Per-connection test results
-    pub(crate) conn_test_badges: HashMap<String, ConnTestBadge>,
     // AI sidebar & standalone workspace state
-    pub(crate) ai_profile: AiProviderProfile,
-    pub(crate) ai_show_config: bool,
-    pub(crate) ai_reveal_key: bool,
-    pub(crate) ai_confirm_exec_key: Option<String>,
-    pub(crate) ai_threads: Vec<AiThreadSummary>,
-    pub(crate) ai_active_scope_id: String,
-    pub(crate) ai_active_thread_id: String,
-    pub(crate) ai_show_archived: bool,
-    pub(crate) ai_show_threads: bool,
-    pub(crate) ai_show_model_picker: bool,
-    pub(crate) ai_discovered_models: Vec<String>,
-    pub(crate) ai_provider_groups: Vec<crate::backend::AiProviderGroup>,
-    pub(crate) ai_messages: Vec<AiChatBubble>,
-    pub(crate) ai_prompt: String,
-    pub(crate) ai_active_request_id: Option<String>,
-    pub(crate) ai_active_target_cids: std::collections::HashSet<String>,
-    pub(crate) ai_active_target_sids: std::collections::HashSet<SessionId>,
-    pub(crate) ai_bg_jobs: Vec<lc_mcp::McpJobSummary>,
-    pub(crate) ai_task_expanded_jobs: std::collections::HashSet<String>,
-    pub(crate) ai_task_job_details: HashMap<String, lc_mcp::McpJobDetail>,
-    pub(crate) ai_task_panel_open: bool,
-    pub(crate) ai_task_float_x_ratio: f32,
-    pub(crate) ai_task_float_y_ratio: f32,
-    pub(crate) ai_task_float_tucked: Option<AiTaskFloatEdge>,
-    pub(crate) ai_task_float_bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
-    pub(crate) ai_task_float_drag: Option<AiTaskFloatDrag>,
+    pub(crate) ai: crate::ai_state::AiState,
     pub(crate) suppress_next_task_click: bool,
-    pub(crate) ai_text_selection: Option<AiTextSelection>,
     pub(crate) suppress_next_sftp_dir_click: bool,
-    pub(crate) ai_bg_wake_count: u8,
-    pub(crate) ai_workspace_open: bool,
-    pub(crate) ai_workspace_active: bool,
-    pub(crate) ai_workspace_hosts: Vec<String>,
-    pub(crate) ai_host_picker_open: bool,
-    pub(crate) ai_connected_hosts: HashMap<String, bool>,
-    pub(crate) ai_tool_permission: AiToolPermission,
-    pub(crate) ai_knowledge_open: bool,
-    pub(crate) ai_knowledge_host_id: Option<String>,
-    pub(crate) ai_knowledge_mode: AiKnowledgeMode,
-    pub(crate) ai_knowledge_docs: Vec<AiKnowledgeDoc>,
-    pub(crate) ai_knowledge_total_count: usize,
-    pub(crate) ai_knowledge_selected_id: Option<String>,
-    pub(crate) ai_knowledge_title_draft: String,
-    pub(crate) ai_knowledge_content_draft: String,
-    pub(crate) ai_knowledge_always_include: bool,
-    pub(crate) ai_knowledge_editing: bool,
-    pub(crate) ai_knowledge_history_open: bool,
-    pub(crate) ai_knowledge_preview_scroll: gpui::ScrollHandle,
-    pub(crate) ai_knowledge_list_scroll: gpui::ScrollHandle,
-    pub(crate) ai_usage_popover_msg: Option<usize>,
-    pub(crate) ai_history_limit: usize,
-    pub(crate) ai_threads_scroll: gpui::ScrollHandle,
-    pub(crate) ai_ws_list: gpui::ListState,
-    pub(crate) ai_drawer_list: gpui::ListState,
     // Database workbench state
     pub(crate) db_ui: DbWorkbenchState,
     // SFTP full sidebar state (tree, path bar, bookmarks, transfers, context menu, properties)
@@ -427,12 +360,11 @@ pub struct LiteConnectGpuiApp {
     pub(crate) mcp_port_draft: String,
     pub(crate) mcp_client_tab: McpClientTab,
     pub(crate) pending_host_key: Option<PendingHostKey>,
-    pub(crate) conn_modal: ConnectionModal,
     pub(crate) status_line: String,
     pub(crate) toasts: Vec<crate::ui::ToastItem>,
     next_toast_id: u64,
     last_toasted_status: String,
-    transfer_line: Option<String>,
+    pub(crate) transfer_line: Option<String>,
     pub(crate) self_mem_bytes: u64,
     pub(crate) available_mono_fonts: Vec<crate::ui::metrics::FontOption>,
     pub(crate) available_ui_fonts: Vec<crate::ui::metrics::FontOption>,
@@ -753,16 +685,28 @@ impl LiteConnectGpuiApp {
             new_group_name: String::new(),
             new_group_parent_id: None,
             group_context_menu: None,
-            conn_tools_menu_open: false,
-            conn_tag_dropdown_open: false,
-            conn_sort_dropdown_open: false,
+            conn: crate::conn_state::ConnState {
+                tools_menu_open: false,
+                tag_dropdown_open: false,
+                sort_dropdown_open: false,
+                sort_mode: ConnSortMode::Default,
+                color_filter: None,
+                compact: conn_compact,
+                cursor: None,
+                scroll: gpui::ScrollHandle::new(),
+                selected_ids: Vec::new(),
+                last_selected_id: None,
+                context_menu: None,
+                drag: None,
+                test_badges: HashMap::new(),
+                modal: ConnectionModal {
+                    port: "22".to_owned(),
+                    username: "root".to_owned(),
+                    ..ConnectionModal::default()
+                },
+            },
             connections,
             groups,
-            conn_sort_mode: ConnSortMode::Default,
-            conn_color_filter: None,
-            conn_compact,
-            conn_cursor: None,
-            conn_scroll: gpui::ScrollHandle::new(),
             group_panel_scroll: gpui::ScrollHandle::new(),
             settings_scroll: gpui::ScrollHandle::new(),
             docker_list_scroll: gpui::ScrollHandle::new(),
@@ -770,9 +714,6 @@ impl LiteConnectGpuiApp {
             docker_overview_scroll: gpui::ScrollHandle::new(),
             docker_inspect_scroll: gpui::ScrollHandle::new(),
             docker_search_query: String::new(),
-            conn_selected_ids: Vec::new(),
-            conn_last_selected_id: None,
-            conn_context_menu: None,
             term_context_menu: None,
             host_tabs: Default::default(),
             host_scroll: gpui::ScrollHandle::new(),
@@ -810,7 +751,6 @@ impl LiteConnectGpuiApp {
             tool_context_menu: None,
             tab_context_menu: None,
             ssh_workspace_bounds: std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::default())),
-            conn_drag: None,
             monitors: HashMap::new(),
             snippets,
             snippet_add_open: false,
@@ -828,69 +768,70 @@ impl LiteConnectGpuiApp {
             term_search_task: None,
             sftp: crate::sftp_state::SftpState::new(sftp_global_bookmarks),
             term_search_idx: 0,
-            conn_test_badges: HashMap::new(),
-            ai_profile,
-            ai_show_config: false,
-            ai_reveal_key: false,
-            ai_confirm_exec_key: None,
-            ai_threads,
-            ai_active_scope_id,
-            ai_active_thread_id,
-            ai_show_archived: false,
-            ai_show_threads: false,
-            ai_show_model_picker: false,
-            ai_discovered_models,
-            ai_provider_groups,
-            ai_messages,
-            ai_prompt: String::new(),
-            ai_active_request_id: None,
-            ai_active_target_cids: std::collections::HashSet::new(),
-            ai_active_target_sids: std::collections::HashSet::new(),
-            ai_bg_jobs: Vec::new(),
-            ai_task_expanded_jobs: std::collections::HashSet::new(),
-            ai_task_job_details: HashMap::new(),
-            ai_task_panel_open: false,
-            ai_task_float_x_ratio: 1.0,
-            ai_task_float_y_ratio: 1.0,
-            ai_task_float_tucked: None,
-            ai_task_float_bounds: std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::default())),
-            ai_task_float_drag: None,
+            ai: crate::ai_state::AiState {
+                profile: ai_profile,
+                show_config: false,
+                reveal_key: false,
+                confirm_exec_key: None,
+                threads: ai_threads,
+                active_scope_id: ai_active_scope_id,
+                active_thread_id: ai_active_thread_id,
+                show_archived: false,
+                show_threads: false,
+                show_model_picker: false,
+                discovered_models: ai_discovered_models,
+                provider_groups: ai_provider_groups,
+                messages: ai_messages,
+                prompt: String::new(),
+                active_request_id: None,
+                active_target_cids: std::collections::HashSet::new(),
+                active_target_sids: std::collections::HashSet::new(),
+                bg_jobs: Vec::new(),
+                task_expanded_jobs: std::collections::HashSet::new(),
+                task_job_details: HashMap::new(),
+                task_panel_open: false,
+                task_float_x_ratio: 1.0,
+                task_float_y_ratio: 1.0,
+                task_float_tucked: None,
+                task_float_bounds: std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::default())),
+                task_float_drag: None,
+                text_selection: None,
+                bg_wake_count: 0,
+                workspace_open: false,
+                workspace_active: false,
+                workspace_hosts: ai_workspace_hosts,
+                host_picker_open: false,
+                connected_hosts: HashMap::new(),
+                tool_permission: AiToolPermission::AutoExec,
+                knowledge_open: false,
+                knowledge_host_id: None,
+                knowledge_mode: AiKnowledgeMode::Off,
+                knowledge_docs: Vec::new(),
+                knowledge_total_count: 0,
+                knowledge_selected_id: None,
+                knowledge_title_draft: String::new(),
+                knowledge_content_draft: String::new(),
+                knowledge_always_include: false,
+                knowledge_editing: false,
+                knowledge_history_open: false,
+                knowledge_preview_scroll: gpui::ScrollHandle::new(),
+                knowledge_list_scroll: gpui::ScrollHandle::new(),
+                usage_popover_msg: None,
+                history_limit: 20,
+                threads_scroll: gpui::ScrollHandle::new(),
+                ws_list: {
+                    let s = gpui::ListState::new(ai_msg_count, gpui::ListAlignment::Top, px(420.0));
+                    s.set_follow_mode(gpui::FollowMode::Tail);
+                    s
+                },
+                drawer_list: {
+                    let s = gpui::ListState::new(ai_msg_count, gpui::ListAlignment::Top, px(420.0));
+                    s.set_follow_mode(gpui::FollowMode::Tail);
+                    s
+                },
+            },
             suppress_next_task_click: false,
-            ai_text_selection: None,
             suppress_next_sftp_dir_click: false,
-            ai_bg_wake_count: 0,
-            ai_workspace_open: false,
-            ai_workspace_active: false,
-            ai_workspace_hosts,
-            ai_host_picker_open: false,
-            ai_connected_hosts: HashMap::new(),
-            ai_tool_permission: AiToolPermission::AutoExec,
-            ai_knowledge_open: false,
-            ai_knowledge_host_id: None,
-            ai_knowledge_mode: AiKnowledgeMode::Off,
-            ai_knowledge_docs: Vec::new(),
-            ai_knowledge_total_count: 0,
-            ai_knowledge_selected_id: None,
-            ai_knowledge_title_draft: String::new(),
-            ai_knowledge_content_draft: String::new(),
-            ai_knowledge_always_include: false,
-            ai_knowledge_editing: false,
-            ai_knowledge_history_open: false,
-            ai_knowledge_preview_scroll: gpui::ScrollHandle::new(),
-            ai_knowledge_list_scroll: gpui::ScrollHandle::new(),
-            ai_usage_popover_msg: None,
-            ai_history_limit: 20,
-            ai_threads_scroll: gpui::ScrollHandle::new(),
-            ai_ws_list: {
-                let s = gpui::ListState::new(ai_msg_count, gpui::ListAlignment::Top, px(420.0));
-                s.set_follow_mode(gpui::FollowMode::Tail);
-                s
-            },
-            ai_drawer_list: {
-                let s = gpui::ListState::new(ai_msg_count, gpui::ListAlignment::Top, px(420.0));
-                s.set_follow_mode(gpui::FollowMode::Tail);
-                s
-            },
             db_ui: DbWorkbenchState::new(db_connections, db_saved_queries, db_query_history),
             mcp_status: McpServerStatus {
                 running: false,
@@ -901,11 +842,6 @@ impl LiteConnectGpuiApp {
             mcp_port_draft: "18921".to_owned(),
             mcp_client_tab: McpClientTab::ClaudeCode,
             pending_host_key: None,
-            conn_modal: ConnectionModal {
-                port: "22".to_owned(),
-                username: "root".to_owned(),
-                ..ConnectionModal::default()
-            },
             status_line: "就绪".to_owned(),
             toasts: Vec::new(),
             next_toast_id: 1,
@@ -1109,227 +1045,15 @@ impl LiteConnectGpuiApp {
                     }
                 }
             }
-            UiEvent::SftpEntries {
-                session_id,
-                dir,
-                entries,
-            } => {
-                if let Some(sess) = self
-                    .sessions
-                    .iter_mut()
-                    .find(|s| s.session_id == session_id)
-                {
-                    let norm = if dir.trim_end_matches('/').is_empty() {
-                        "/".to_owned()
-                    } else {
-                        dir.trim_end_matches('/').to_owned()
-                    };
-                    sess.sftp_tree_cache.insert(norm.clone(), entries.clone());
-                    if sess.sftp_dir.is_empty() || sess.sftp_dir == norm {
-                        sess.sftp_dir = norm;
-                        sess.sftp_entries = entries;
-                    }
-                }
-            }
-            UiEvent::SftpPathChainLoaded {
-                session_id,
-                target_dir,
-                listings,
-                source,
-            } => {
-                if let Some(sess) = self
-                    .sessions
-                    .iter_mut()
-                    .find(|s| s.session_id == session_id)
-                {
-                    for (d, items) in listings {
-                        let norm = if d.trim_end_matches('/').is_empty() {
-                            "/".to_owned()
-                        } else {
-                            d.trim_end_matches('/').to_owned()
-                        };
-                        if norm != "/" && !sess.sftp_expanded.contains(&norm) {
-                            sess.sftp_expanded.push(norm.clone());
-                        }
-                        if norm == target_dir {
-                            sess.sftp_entries.clone_from(&items);
-                        }
-                        sess.sftp_tree_cache.insert(norm, items);
-                    }
-                    match source {
-                        SftpLoadSource::Initial => {
-                            sess.pwd_tracker.init_home(&target_dir);
-                            sess.pwd_tracker.set_verified_pwd(&target_dir);
-                        }
-                        SftpLoadSource::Follow => {
-                            sess.pwd_tracker.set_verified_pwd(&target_dir);
-                        }
-                        SftpLoadSource::Manual => {}
-                    }
-                    sess.sftp_dir = target_dir.clone();
-                    let is_active = self
-                        .active_session_idx
-                        .and_then(|i| self.sessions.get(i))
-                        .is_some_and(|s| s.session_id == session_id);
-                    if is_active {
-                        let norm_target = if target_dir.trim_end_matches('/').is_empty() {
-                            "/".to_owned()
-                        } else {
-                            target_dir.trim_end_matches('/').to_owned()
-                        };
-                        self.sftp.pending_center_dir = Some(norm_target);
-                    }
-                }
-            }
-            UiEvent::SftpTreeChildren {
-                session_id,
-                dir,
-                entries,
-            } => {
-                if let Some(sess) = self
-                    .sessions
-                    .iter_mut()
-                    .find(|s| s.session_id == session_id)
-                {
-                    let norm = if dir.trim_end_matches('/').is_empty() {
-                        "/".to_owned()
-                    } else {
-                        dir.trim_end_matches('/').to_owned()
-                    };
-                    sess.sftp_tree_cache.insert(norm, entries);
-                }
-            }
-            UiEvent::TransferStarted {
-                id,
-                is_upload,
-                file_name,
-                local_path,
-            } => {
-                self.sftp.transfers.push(TransferRecord {
-                    id,
-                    is_upload,
-                    file_name,
-                    local_path,
-                    transferred: 0,
-                    total: 0,
-                    bytes_per_sec: 0,
-                    status: TransferItemStatus::Running,
-                    error: None,
-                });
-                if self.sftp.transfers.len() > 100 {
-                    self.sftp.transfers.remove(0);
-                }
-            }
-            UiEvent::SftpFileLoaded {
-                session_id,
-                path,
-                snapshot,
-            } => {
-                self.status_line = format!("已打开远程文件 {path}");
-                self.sftp.editor = Some(SftpEditorModal {
-                    session_id,
-                    path,
-                    content: snapshot.content,
-                    revision: snapshot.revision,
-                });
-            }
-            UiEvent::SftpFileSaved { path, result } => match result {
-                SftpEditorSaveResult::Saved { revision, .. } => {
-                    if let Some(ed) = &mut self.sftp.editor
-                        && ed.path == path
-                    {
-                        ed.revision = revision;
-                    }
-                    self.status_line = format!("已安全保存远程文件 {path}");
-                }
-                SftpEditorSaveResult::Conflict { .. } => {
-                    self.status_line = format!("保存冲突：{path} 已被远端修改，请重新打开");
-                }
-            },
-            UiEvent::SftpError { message } => {
-                self.status_line = format!("SFTP 错误: {message}");
-            }
-            UiEvent::SftpDownloadConflict {
-                session_id,
-                remote_path,
-                download_dir,
-                file_name,
-            } => {
-                let conflict = SftpConflictModal {
-                    session_id,
-                    remote_path,
-                    download_dir,
-                    file_name,
-                };
-                if self.sftp.conflict_modal.is_some() {
-                    self.sftp.conflict_queue.push_back(conflict);
-                } else {
-                    self.sftp.conflict_modal = Some(conflict);
-                }
-            }
-            UiEvent::TransferUpdate { event } => match event {
-                TransferEvent::Progress {
-                    transfer_id,
-                    transferred_bytes,
-                    total_bytes,
-                    bytes_per_sec,
-                } => {
-                    if let Some(rec) = self.sftp.transfers.iter_mut().find(|t| t.id == transfer_id)
-                    {
-                        rec.transferred = transferred_bytes;
-                        rec.total = total_bytes;
-                        rec.bytes_per_sec = bytes_per_sec;
-                        rec.status = TransferItemStatus::Running;
-                    }
-                    self.transfer_line = Some(format!(
-                        "正在传输: {} / {} ({}/s)",
-                        fmt_bytes(transferred_bytes),
-                        fmt_bytes(total_bytes),
-                        fmt_bytes(bytes_per_sec)
-                    ));
-                }
-                TransferEvent::Completed {
-                    transfer_id,
-                    total_bytes,
-                    elapsed_ms,
-                } => {
-                    if let Some(rec) = self.sftp.transfers.iter_mut().find(|t| t.id == transfer_id)
-                    {
-                        rec.transferred = total_bytes;
-                        rec.total = total_bytes;
-                        rec.status = TransferItemStatus::Completed;
-                    }
-                    if self.sftp.tab != SftpSidebarTab::Transfers {
-                        self.sftp.transfers_unseen = self.sftp.transfers_unseen.saturating_add(1);
-                    }
-                    self.transfer_line = Some(format!(
-                        "传输完成: {} ({elapsed_ms} ms)",
-                        fmt_bytes(total_bytes)
-                    ));
-                }
-                TransferEvent::Cancelled { transfer_id } => {
-                    if let Some(rec) = self.sftp.transfers.iter_mut().find(|t| t.id == transfer_id)
-                    {
-                        rec.status = TransferItemStatus::Cancelled;
-                    }
-                    self.transfer_line = Some("传输已取消".to_owned());
-                }
-                TransferEvent::Failed {
-                    transfer_id,
-                    message,
-                } => {
-                    if let Some(rec) = self.sftp.transfers.iter_mut().find(|t| t.id == transfer_id)
-                    {
-                        rec.status = TransferItemStatus::Error;
-                        rec.error = Some(message.clone());
-                    }
-                    if self.sftp.tab != SftpSidebarTab::Transfers {
-                        self.sftp.transfers_unseen = self.sftp.transfers_unseen.saturating_add(1);
-                        self.sftp.transfers_unseen_error = true;
-                    }
-                    self.transfer_line = Some(format!("传输失败: {message}"));
-                }
-            },
+            ev @ (UiEvent::SftpEntries { .. }
+            | UiEvent::SftpPathChainLoaded { .. }
+            | UiEvent::SftpTreeChildren { .. }
+            | UiEvent::TransferStarted { .. }
+            | UiEvent::SftpFileLoaded { .. }
+            | UiEvent::SftpFileSaved { .. }
+            | UiEvent::SftpError { .. }
+            | UiEvent::SftpDownloadConflict { .. }
+            | UiEvent::TransferUpdate { .. }) => self.handle_sftp_ui_event(ev),
             UiEvent::DockerLoaded {
                 session_id,
                 availability,
@@ -1482,8 +1206,8 @@ impl LiteConnectGpuiApp {
                 AiStreamEvent::Delta {
                     request_id, text, ..
                 } => {
-                    if self.ai_active_request_id.as_deref() == Some(request_id.as_str())
-                        && let Some(last) = self.ai_messages.last_mut()
+                    if self.ai.active_request_id.as_deref() == Some(request_id.as_str())
+                        && let Some(last) = self.ai.messages.last_mut()
                         && last.role == AiRole::Assistant
                     {
                         last.content.push_str(&text);
@@ -1498,8 +1222,8 @@ impl LiteConnectGpuiApp {
                 AiStreamEvent::Reasoning {
                     request_id, text, ..
                 } => {
-                    if self.ai_active_request_id.as_deref() == Some(request_id.as_str())
-                        && let Some(last) = self.ai_messages.last_mut()
+                    if self.ai.active_request_id.as_deref() == Some(request_id.as_str())
+                        && let Some(last) = self.ai.messages.last_mut()
                         && last.role == AiRole::Assistant
                     {
                         last.reasoning.push_str(&text);
@@ -1514,21 +1238,21 @@ impl LiteConnectGpuiApp {
                 AiStreamEvent::Usage {
                     request_id, usage, ..
                 } => {
-                    if self.ai_active_request_id.as_deref() == Some(request_id.as_str())
-                        && let Some(last) = self.ai_messages.last_mut()
+                    if self.ai.active_request_id.as_deref() == Some(request_id.as_str())
+                        && let Some(last) = self.ai.messages.last_mut()
                         && last.role == AiRole::Assistant
                     {
                         last.usage = Some(usage);
                     }
                 }
                 AiStreamEvent::Done { request_id, .. } => {
-                    if self.ai_active_request_id.as_deref() != Some(request_id.as_str()) {
+                    if self.ai.active_request_id.as_deref() != Some(request_id.as_str()) {
                         return;
                     }
-                    self.ai_active_request_id = None;
-                    self.ai_active_target_cids.clear();
-                    self.ai_active_target_sids.clear();
-                    if let Some(last) = self.ai_messages.last_mut() {
+                    self.ai.active_request_id = None;
+                    self.ai.active_target_cids.clear();
+                    self.ai.active_target_sids.clear();
+                    if let Some(last) = self.ai.messages.last_mut() {
                         last.streaming = false;
                     }
                     self.maybe_autoscroll_ai_bottom();
@@ -1539,13 +1263,13 @@ impl LiteConnectGpuiApp {
                     message,
                     ..
                 } => {
-                    if self.ai_active_request_id.as_deref() != Some(request_id.as_str()) {
+                    if self.ai.active_request_id.as_deref() != Some(request_id.as_str()) {
                         return;
                     }
-                    self.ai_active_request_id = None;
-                    self.ai_active_target_cids.clear();
-                    self.ai_active_target_sids.clear();
-                    if let Some(last) = self.ai_messages.last_mut()
+                    self.ai.active_request_id = None;
+                    self.ai.active_target_cids.clear();
+                    self.ai.active_target_sids.clear();
+                    if let Some(last) = self.ai.messages.last_mut()
                         && last.role == AiRole::Assistant
                     {
                         last.streaming = false;
@@ -1563,22 +1287,22 @@ impl LiteConnectGpuiApp {
                 }
             },
             UiEvent::AiModelsDiscovered(models) => {
-                self.ai_discovered_models = models;
-                self.ai_provider_groups = self.backend.load_ai_provider_groups();
+                self.ai.discovered_models = models;
+                self.ai.provider_groups = self.backend.load_ai_provider_groups();
             }
             UiEvent::AiHostStatus {
                 connection_id,
                 connected,
                 error,
             } => {
-                self.ai_connected_hosts.insert(connection_id, connected);
+                self.ai.connected_hosts.insert(connection_id, connected);
                 if let Some(err) = error {
                     self.status_line = format!("AI 后台连接失败: {err}");
                 }
             }
             UiEvent::AiToolRunUpdate { request_id, run } => {
-                if self.ai_active_request_id.as_deref() == Some(request_id.as_str())
-                    && let Some(last) = self.ai_messages.last_mut()
+                if self.ai.active_request_id.as_deref() == Some(request_id.as_str())
+                    && let Some(last) = self.ai.messages.last_mut()
                     && last.role == AiRole::Assistant
                 {
                     let run_id = run.id.clone();
@@ -1603,17 +1327,17 @@ impl LiteConnectGpuiApp {
                 }
             }
             UiEvent::AiJobsUpdated(jobs) => {
-                self.ai_bg_jobs = jobs;
-                for job_id in &self.ai_task_expanded_jobs {
+                self.ai.bg_jobs = jobs;
+                for job_id in &self.ai.task_expanded_jobs {
                     if let Some(detail) = self.backend.get_bg_job_detail(job_id) {
-                        self.ai_task_job_details.insert(job_id.clone(), detail);
+                        self.ai.task_job_details.insert(job_id.clone(), detail);
                     }
                 }
             }
             UiEvent::AiBackgroundJobSettled(detail) => {
                 let job_id = detail.summary.job_id.clone();
-                if self.ai_task_expanded_jobs.contains(&job_id) {
-                    self.ai_task_job_details.insert(job_id, detail.clone());
+                if self.ai.task_expanded_jobs.contains(&job_id) {
+                    self.ai.task_job_details.insert(job_id, detail.clone());
                 }
                 let short_cmd: String = detail.summary.command.chars().take(48).collect();
                 match detail.summary.status {
@@ -1621,7 +1345,7 @@ impl LiteConnectGpuiApp {
                         self.status_line = format!("后台任务完成: {short_cmd}");
                     }
                     lc_mcp::McpJobStatus::Failed | lc_mcp::McpJobStatus::Timeout => {
-                        self.ai_task_float_tucked = None;
+                        self.ai.task_float_tucked = None;
                         self.status_line = format!("后台任务失败: {short_cmd}");
                     }
                     lc_mcp::McpJobStatus::Cancelled => {
@@ -1631,9 +1355,9 @@ impl LiteConnectGpuiApp {
                 }
                 if detail.summary.status != lc_mcp::McpJobStatus::Cancelled
                     && detail.summary.ai_scope_id.as_deref()
-                        == Some(self.ai_active_scope_id.as_str())
-                    && self.ai_active_request_id.is_none()
-                    && self.ai_bg_wake_count < 3
+                        == Some(self.ai.active_scope_id.as_str())
+                    && self.ai.active_request_id.is_none()
+                    && self.ai.bg_wake_count < 3
                 {
                     self.deliver_bg_job_to_ai(&detail);
                 }
@@ -1669,7 +1393,7 @@ impl LiteConnectGpuiApp {
                 ok,
                 latency_ms,
             } => {
-                self.conn_test_badges.insert(
+                self.conn.test_badges.insert(
                     connection_id,
                     if ok {
                         ConnTestBadge::Ok(latency_ms)
@@ -1824,23 +1548,23 @@ impl LiteConnectGpuiApp {
             }
         }
         if ks.key == "escape" {
-            if self.ai_show_model_picker {
-                self.ai_show_model_picker = false;
+            if self.ai.show_model_picker {
+                self.ai.show_model_picker = false;
                 cx.notify();
                 return;
             }
-            if self.ai_task_panel_open {
-                self.ai_task_panel_open = false;
+            if self.ai.task_panel_open {
+                self.ai.task_panel_open = false;
                 cx.notify();
                 return;
             }
-            if self.ai_knowledge_open {
-                self.ai_knowledge_open = false;
+            if self.ai.knowledge_open {
+                self.ai.knowledge_open = false;
                 self.blur_inputs(window, cx);
                 cx.notify();
                 return;
             }
-            if self.conn_modal.open
+            if self.conn.modal.open
                 || self.db_ui.modal.open
                 || self.db_ui.create_db_modal.is_some()
                 || self.db_ui.drop_confirm_modal.is_some()
@@ -1864,13 +1588,13 @@ impl LiteConnectGpuiApp {
                 cx.notify();
                 return;
             }
-            if self.conn_tools_menu_open
-                || self.conn_tag_dropdown_open
-                || self.conn_sort_dropdown_open
+            if self.conn.tools_menu_open
+                || self.conn.tag_dropdown_open
+                || self.conn.sort_dropdown_open
             {
-                self.conn_tools_menu_open = false;
-                self.conn_tag_dropdown_open = false;
-                self.conn_sort_dropdown_open = false;
+                self.conn.tools_menu_open = false;
+                self.conn.tag_dropdown_open = false;
+                self.conn.sort_dropdown_open = false;
                 cx.notify();
                 return;
             }
@@ -1881,8 +1605,8 @@ impl LiteConnectGpuiApp {
                 cx.notify();
                 return;
             }
-            if self.conn_context_menu.is_some() {
-                self.conn_context_menu = None;
+            if self.conn.context_menu.is_some() {
+                self.conn.context_menu = None;
                 cx.notify();
                 return;
             }
@@ -1952,11 +1676,11 @@ impl LiteConnectGpuiApp {
                 cx.notify();
                 return;
             }
-            if self.ai_usage_popover_msg.take().is_some() {
+            if self.ai.usage_popover_msg.take().is_some() {
                 cx.notify();
                 return;
             }
-            if self.ai_text_selection.take().is_some() {
+            if self.ai.text_selection.take().is_some() {
                 cx.notify();
                 return;
             }
@@ -1975,7 +1699,8 @@ impl LiteConnectGpuiApp {
                 && ks.key.eq_ignore_ascii_case("c");
             if is_copy
                 && let Some(sel_text) = self
-                    .ai_text_selection
+                    .ai
+                    .text_selection
                     .as_ref()
                     .and_then(AiTextSelection::selected_text)
             {
@@ -2299,7 +2024,7 @@ impl LiteConnectGpuiApp {
             self.db_ui.modal.open = false;
             self.db_ui.modal.editing_id = None;
         } else {
-            self.conn_modal.open = false;
+            self.conn.modal.open = false;
         }
         self.blur_inputs(window, cx);
         cx.notify();
@@ -2310,7 +2035,7 @@ impl LiteConnectGpuiApp {
             GroupFilter::Group(i) => self.groups.get(i).map(|g| g.id.clone()),
             _ => None,
         };
-        self.conn_modal = ConnectionModal {
+        self.conn.modal = ConnectionModal {
             open: true,
             port: "22".to_owned(),
             username: "root".to_owned(),
@@ -2320,7 +2045,7 @@ impl LiteConnectGpuiApp {
     }
 
     pub(crate) fn open_edit_conn_modal(&mut self, conn: &Connection) {
-        self.conn_modal = ConnectionModal {
+        self.conn.modal = ConnectionModal {
             open: true,
             editing_id: Some(conn.profile.id.clone()),
             name: conn.profile.name.clone(),
@@ -2361,36 +2086,36 @@ impl LiteConnectGpuiApp {
         shift: bool,
         visible_ids: &[String],
     ) {
-        if shift && let Some(anchor) = self.conn_last_selected_id.as_deref() {
+        if shift && let Some(anchor) = self.conn.last_selected_id.as_deref() {
             let a = visible_ids.iter().position(|id| id == anchor);
             let b = visible_ids.iter().position(|id| id == &conn_id);
             if let (Some(ia), Some(ib)) = (a, b) {
                 let (from, to) = if ia <= ib { (ia, ib) } else { (ib, ia) };
                 for id in &visible_ids[from..=to] {
-                    if !self.conn_selected_ids.contains(id) {
-                        self.conn_selected_ids.push(id.clone());
+                    if !self.conn.selected_ids.contains(id) {
+                        self.conn.selected_ids.push(id.clone());
                     }
                 }
-                self.conn_last_selected_id = Some(conn_id);
+                self.conn.last_selected_id = Some(conn_id);
                 return;
             }
         }
-        if ctrl || !self.conn_selected_ids.is_empty() {
-            if let Some(pos) = self.conn_selected_ids.iter().position(|id| id == &conn_id) {
-                self.conn_selected_ids.remove(pos);
+        if ctrl || !self.conn.selected_ids.is_empty() {
+            if let Some(pos) = self.conn.selected_ids.iter().position(|id| id == &conn_id) {
+                self.conn.selected_ids.remove(pos);
             } else {
-                self.conn_selected_ids.push(conn_id.clone());
+                self.conn.selected_ids.push(conn_id.clone());
             }
         } else {
-            self.conn_selected_ids.push(conn_id.clone());
+            self.conn.selected_ids.push(conn_id.clone());
         }
-        self.conn_last_selected_id = Some(conn_id);
+        self.conn.last_selected_id = Some(conn_id);
     }
 
     #[allow(dead_code)]
     pub(crate) fn connect_selected_connections(&mut self) {
-        let ids = std::mem::take(&mut self.conn_selected_ids);
-        self.conn_last_selected_id = None;
+        let ids = std::mem::take(&mut self.conn.selected_ids);
+        self.conn.last_selected_id = None;
         let count = ids.len();
         for id in ids {
             self.backend.connect_saved(id, 120, 36);
@@ -2402,10 +2127,11 @@ impl LiteConnectGpuiApp {
 
     #[allow(dead_code)]
     pub(crate) fn test_selected_connections(&mut self) {
-        let ids = self.conn_selected_ids.clone();
+        let ids = self.conn.selected_ids.clone();
         let count = ids.len();
         for id in ids {
-            self.conn_test_badges
+            self.conn
+                .test_badges
                 .insert(id.clone(), ConnTestBadge::Testing);
             self.backend.test_saved_connection(id);
         }
@@ -2449,8 +2175,8 @@ impl LiteConnectGpuiApp {
     }
 
     pub(crate) fn sync_ai_lists_reset(&self, scroll_to_end: bool) {
-        let len = self.ai_messages.len();
-        for list in [&self.ai_ws_list, &self.ai_drawer_list] {
+        let len = self.ai.messages.len();
+        for list in [&self.ai.ws_list, &self.ai.drawer_list] {
             list.reset(len);
             if scroll_to_end && len > 0 {
                 list.set_follow_mode(gpui::FollowMode::Tail);
@@ -2465,7 +2191,7 @@ impl LiteConnectGpuiApp {
         new_count: usize,
         follow_tail: bool,
     ) {
-        for list in [&self.ai_ws_list, &self.ai_drawer_list] {
+        for list in [&self.ai.ws_list, &self.ai.drawer_list] {
             list.splice(old_range.clone(), new_count);
             if follow_tail {
                 list.set_follow_mode(gpui::FollowMode::Tail);
@@ -2475,7 +2201,7 @@ impl LiteConnectGpuiApp {
     }
 
     pub(crate) fn sync_ai_lists_remeasure(&self, idx: usize) {
-        for list in [&self.ai_ws_list, &self.ai_drawer_list] {
+        for list in [&self.ai.ws_list, &self.ai.drawer_list] {
             if idx < list.item_count() {
                 list.remeasure_items(idx..idx + 1);
             }
@@ -2483,14 +2209,15 @@ impl LiteConnectGpuiApp {
     }
 
     fn maybe_autoscroll_ai_bottom(&self) {
-        if let Some(last_idx) = self.ai_messages.len().checked_sub(1) {
+        if let Some(last_idx) = self.ai.messages.len().checked_sub(1) {
             self.sync_ai_lists_remeasure(last_idx);
         }
     }
 
     pub(crate) fn persist_ai_history(&self) {
         let items: Vec<LoadedAiMessage> = self
-            .ai_messages
+            .ai
+            .messages
             .iter()
             .map(|m| LoadedAiMessage {
                 role: m.role,
@@ -2502,20 +2229,21 @@ impl LiteConnectGpuiApp {
             })
             .collect();
         let title = self
-            .ai_threads
+            .ai
+            .threads
             .iter()
-            .find(|t| t.scope_id == self.ai_active_scope_id && t.id == self.ai_active_thread_id)
+            .find(|t| t.scope_id == self.ai.active_scope_id && t.id == self.ai.active_thread_id)
             .map_or("", |t| t.title.as_str());
         self.backend.save_ai_thread_messages(
-            &self.ai_active_scope_id,
-            &self.ai_active_thread_id,
+            &self.ai.active_scope_id,
+            &self.ai.active_thread_id,
             title,
             &items,
         );
     }
 
     fn sort_ai_threads(&mut self) {
-        self.ai_threads.sort_by(|a, b| {
+        self.ai.threads.sort_by(|a, b| {
             b.pinned
                 .cmp(&a.pinned)
                 .then_with(|| b.updated_at.cmp(&a.updated_at))
@@ -2539,11 +2267,11 @@ impl LiteConnectGpuiApp {
     }
 
     pub(crate) fn abort_active_ai_request(&mut self) {
-        if let Some(req_id) = self.ai_active_request_id.take() {
+        if let Some(req_id) = self.ai.active_request_id.take() {
             self.backend.abort_ai_stream(&req_id);
-            self.ai_active_target_cids.clear();
-            self.ai_active_target_sids.clear();
-            if let Some(last) = self.ai_messages.last_mut() {
+            self.ai.active_target_cids.clear();
+            self.ai.active_target_sids.clear();
+            if let Some(last) = self.ai.messages.last_mut() {
                 last.streaming = false;
                 for r in &mut last.tool_runs {
                     if r.status == crate::backend::AiToolRunStatus::Running {
@@ -2560,36 +2288,40 @@ impl LiteConnectGpuiApp {
     }
 
     pub(crate) fn ai_running_task_count(&self) -> usize {
-        self.ai_bg_jobs
+        self.ai
+            .bg_jobs
             .iter()
             .filter(|j| j.status == lc_mcp::McpJobStatus::Running)
             .count()
     }
 
     pub(crate) fn ai_scheduled_task_count(&self) -> usize {
-        self.ai_bg_jobs
+        self.ai
+            .bg_jobs
             .iter()
             .filter(|j| j.status == lc_mcp::McpJobStatus::Scheduled)
             .count()
     }
 
     pub(crate) fn host_has_ai_background_task(&self, connection_id: &str) -> bool {
-        self.ai_bg_jobs
+        self.ai
+            .bg_jobs
             .iter()
             .any(|j| j.status.is_active() && j.connection_id.as_deref() == Some(connection_id))
     }
 
     pub(crate) fn session_has_ai_background_task(&self, session_id: &SessionId) -> bool {
-        self.ai_bg_jobs
+        self.ai
+            .bg_jobs
             .iter()
             .any(|j| j.status.is_active() && j.session_id == session_id.as_str())
     }
 
     fn deliver_bg_job_to_ai(&mut self, detail: &lc_mcp::McpJobDetail) {
-        if self.ai_profile.base_url.trim().is_empty() || self.ai_profile.model.trim().is_empty() {
+        if self.ai.profile.base_url.trim().is_empty() || self.ai.profile.model.trim().is_empty() {
             return;
         }
-        self.ai_bg_wake_count = self.ai_bg_wake_count.saturating_add(1);
+        self.ai.bg_wake_count = self.ai.bg_wake_count.saturating_add(1);
         let payload = serde_json::json!({
             "jobId": detail.summary.job_id,
             "connectionId": detail.summary.connection_id,
@@ -2605,8 +2337,8 @@ impl LiteConnectGpuiApp {
         let notice = format!(
             "[后台任务结果通知] 以下后台任务已结束，请直接分析结果并向用户汇报（不要重新执行或轮询 get_job）：\n{payload}"
         );
-        let prev_len = self.ai_messages.len();
-        self.ai_messages.push(AiChatBubble {
+        let prev_len = self.ai.messages.len();
+        self.ai.messages.push(AiChatBubble {
             role: AiRole::User,
             content: notice,
             reasoning: String::new(),
@@ -2618,7 +2350,8 @@ impl LiteConnectGpuiApp {
             streaming: false,
         });
         let history: Vec<AiMessage> = self
-            .ai_messages
+            .ai
+            .messages
             .iter()
             .map(|m| AiMessage {
                 role: m.role,
@@ -2628,7 +2361,7 @@ impl LiteConnectGpuiApp {
                 reasoning_content: (!m.reasoning.is_empty()).then(|| m.reasoning.clone()),
             })
             .collect();
-        self.ai_messages.push(AiChatBubble {
+        self.ai.messages.push(AiChatBubble {
             role: AiRole::Assistant,
             content: String::new(),
             reasoning: String::new(),
@@ -2642,37 +2375,37 @@ impl LiteConnectGpuiApp {
         self.sync_ai_lists_splice(prev_len..prev_len, 2, true);
         let req_id = format!("ai-{}", Uuid::new_v4());
         let (target_hosts, terminal_sessions) = self.build_ai_agent_targets();
-        self.ai_active_request_id = Some(req_id.clone());
-        self.ai_active_target_cids = target_hosts
+        self.ai.active_request_id = Some(req_id.clone());
+        self.ai.active_target_cids = target_hosts
             .iter()
             .map(|h| h.connection_id.clone())
             .collect();
-        self.ai_active_target_sids = terminal_sessions.values().cloned().collect();
+        self.ai.active_target_sids = terminal_sessions.values().cloned().collect();
         self.persist_ai_history();
         self.backend.send_ai_agent_stream(
             req_id,
-            self.ai_profile.clone(),
+            self.ai.profile.clone(),
             history,
             target_hosts,
             terminal_sessions,
-            self.ai_tool_permission,
-            Some(self.ai_active_scope_id.clone()),
+            self.ai.tool_permission,
+            Some(self.ai.active_scope_id.clone()),
         );
     }
 
     pub(crate) fn new_ai_thread(&mut self) {
-        self.ai_bg_wake_count = 0;
-        if let Some(req_id) = self.ai_active_request_id.take() {
+        self.ai.bg_wake_count = 0;
+        if let Some(req_id) = self.ai.active_request_id.take() {
             self.backend.abort_ai_stream(&req_id);
-            self.ai_active_target_cids.clear();
-            self.ai_active_target_sids.clear();
+            self.ai.active_target_cids.clear();
+            self.ai.active_target_sids.clear();
         }
         self.persist_ai_history();
-        let (scope_id, connection_ids) = if self.ai_workspace_active {
+        let (scope_id, connection_ids) = if self.ai.workspace_active {
             (
                 self.backend
-                    .ensure_ai_scope_for_hosts(&self.ai_workspace_hosts, &self.connections),
-                self.ai_workspace_hosts.clone(),
+                    .ensure_ai_scope_for_hosts(&self.ai.workspace_hosts, &self.connections),
+                self.ai.workspace_hosts.clone(),
             )
         } else if let Some(sess) = self.active_session_idx.and_then(|i| self.sessions.get(i)) {
             let ids = vec![sess.connection_id.clone()];
@@ -2693,7 +2426,7 @@ impl LiteConnectGpuiApp {
         .unwrap_or(0);
         let id = format!("thread-{now_ms}");
         let host_label = self.ai_host_label_for_ids(&connection_ids);
-        self.ai_threads.insert(
+        self.ai.threads.insert(
             0,
             AiThreadSummary {
                 scope_id: scope_id.clone(),
@@ -2708,39 +2441,40 @@ impl LiteConnectGpuiApp {
             },
         );
         self.sort_ai_threads();
-        self.ai_active_scope_id = scope_id;
-        self.ai_active_thread_id = id;
-        self.ai_messages.clear();
+        self.ai.active_scope_id = scope_id;
+        self.ai.active_thread_id = id;
+        self.ai.messages.clear();
         self.sync_ai_lists_reset(false);
-        self.ai_show_archived = false;
-        self.ai_show_threads = false;
-        self.ai_confirm_exec_key = None;
+        self.ai.show_archived = false;
+        self.ai.show_threads = false;
+        self.ai.confirm_exec_key = None;
         self.refresh_ai_knowledge();
     }
 
     pub(crate) fn switch_ai_thread(&mut self, scope_id: String, thread_id: String) {
-        if scope_id == self.ai_active_scope_id && thread_id == self.ai_active_thread_id {
-            self.ai_show_threads = false;
+        if scope_id == self.ai.active_scope_id && thread_id == self.ai.active_thread_id {
+            self.ai.show_threads = false;
             return;
         }
-        if let Some(req_id) = self.ai_active_request_id.take() {
+        if let Some(req_id) = self.ai.active_request_id.take() {
             self.backend.abort_ai_stream(&req_id);
-            self.ai_active_target_cids.clear();
-            self.ai_active_target_sids.clear();
+            self.ai.active_target_cids.clear();
+            self.ai.active_target_sids.clear();
         }
         self.persist_ai_history();
-        self.ai_active_scope_id = scope_id;
-        self.ai_active_thread_id = thread_id;
+        self.ai.active_scope_id = scope_id;
+        self.ai.active_thread_id = thread_id;
         if let Some(t) = self
-            .ai_threads
+            .ai
+            .threads
             .iter()
-            .find(|t| t.scope_id == self.ai_active_scope_id && t.id == self.ai_active_thread_id)
+            .find(|t| t.scope_id == self.ai.active_scope_id && t.id == self.ai.active_thread_id)
         {
-            self.ai_workspace_hosts.clone_from(&t.connection_ids);
+            self.ai.workspace_hosts.clone_from(&t.connection_ids);
         }
-        self.ai_messages = self
+        self.ai.messages = self
             .backend
-            .load_ai_thread_messages(&self.ai_active_scope_id, &self.ai_active_thread_id)
+            .load_ai_thread_messages(&self.ai.active_scope_id, &self.ai.active_thread_id)
             .into_iter()
             .map(|m| AiChatBubble {
                 role: m.role,
@@ -2755,14 +2489,15 @@ impl LiteConnectGpuiApp {
             })
             .collect();
         self.sync_ai_lists_reset(true);
-        self.ai_show_threads = false;
-        self.ai_confirm_exec_key = None;
+        self.ai.show_threads = false;
+        self.ai.confirm_exec_key = None;
         self.refresh_ai_knowledge();
     }
 
     pub(crate) fn toggle_pin_ai_thread(&mut self, scope_id: &str, thread_id: &str) {
         if let Some(t) = self
-            .ai_threads
+            .ai
+            .threads
             .iter_mut()
             .find(|t| t.scope_id == scope_id && t.id == thread_id)
         {
@@ -2776,7 +2511,8 @@ impl LiteConnectGpuiApp {
 
     pub(crate) fn toggle_archive_ai_thread(&mut self, scope_id: &str, thread_id: &str) {
         if let Some(t) = self
-            .ai_threads
+            .ai
+            .threads
             .iter_mut()
             .find(|t| t.scope_id == scope_id && t.id == thread_id)
         {
@@ -2790,18 +2526,19 @@ impl LiteConnectGpuiApp {
 
     pub(crate) fn delete_ai_thread(&mut self, scope_id: &str, thread_id: &str) {
         self.backend.delete_ai_thread_in_scope(scope_id, thread_id);
-        self.ai_threads
+        self.ai
+            .threads
             .retain(|t| !(t.scope_id == scope_id && t.id == thread_id));
-        if self.ai_active_scope_id == scope_id && self.ai_active_thread_id == thread_id {
-            if let Some(next) = self.ai_threads.iter().find(|t| !t.archived) {
+        if self.ai.active_scope_id == scope_id && self.ai.active_thread_id == thread_id {
+            if let Some(next) = self.ai.threads.iter().find(|t| !t.archived) {
                 let ns = next.scope_id.clone();
                 let nid = next.id.clone();
-                self.ai_workspace_hosts.clone_from(&next.connection_ids);
-                self.ai_active_scope_id = ns;
-                self.ai_active_thread_id = nid;
-                self.ai_messages = self
+                self.ai.workspace_hosts.clone_from(&next.connection_ids);
+                self.ai.active_scope_id = ns;
+                self.ai.active_thread_id = nid;
+                self.ai.messages = self
                     .backend
-                    .load_ai_thread_messages(&self.ai_active_scope_id, &self.ai_active_thread_id)
+                    .load_ai_thread_messages(&self.ai.active_scope_id, &self.ai.active_thread_id)
                     .into_iter()
                     .map(|m| AiChatBubble {
                         role: m.role,
@@ -2817,7 +2554,7 @@ impl LiteConnectGpuiApp {
                     .collect();
                 self.sync_ai_lists_reset(true);
             } else {
-                self.ai_messages.clear();
+                self.ai.messages.clear();
                 self.new_ai_thread();
             }
             self.refresh_ai_knowledge();
@@ -2825,24 +2562,26 @@ impl LiteConnectGpuiApp {
     }
 
     pub(crate) fn send_quick_ai_prompt(&mut self, prompt: &str) {
-        prompt.clone_into(&mut self.ai_prompt);
+        prompt.clone_into(&mut self.ai.prompt);
         self.submit_ai_prompt();
     }
 
     pub(crate) fn regenerate_last_ai_reply(&mut self) {
-        if self.ai_active_request_id.is_some() {
+        if self.ai.active_request_id.is_some() {
             return;
         }
         let popped = self
-            .ai_messages
+            .ai
+            .messages
             .last()
             .is_some_and(|m| m.role == AiRole::Assistant);
-        let old_len = self.ai_messages.len();
+        let old_len = self.ai.messages.len();
         if popped {
-            self.ai_messages.pop();
+            self.ai.messages.pop();
         }
         let history: Vec<AiMessage> = self
-            .ai_messages
+            .ai
+            .messages
             .iter()
             .map(|m| AiMessage {
                 role: m.role,
@@ -2858,8 +2597,8 @@ impl LiteConnectGpuiApp {
             }
             return;
         }
-        let insert_start = self.ai_messages.len();
-        self.ai_messages.push(AiChatBubble {
+        let insert_start = self.ai.messages.len();
+        self.ai.messages.push(AiChatBubble {
             role: AiRole::Assistant,
             content: String::new(),
             reasoning: String::new(),
@@ -2873,21 +2612,21 @@ impl LiteConnectGpuiApp {
         self.sync_ai_lists_splice(insert_start..old_len, 1, true);
         let req_id = format!("ai-{}", Uuid::new_v4());
         let (target_hosts, terminal_sessions) = self.build_ai_agent_targets();
-        self.ai_active_request_id = Some(req_id.clone());
-        self.ai_active_target_cids = target_hosts
+        self.ai.active_request_id = Some(req_id.clone());
+        self.ai.active_target_cids = target_hosts
             .iter()
             .map(|h| h.connection_id.clone())
             .collect();
-        self.ai_active_target_sids = terminal_sessions.values().cloned().collect();
-        self.ai_bg_wake_count = 0;
+        self.ai.active_target_sids = terminal_sessions.values().cloned().collect();
+        self.ai.bg_wake_count = 0;
         self.backend.send_ai_agent_stream(
             req_id,
-            self.ai_profile.clone(),
+            self.ai.profile.clone(),
             history,
             target_hosts,
             terminal_sessions,
-            self.ai_tool_permission,
-            Some(self.ai_active_scope_id.clone()),
+            self.ai.tool_permission,
+            Some(self.ai.active_scope_id.clone()),
         );
     }
 
@@ -2913,19 +2652,20 @@ impl LiteConnectGpuiApp {
         self.show_resources_popup = false;
         self.app_mode = AppMode::Ssh;
         self.home_active = false;
-        self.ai_workspace_open = true;
-        self.ai_workspace_active = true;
-        self.ai_show_config = false;
-        self.ai_host_picker_open = false;
+        self.ai.workspace_open = true;
+        self.ai.workspace_active = true;
+        self.ai.show_config = false;
+        self.ai.host_picker_open = false;
         if let Some(ids) = host_ids
             && !ids.is_empty()
         {
-            self.ai_workspace_hosts = ids;
+            self.ai.workspace_hosts = ids;
             let scope_id = self
                 .backend
-                .ensure_ai_scope_for_hosts(&self.ai_workspace_hosts, &self.connections);
+                .ensure_ai_scope_for_hosts(&self.ai.workspace_hosts, &self.connections);
             if let Some(existing) = self
-                .ai_threads
+                .ai
+                .threads
                 .iter()
                 .find(|t| !t.archived && t.scope_id == scope_id)
             {
@@ -2937,33 +2677,33 @@ impl LiteConnectGpuiApp {
             }
             self.status_line = format!(
                 "已打开 AI 会话工作台（已关联 {} 台主机）",
-                self.ai_workspace_hosts.len()
+                self.ai.workspace_hosts.len()
             );
         } else {
             "已打开独立 AI 会话工作台".clone_into(&mut self.status_line);
         }
-        if !self.ai_workspace_hosts.is_empty() {
+        if !self.ai.workspace_hosts.is_empty() {
             let term_map = self.live_terminal_session_map();
             self.backend
-                .ensure_ai_hosts_connected(self.ai_workspace_hosts.clone(), term_map);
+                .ensure_ai_hosts_connected(self.ai.workspace_hosts.clone(), term_map);
         }
         self.refresh_ai_knowledge();
     }
 
     pub(crate) fn close_ai_workspace(&mut self) {
-        self.ai_workspace_open = false;
-        self.ai_workspace_active = false;
-        self.ai_host_picker_open = false;
+        self.ai.workspace_open = false;
+        self.ai.workspace_active = false;
+        self.ai.host_picker_open = false;
         if self.active_session_idx.is_none() {
             self.home_active = true;
         }
     }
 
     pub(crate) fn toggle_ai_workspace_host(&mut self, conn_id: &str) {
-        if let Some(pos) = self.ai_workspace_hosts.iter().position(|id| id == conn_id) {
-            self.ai_workspace_hosts.remove(pos);
+        if let Some(pos) = self.ai.workspace_hosts.iter().position(|id| id == conn_id) {
+            self.ai.workspace_hosts.remove(pos);
         } else {
-            self.ai_workspace_hosts.push(conn_id.to_owned());
+            self.ai.workspace_hosts.push(conn_id.to_owned());
             let term_map = self.live_terminal_session_map();
             self.backend
                 .ensure_ai_hosts_connected(vec![conn_id.to_owned()], term_map);
@@ -2993,12 +2733,12 @@ impl LiteConnectGpuiApp {
     }
 
     fn build_ai_agent_targets(&self) -> (Vec<AiTargetHost>, HashMap<String, SessionId>) {
-        let host_ids: Vec<String> = if self.ai_workspace_active {
-            self.ai_workspace_hosts.clone()
+        let host_ids: Vec<String> = if self.ai.workspace_active {
+            self.ai.workspace_hosts.clone()
         } else if let Some(sess) = self.active_session_idx.and_then(|i| self.sessions.get(i)) {
             vec![sess.connection_id.clone()]
         } else {
-            self.ai_workspace_hosts.clone()
+            self.ai.workspace_hosts.clone()
         };
         let targets = host_ids
             .iter()
@@ -3083,16 +2823,16 @@ impl LiteConnectGpuiApp {
     }
 
     pub(crate) fn submit_ai_prompt(&mut self) {
-        let prompt = self.ai_prompt.trim().to_owned();
-        if prompt.is_empty() || self.ai_active_request_id.is_some() {
+        let prompt = self.ai.prompt.trim().to_owned();
+        if prompt.is_empty() || self.ai.active_request_id.is_some() {
             return;
         }
-        if self.ai_profile.base_url.trim().is_empty() || self.ai_profile.model.trim().is_empty() {
-            self.ai_show_config = true;
+        if self.ai.profile.base_url.trim().is_empty() || self.ai.profile.model.trim().is_empty() {
+            self.ai.show_config = true;
             "请先配置 AI 接口地址与模型".clone_into(&mut self.status_line);
             return;
         }
-        self.ai_prompt.clear();
+        self.ai.prompt.clear();
         let now_ms = i64::try_from(
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -3101,11 +2841,12 @@ impl LiteConnectGpuiApp {
         )
         .unwrap_or(0);
         // Auto-title active thread from the first user message & bump recency.
-        let is_first = self.ai_messages.is_empty();
+        let is_first = self.ai.messages.is_empty();
         if let Some(t) = self
-            .ai_threads
+            .ai
+            .threads
             .iter_mut()
-            .find(|t| t.scope_id == self.ai_active_scope_id && t.id == self.ai_active_thread_id)
+            .find(|t| t.scope_id == self.ai.active_scope_id && t.id == self.ai.active_thread_id)
         {
             if is_first || t.title.trim().is_empty() || t.title == "新对话" {
                 let short: String = prompt.chars().take(18).collect();
@@ -3114,11 +2855,11 @@ impl LiteConnectGpuiApp {
                 }
             }
             t.updated_at = now_ms;
-            t.message_count = self.ai_messages.len() + 2;
+            t.message_count = self.ai.messages.len() + 2;
         }
         self.sort_ai_threads();
-        let prev_len = self.ai_messages.len();
-        self.ai_messages.push(AiChatBubble {
+        let prev_len = self.ai.messages.len();
+        self.ai.messages.push(AiChatBubble {
             role: AiRole::User,
             content: prompt,
             reasoning: String::new(),
@@ -3130,7 +2871,8 @@ impl LiteConnectGpuiApp {
             streaming: false,
         });
         let history: Vec<AiMessage> = self
-            .ai_messages
+            .ai
+            .messages
             .iter()
             .map(|m| AiMessage {
                 role: m.role,
@@ -3140,7 +2882,7 @@ impl LiteConnectGpuiApp {
                 reasoning_content: (!m.reasoning.is_empty()).then(|| m.reasoning.clone()),
             })
             .collect();
-        self.ai_messages.push(AiChatBubble {
+        self.ai.messages.push(AiChatBubble {
             role: AiRole::Assistant,
             content: String::new(),
             reasoning: String::new(),
@@ -3154,22 +2896,22 @@ impl LiteConnectGpuiApp {
         self.sync_ai_lists_splice(prev_len..prev_len, 2, true);
         let req_id = format!("ai-{}", Uuid::new_v4());
         let (target_hosts, terminal_sessions) = self.build_ai_agent_targets();
-        self.ai_active_request_id = Some(req_id.clone());
-        self.ai_active_target_cids = target_hosts
+        self.ai.active_request_id = Some(req_id.clone());
+        self.ai.active_target_cids = target_hosts
             .iter()
             .map(|h| h.connection_id.clone())
             .collect();
-        self.ai_active_target_sids = terminal_sessions.values().cloned().collect();
-        self.ai_bg_wake_count = 0;
+        self.ai.active_target_sids = terminal_sessions.values().cloned().collect();
+        self.ai.bg_wake_count = 0;
         self.persist_ai_history();
         self.backend.send_ai_agent_stream(
             req_id,
-            self.ai_profile.clone(),
+            self.ai.profile.clone(),
             history,
             target_hosts,
             terminal_sessions,
-            self.ai_tool_permission,
-            Some(self.ai_active_scope_id.clone()),
+            self.ai.tool_permission,
+            Some(self.ai.active_scope_id.clone()),
         );
     }
 
@@ -3513,7 +3255,7 @@ impl LiteConnectGpuiApp {
         }
         self.active_session_idx = Some(idx);
         self.home_active = false;
-        self.ai_workspace_active = false;
+        self.ai.workspace_active = false;
         let sess = &self.sessions[idx];
         self.host_tabs.select(&sess.connection_id, &sess.session_id);
         if sess.disconnected {
@@ -3616,17 +3358,17 @@ impl LiteConnectGpuiApp {
     }
 
     pub(crate) fn commit_new_connection(&mut self) {
-        let host = self.conn_modal.host.trim().to_owned();
-        let username = self.conn_modal.username.trim().to_owned();
+        let host = self.conn.modal.host.trim().to_owned();
+        let username = self.conn.modal.username.trim().to_owned();
         if host.is_empty() || username.is_empty() {
             "请填写主机和用户名".clone_into(&mut self.status_line);
             return;
         }
-        let port = self.conn_modal.port.trim().parse::<u16>().unwrap_or(22);
-        let name = if self.conn_modal.name.trim().is_empty() {
+        let port = self.conn.modal.port.trim().parse::<u16>().unwrap_or(22);
+        let name = if self.conn.modal.name.trim().is_empty() {
             format!("{username}@{host}")
         } else {
-            self.conn_modal.name.trim().to_owned()
+            self.conn.modal.name.trim().to_owned()
         };
         let now = i64::try_from(
             SystemTime::now()
@@ -3635,9 +3377,10 @@ impl LiteConnectGpuiApp {
                 .as_millis(),
         )
         .unwrap_or(0);
-        let pk = self.conn_modal.private_key.trim();
+        let pk = self.conn.modal.private_key.trim();
         let conn = if let Some(existing) = self
-            .conn_modal
+            .conn
+            .modal
             .editing_id
             .as_deref()
             .and_then(|eid| self.connections.iter().find(|c| c.profile.id == eid))
@@ -3647,20 +3390,21 @@ impl LiteConnectGpuiApp {
             updated.profile.host = host;
             updated.profile.port = port;
             updated.profile.username = username;
-            updated.profile.password = self.conn_modal.password.clone();
-            updated.profile.x11_forwarding = Some(self.conn_modal.x11_forwarding);
-            updated.profile.x11_mode = Some(if self.conn_modal.x11_forwarding {
-                self.conn_modal.x11_mode
+            updated.profile.password = self.conn.modal.password.clone();
+            updated.profile.x11_forwarding = Some(self.conn.modal.x11_forwarding);
+            updated.profile.x11_mode = Some(if self.conn.modal.x11_forwarding {
+                self.conn.modal.x11_mode
             } else {
                 lc_protocol::X11Mode::Off
             });
             updated.profile.x11_host = self
-                .conn_modal
+                .conn
+                .modal
                 .x11_forwarding
                 .then(|| "127.0.0.1".to_owned());
-            updated.profile.x11_display = (self.conn_modal.x11_forwarding
-                && self.conn_modal.x11_mode == lc_protocol::X11Mode::Custom)
-                .then_some(self.conn_modal.x11_display);
+            updated.profile.x11_display = (self.conn.modal.x11_forwarding
+                && self.conn.modal.x11_mode == lc_protocol::X11Mode::Custom)
+                .then_some(self.conn.modal.x11_display);
             if !pk.is_empty() {
                 updated.profile.private_key = Some(pk.to_owned());
                 updated.private_key_encrypted = Some(false);
@@ -3668,19 +3412,20 @@ impl LiteConnectGpuiApp {
             } else {
                 updated.profile.private_key = None;
             }
-            if !self.conn_modal.password.is_empty() {
+            if !self.conn.modal.password.is_empty() {
                 updated.encrypted = Some(false);
             }
-            updated.group.clone_from(&self.conn_modal.group_id);
-            updated.note = (!self.conn_modal.note.trim().is_empty())
-                .then(|| self.conn_modal.note.trim().to_owned());
+            updated.group.clone_from(&self.conn.modal.group_id);
+            updated.note = (!self.conn.modal.note.trim().is_empty())
+                .then(|| self.conn.modal.note.trim().to_owned());
             updated.color_tag =
-                (!self.conn_modal.color_tag.is_empty()).then(|| self.conn_modal.color_tag.clone());
+                (!self.conn.modal.color_tag.is_empty()).then(|| self.conn.modal.color_tag.clone());
             updated.updated_at = now;
             updated
         } else {
             let id = self
-                .conn_modal
+                .conn
+                .modal
                 .editing_id
                 .clone()
                 .unwrap_or_else(|| Uuid::new_v4().to_string());
@@ -3691,21 +3436,22 @@ impl LiteConnectGpuiApp {
                     host,
                     port,
                     username,
-                    password: self.conn_modal.password.clone(),
+                    password: self.conn.modal.password.clone(),
                     keepalive_interval: Some(self.prefs.keepalive_secs),
-                    x11_forwarding: Some(self.conn_modal.x11_forwarding),
-                    x11_mode: Some(if self.conn_modal.x11_forwarding {
-                        self.conn_modal.x11_mode
+                    x11_forwarding: Some(self.conn.modal.x11_forwarding),
+                    x11_mode: Some(if self.conn.modal.x11_forwarding {
+                        self.conn.modal.x11_mode
                     } else {
                         lc_protocol::X11Mode::Off
                     }),
                     x11_host: self
-                        .conn_modal
+                        .conn
+                        .modal
                         .x11_forwarding
                         .then(|| "127.0.0.1".to_owned()),
-                    x11_display: (self.conn_modal.x11_forwarding
-                        && self.conn_modal.x11_mode == lc_protocol::X11Mode::Custom)
-                        .then_some(self.conn_modal.x11_display),
+                    x11_display: (self.conn.modal.x11_forwarding
+                        && self.conn.modal.x11_mode == lc_protocol::X11Mode::Custom)
+                        .then_some(self.conn.modal.x11_display),
                     private_key: (!pk.is_empty()).then(|| pk.to_owned()),
                     jump_host: None,
                     jump_port: None,
@@ -3721,12 +3467,12 @@ impl LiteConnectGpuiApp {
                 private_key_encrypted: None,
                 jump_password_encrypted: None,
                 jump_private_key_encrypted: None,
-                group: self.conn_modal.group_id.clone(),
+                group: self.conn.modal.group_id.clone(),
                 order: Some(0),
-                note: (!self.conn_modal.note.trim().is_empty())
-                    .then(|| self.conn_modal.note.trim().to_owned()),
-                color_tag: (!self.conn_modal.color_tag.is_empty())
-                    .then(|| self.conn_modal.color_tag.clone()),
+                note: (!self.conn.modal.note.trim().is_empty())
+                    .then(|| self.conn.modal.note.trim().to_owned()),
+                color_tag: (!self.conn.modal.color_tag.is_empty())
+                    .then(|| self.conn.modal.color_tag.clone()),
                 pinned: Some(false),
                 use_count: Some(0),
                 last_connected_at: None,
@@ -3741,7 +3487,7 @@ impl LiteConnectGpuiApp {
         match self.backend.save_connection(&conn) {
             Ok(()) => {
                 self.connections = self.backend.list_connections();
-                self.conn_modal.open = false;
+                self.conn.modal.open = false;
                 self.status_line = format!("已保存连接 {name}");
             }
             Err(err) => {
@@ -3754,7 +3500,7 @@ impl LiteConnectGpuiApp {
     fn render_titlebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let home_active = self.app_mode == AppMode::Ssh
             && self.home_active
-            && !self.ai_workspace_active
+            && !self.ai.workspace_active
             && !self.show_settings;
 
         let mut tabs_row = div()
@@ -3778,8 +3524,8 @@ impl LiteConnectGpuiApp {
                     .child("设置"),
             );
         } else if self.app_mode == AppMode::Ssh {
-            if self.ai_workspace_open {
-                let is_ai_active = self.ai_workspace_active;
+            if self.ai.workspace_open {
+                let is_ai_active = self.ai.workspace_active;
                 let mut ai_tab = div()
                     .id("ai-workspace-tab")
                     .flex_shrink_0()
@@ -3794,7 +3540,7 @@ impl LiteConnectGpuiApp {
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.show_settings = false;
                         this.home_active = false;
-                        this.ai_workspace_active = true;
+                        this.ai.workspace_active = true;
                         cx.notify();
                     }));
 
@@ -3820,7 +3566,7 @@ impl LiteConnectGpuiApp {
                             .text_color(if is_ai_active { accent() } else { icon_muted() }),
                     )
                     .child("AI 会话")
-                    .when(self.ai_active_request_id.is_some(), |d| {
+                    .when(self.ai.active_request_id.is_some(), |d| {
                         d.child(
                             div()
                                 .id("ai-ws-tab-bg-indicator")
@@ -3872,7 +3618,7 @@ impl LiteConnectGpuiApp {
                 };
 
                 let is_active = !self.home_active
-                    && !self.ai_workspace_active
+                    && !self.ai.workspace_active
                     && self.active_session_idx == Some(idx);
                 let dot_color = if sess.disconnected {
                     danger()
@@ -3883,7 +3629,7 @@ impl LiteConnectGpuiApp {
                 let drag_title = title.clone();
                 let can_drag_host_tab = self.app_mode == AppMode::Ssh
                     && !self.home_active
-                    && !self.ai_workspace_active
+                    && !self.ai.workspace_active
                     && !self.show_settings
                     && self.active_session_idx.is_some();
 
@@ -4067,7 +3813,7 @@ impl LiteConnectGpuiApp {
                                 this.show_settings = false;
                                 this.show_resources_popup = false;
                                 this.app_mode = AppMode::Ssh;
-                                this.ai_workspace_active = false;
+                                this.ai.workspace_active = false;
                                 this.home_active = true;
                                 cx.notify();
                             }))
@@ -4305,7 +4051,7 @@ impl LiteConnectGpuiApp {
                     this.show_settings = false;
                     this.show_resources_popup = false;
                     if mode == AppMode::Ssh && this.app_mode == AppMode::Ssh {
-                        this.ai_workspace_active = false;
+                        this.ai.workspace_active = false;
                         this.home_active = true;
                     }
                     this.app_mode = mode;
@@ -4354,19 +4100,20 @@ impl LiteConnectGpuiApp {
         let scope_id = self
             .backend
             .ensure_ai_scope_for_hosts(std::slice::from_ref(&conn_id), &self.connections);
-        if self.ai_active_scope_id == scope_id {
+        if self.ai.active_scope_id == scope_id {
             self.refresh_ai_knowledge();
             return;
         }
         if let Some(existing) = self
-            .ai_threads
+            .ai
+            .threads
             .iter()
             .find(|t| !t.archived && t.scope_id == scope_id)
         {
             let tid = existing.id.clone();
             self.switch_ai_thread(scope_id, tid);
         } else {
-            self.ai_workspace_hosts = vec![conn_id];
+            self.ai.workspace_hosts = vec![conn_id];
             self.new_ai_thread();
         }
         self.refresh_ai_knowledge();
@@ -4481,14 +4228,14 @@ impl LiteConnectGpuiApp {
         if self.app_mode != AppMode::Ssh
             || self.show_settings
             || self.pending_host_key.is_some()
-            || self.conn_modal.open
+            || self.conn.modal.open
             || self.db_ui.modal.open
             || self.sftp.editor.is_some()
             || self.jump_open
             || self.show_shortcuts
             || self.show_resources_popup
             || self.sftp.context_menu.is_some()
-            || self.conn_context_menu.is_some()
+            || self.conn.context_menu.is_some()
             || self.group_context_menu.is_some()
             || self.sftp.props_modal.is_some()
             || self.sftp.dir_sync_modal.is_some()
@@ -4516,7 +4263,7 @@ impl LiteConnectGpuiApp {
                 if !event.is_held || matches!(key.as_str(), "up" | "down") {
                     self.navigate_connections(&key, window, cx);
                 }
-            } else if key == "escape" && self.conn_cursor.take().is_some() {
+            } else if key == "escape" && self.conn.cursor.take().is_some() {
                 cx.notify();
             } else {
                 return false;
@@ -5830,7 +5577,7 @@ impl Render for LiteConnectGpuiApp {
             self.render_settings_page(cx).into_any_element()
         } else {
             match self.app_mode {
-                AppMode::Ssh if self.ai_workspace_active => {
+                AppMode::Ssh if self.ai.workspace_active => {
                     self.render_ai_workspace_page(cx).into_any_element()
                 }
                 AppMode::Ssh if self.home_active || self.active_session_idx.is_none() => {
@@ -5872,7 +5619,7 @@ impl Render for LiteConnectGpuiApp {
             .child({
                 let show_rail = self.show_settings
                     || self.app_mode != AppMode::Ssh
-                    || self.ai_workspace_active
+                    || self.ai.workspace_active
                     || self.home_active
                     || self.active_session_idx.is_none();
                 div()
@@ -5959,10 +5706,10 @@ impl Render for LiteConnectGpuiApp {
                     }),
             );
 
-        if self.conn_modal.open {
+        if self.conn.modal.open {
             root = root.child(self.render_connection_modal(cx));
         }
-        if self.ai_knowledge_open {
+        if self.ai.knowledge_open {
             root = root.child(self.render_ai_knowledge_modal(cx));
         }
         for el in self.render_db_modals(cx) {
@@ -5991,7 +5738,7 @@ impl Render for LiteConnectGpuiApp {
         if let Some(gmenu) = &self.group_context_menu {
             root = root.child(self.render_group_context_menu(gmenu, window.viewport_size(), cx));
         }
-        if let Some(menu) = &self.conn_context_menu {
+        if let Some(menu) = &self.conn.context_menu {
             root = root.child(self.render_conn_context_menu(menu, window.viewport_size(), cx));
         }
         if let Some((sess_idx, pos)) = self.term_context_menu {
@@ -6075,7 +5822,7 @@ impl Render for LiteConnectGpuiApp {
                     .child(hint),
             );
         }
-        if let Some(drag) = &self.conn_drag
+        if let Some(drag) = &self.conn.drag
             && drag.active
         {
             let hint = if let Some(gid) = &drag.hover_group_id {
@@ -6808,7 +6555,7 @@ impl LiteConnectGpuiApp {
             return;
         }
         if let Some((target_id, after)) = drag.hover_conn
-            && self.conn_sort_mode == ConnSortMode::Default
+            && self.conn.sort_mode == ConnSortMode::Default
         {
             let (_, visible, _) = self.filtered_and_sorted_connections();
             let mut order_ids: Vec<String> =
@@ -6952,7 +6699,7 @@ impl LiteConnectGpuiApp {
     ) {
         if self.app_mode != AppMode::Ssh
             || self.home_active
-            || self.ai_workspace_active
+            || self.ai.workspace_active
             || self.show_settings
             || mode == crate::ui::SplitMode::None
         {
@@ -7249,9 +6996,9 @@ impl LiteConnectGpuiApp {
             return;
         }
 
-        if let Some(drag) = self.ai_task_float_drag.as_mut() {
+        if let Some(drag) = self.ai.task_float_drag.as_mut() {
             if !ev.dragging() {
-                self.ai_task_float_drag = None;
+                self.ai.task_float_drag = None;
                 cx.notify();
                 return;
             }
@@ -7260,10 +7007,10 @@ impl LiteConnectGpuiApp {
             if !drag.active && dx.hypot(dy) >= 5.0 {
                 drag.active = true;
                 self.suppress_next_task_click = true;
-                self.ai_task_panel_open = false;
+                self.ai.task_panel_open = false;
             }
             if drag.active {
-                let bounds = self.ai_task_float_bounds.get();
+                let bounds = self.ai.task_float_bounds.get();
                 let w = f32::from(bounds.size.width);
                 let h = f32::from(bounds.size.height);
                 let size = 38.0_f32;
@@ -7291,9 +7038,9 @@ impl LiteConnectGpuiApp {
             return;
         }
 
-        if let Some(drag) = self.conn_drag.as_mut() {
+        if let Some(drag) = self.conn.drag.as_mut() {
             if !ev.dragging() {
-                self.conn_drag = None;
+                self.conn.drag = None;
                 cx.notify();
                 return;
             }
@@ -7312,19 +7059,19 @@ impl LiteConnectGpuiApp {
     }
 
     fn finish_pointer_drag(&mut self, cx: &mut Context<Self>) {
-        if let Some(sel) = self.ai_text_selection.as_mut() {
+        if let Some(sel) = self.ai.text_selection.as_mut() {
             sel.dragging = false;
         }
         let mut changed = self.resize_drag.take().is_some();
         let mut clear_tab_suppress = false;
         let mut clear_tool_suppress = false;
         let mut clear_task_suppress = false;
-        if let Some(drag) = self.ai_task_float_drag.take()
+        if let Some(drag) = self.ai.task_float_drag.take()
             && drag.active
         {
             changed = true;
             clear_task_suppress = true;
-            let bounds = self.ai_task_float_bounds.get();
+            let bounds = self.ai.task_float_bounds.get();
             let w = f32::from(bounds.size.width);
             let h = f32::from(bounds.size.height);
             let size = 38.0_f32;
@@ -7340,12 +7087,12 @@ impl LiteConnectGpuiApp {
                 (AiTaskFloatEdge::Bottom, max_y - y),
             ];
             let nearest = distances.into_iter().min_by(|a, b| a.1.total_cmp(&b.1));
-            self.ai_task_float_x_ratio = if max_x > 0.0 {
+            self.ai.task_float_x_ratio = if max_x > 0.0 {
                 (x / max_x).clamp(0.0, 1.0)
             } else {
                 1.0
             };
-            self.ai_task_float_y_ratio = if max_y > 0.0 {
+            self.ai.task_float_y_ratio = if max_y > 0.0 {
                 (y / max_y).clamp(0.0, 1.0)
             } else {
                 1.0
@@ -7353,9 +7100,9 @@ impl LiteConnectGpuiApp {
             if let Some((edge, dist)) = nearest
                 && dist <= snap
             {
-                self.ai_task_float_tucked = Some(edge);
+                self.ai.task_float_tucked = Some(edge);
             } else {
-                self.ai_task_float_tucked = None;
+                self.ai.task_float_tucked = None;
             }
         }
         if let Some(drag) = self.tab_split_drag.take()
@@ -7383,7 +7130,7 @@ impl LiteConnectGpuiApp {
             self.sftp_toggle_file_select(pending.session_idx, entry, shift, &visible_files);
             changed = true;
         }
-        if let Some(drag) = self.conn_drag.take()
+        if let Some(drag) = self.conn.drag.take()
             && drag.active
         {
             changed = true;
@@ -7468,12 +7215,12 @@ impl LiteConnectGpuiApp {
     }
 
     pub(crate) fn current_ai_host_ids(&self) -> Vec<String> {
-        if self.ai_workspace_active {
-            self.ai_workspace_hosts.clone()
+        if self.ai.workspace_active {
+            self.ai.workspace_hosts.clone()
         } else if let Some(sess) = self.active_session_idx.and_then(|i| self.sessions.get(i)) {
             vec![sess.connection_id.clone()]
         } else {
-            self.ai_workspace_hosts.clone()
+            self.ai.workspace_hosts.clone()
         }
     }
 
@@ -7486,99 +7233,101 @@ impl LiteConnectGpuiApp {
                 total += docs.len();
             }
         }
-        self.ai_knowledge_total_count = total;
+        self.ai.knowledge_total_count = total;
 
         let active_id = self
-            .ai_knowledge_host_id
+            .ai
+            .knowledge_host_id
             .clone()
             .filter(|id| host_ids.contains(id))
             .or_else(|| host_ids.first().cloned());
-        self.ai_knowledge_host_id.clone_from(&active_id);
+        self.ai.knowledge_host_id.clone_from(&active_id);
 
         if let Some(cid) = active_id
             && let Some(scope) = self.knowledge_scope_for_host(&cid)
         {
             let (mode, docs) = self.backend.load_host_knowledge(&scope);
-            self.ai_knowledge_mode = mode;
-            self.ai_knowledge_docs = docs;
+            self.ai.knowledge_mode = mode;
+            self.ai.knowledge_docs = docs;
         } else {
-            self.ai_knowledge_mode = AiKnowledgeMode::Off;
-            self.ai_knowledge_docs.clear();
+            self.ai.knowledge_mode = AiKnowledgeMode::Off;
+            self.ai.knowledge_docs.clear();
         }
     }
 
     pub(crate) fn set_ai_knowledge_mode(&mut self, mode: AiKnowledgeMode) {
         self.refresh_ai_knowledge();
-        let Some(cid) = self.ai_knowledge_host_id.clone() else {
+        let Some(cid) = self.ai.knowledge_host_id.clone() else {
             return;
         };
         let Some(scope) = self.knowledge_scope_for_host(&cid) else {
             return;
         };
         self.backend.set_host_knowledge_mode(&scope, mode);
-        self.ai_knowledge_mode = mode;
+        self.ai.knowledge_mode = mode;
         self.status_line = format!("知识库 AI 使用已切换为：{}", mode.label());
     }
 
     pub(crate) fn cycle_ai_knowledge_mode(&mut self) {
-        let next = self.ai_knowledge_mode.next();
+        let next = self.ai.knowledge_mode.next();
         self.set_ai_knowledge_mode(next);
     }
 
     pub(crate) fn open_ai_knowledge_modal(&mut self, cx: &mut Context<Self>) {
         self.refresh_ai_knowledge();
-        self.ai_knowledge_open = true;
-        self.ai_knowledge_editing = false;
-        self.ai_knowledge_history_open = false;
-        if let Some(first) = self.ai_knowledge_docs.first().cloned() {
-            self.ai_knowledge_selected_id = Some(first.id);
-            self.ai_knowledge_title_draft = first.title;
-            self.ai_knowledge_content_draft = first.content;
-            self.ai_knowledge_always_include = first.always_include;
+        self.ai.knowledge_open = true;
+        self.ai.knowledge_editing = false;
+        self.ai.knowledge_history_open = false;
+        if let Some(first) = self.ai.knowledge_docs.first().cloned() {
+            self.ai.knowledge_selected_id = Some(first.id);
+            self.ai.knowledge_title_draft = first.title;
+            self.ai.knowledge_content_draft = first.content;
+            self.ai.knowledge_always_include = first.always_include;
         } else {
-            self.ai_knowledge_selected_id = None;
-            self.ai_knowledge_title_draft.clear();
-            self.ai_knowledge_content_draft.clear();
-            self.ai_knowledge_always_include = false;
+            self.ai.knowledge_selected_id = None;
+            self.ai.knowledge_title_draft.clear();
+            self.ai.knowledge_content_draft.clear();
+            self.ai.knowledge_always_include = false;
         }
-        let t = self.ai_knowledge_title_draft.clone();
-        let c = self.ai_knowledge_content_draft.clone();
+        let t = self.ai.knowledge_title_draft.clone();
+        let c = self.ai.knowledge_content_draft.clone();
         self.set_input_value(InputId::KnowledgeTitle, &t, cx);
         self.set_input_value(InputId::KnowledgeContent, &c, cx);
     }
 
     pub(crate) fn select_ai_knowledge_doc(&mut self, doc_id: &str, cx: &mut Context<Self>) {
         let Some(doc) = self
-            .ai_knowledge_docs
+            .ai
+            .knowledge_docs
             .iter()
             .find(|d| d.id == doc_id)
             .cloned()
         else {
             return;
         };
-        self.ai_knowledge_selected_id = Some(doc.id);
-        self.ai_knowledge_editing = false;
-        self.ai_knowledge_history_open = false;
-        self.ai_knowledge_title_draft.clone_from(&doc.title);
-        self.ai_knowledge_content_draft.clone_from(&doc.content);
-        self.ai_knowledge_always_include = doc.always_include;
+        self.ai.knowledge_selected_id = Some(doc.id);
+        self.ai.knowledge_editing = false;
+        self.ai.knowledge_history_open = false;
+        self.ai.knowledge_title_draft.clone_from(&doc.title);
+        self.ai.knowledge_content_draft.clone_from(&doc.content);
+        self.ai.knowledge_always_include = doc.always_include;
         self.set_input_value(InputId::KnowledgeTitle, &doc.title, cx);
         self.set_input_value(InputId::KnowledgeContent, &doc.content, cx);
     }
 
     pub(crate) fn new_ai_knowledge_doc(&mut self, cx: &mut Context<Self>) {
-        self.ai_knowledge_selected_id = None;
-        self.ai_knowledge_editing = true;
-        self.ai_knowledge_history_open = false;
-        self.ai_knowledge_title_draft.clear();
-        self.ai_knowledge_content_draft.clear();
-        self.ai_knowledge_always_include = false;
+        self.ai.knowledge_selected_id = None;
+        self.ai.knowledge_editing = true;
+        self.ai.knowledge_history_open = false;
+        self.ai.knowledge_title_draft.clear();
+        self.ai.knowledge_content_draft.clear();
+        self.ai.knowledge_always_include = false;
         self.set_input_value(InputId::KnowledgeTitle, "", cx);
         self.set_input_value(InputId::KnowledgeContent, "", cx);
     }
 
     pub(crate) fn save_ai_knowledge_doc(&mut self, cx: &mut Context<Self>) {
-        let Some(cid) = self.ai_knowledge_host_id.clone() else {
+        let Some(cid) = self.ai.knowledge_host_id.clone() else {
             return;
         };
         let Some(scope) = self.knowledge_scope_for_host(&cid) else {
@@ -7586,15 +7335,15 @@ impl LiteConnectGpuiApp {
         };
         match self.backend.save_host_knowledge_doc(
             &scope,
-            self.ai_knowledge_selected_id.as_deref(),
-            &self.ai_knowledge_title_draft,
-            &self.ai_knowledge_content_draft,
-            self.ai_knowledge_always_include,
+            self.ai.knowledge_selected_id.as_deref(),
+            &self.ai.knowledge_title_draft,
+            &self.ai.knowledge_content_draft,
+            self.ai.knowledge_always_include,
         ) {
             Ok(doc) => {
-                self.ai_knowledge_selected_id = Some(doc.id);
-                self.ai_knowledge_editing = false;
-                self.ai_knowledge_history_open = false;
+                self.ai.knowledge_selected_id = Some(doc.id);
+                self.ai.knowledge_editing = false;
+                self.ai.knowledge_history_open = false;
                 self.refresh_ai_knowledge();
                 self.status_line = format!("已保存知识文档：{}", doc.title);
             }
@@ -7606,10 +7355,10 @@ impl LiteConnectGpuiApp {
     }
 
     pub(crate) fn delete_ai_knowledge_doc(&mut self, cx: &mut Context<Self>) {
-        let Some(cid) = self.ai_knowledge_host_id.clone() else {
+        let Some(cid) = self.ai.knowledge_host_id.clone() else {
             return;
         };
-        let Some(doc_id) = self.ai_knowledge_selected_id.clone() else {
+        let Some(doc_id) = self.ai.knowledge_selected_id.clone() else {
             return;
         };
         let Some(scope) = self.knowledge_scope_for_host(&cid) else {
@@ -7617,15 +7366,15 @@ impl LiteConnectGpuiApp {
         };
         self.backend.delete_host_knowledge_doc(&scope, &doc_id);
         self.refresh_ai_knowledge();
-        if let Some(first) = self.ai_knowledge_docs.first().cloned() {
+        if let Some(first) = self.ai.knowledge_docs.first().cloned() {
             self.select_ai_knowledge_doc(&first.id, cx);
         } else {
-            self.ai_knowledge_selected_id = None;
-            self.ai_knowledge_editing = false;
-            self.ai_knowledge_history_open = false;
-            self.ai_knowledge_title_draft.clear();
-            self.ai_knowledge_content_draft.clear();
-            self.ai_knowledge_always_include = false;
+            self.ai.knowledge_selected_id = None;
+            self.ai.knowledge_editing = false;
+            self.ai.knowledge_history_open = false;
+            self.ai.knowledge_title_draft.clear();
+            self.ai.knowledge_content_draft.clear();
+            self.ai.knowledge_always_include = false;
             self.set_input_value(InputId::KnowledgeTitle, "", cx);
             self.set_input_value(InputId::KnowledgeContent, "", cx);
         }
@@ -7634,11 +7383,12 @@ impl LiteConnectGpuiApp {
     }
 
     pub(crate) fn restore_ai_knowledge_revision(&mut self, revision: u64, cx: &mut Context<Self>) {
-        let Some(doc_id) = self.ai_knowledge_selected_id.clone() else {
+        let Some(doc_id) = self.ai.knowledge_selected_id.clone() else {
             return;
         };
         let Some(entry) = self
-            .ai_knowledge_docs
+            .ai
+            .knowledge_docs
             .iter()
             .find(|d| d.id == doc_id)
             .and_then(|d| d.history.iter().find(|h| h.revision == revision))
@@ -7646,7 +7396,7 @@ impl LiteConnectGpuiApp {
         else {
             return;
         };
-        self.ai_knowledge_content_draft.clone_from(&entry.content);
+        self.ai.knowledge_content_draft.clone_from(&entry.content);
         self.set_input_value(InputId::KnowledgeContent, &entry.content, cx);
         self.save_ai_knowledge_doc(cx);
         self.status_line = format!("已恢复到历史版本 rev {revision}");
@@ -7654,17 +7404,17 @@ impl LiteConnectGpuiApp {
     }
 
     pub(crate) fn distill_ai_conversation_knowledge(&mut self) {
-        if self.ai_active_request_id.is_some() || self.ai_messages.is_empty() {
+        if self.ai.active_request_id.is_some() || self.ai.messages.is_empty() {
             return;
         }
         self.refresh_ai_knowledge();
-        if let Some(cid) = self.ai_knowledge_host_id.clone()
+        if let Some(cid) = self.ai.knowledge_host_id.clone()
             && let Some(scope) = self.knowledge_scope_for_host(&cid)
-            && self.ai_knowledge_mode != AiKnowledgeMode::ReadWrite
+            && self.ai.knowledge_mode != AiKnowledgeMode::ReadWrite
         {
             self.backend
                 .set_host_knowledge_mode(&scope, AiKnowledgeMode::ReadWrite);
-            self.ai_knowledge_mode = AiKnowledgeMode::ReadWrite;
+            self.ai.knowledge_mode = AiKnowledgeMode::ReadWrite;
         }
         self.send_quick_ai_prompt(
             "请把当前对话中验证过的关键服务器知识（路径、服务名、排障结论、注意事项）精炼整理为 Markdown，并调用 `knowledge_save` 保存到本机知识库。",
