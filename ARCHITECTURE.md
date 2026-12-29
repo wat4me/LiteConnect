@@ -82,7 +82,7 @@ MCP 工具只作用于交互会话，不触碰 Docker socket 和 DB 隧道。
 ## 持久化与 Electron 兼容
 
 - 应用数据存于单个 SQLite 文件，目录为 `%APPDATA%\com.liteconnect.app\`（`lc_backend::data_dir`）。它与 Electron 的目录分开，两个应用不会同时读写同一个数据库。
-- 首次启动时如果新目录里还没有数据库，会按顺序导入第一个存在的旧数据：早期 Rust 测试版的 `com.liteconnect.rust-exp`，然后是 Electron 的 `lite-connect`、`LiteConnect`。导入用只读方式打开源库，通过 `VACUUM INTO` 生成一致的副本（`lc_store::snapshot_database`），不会改动源数据。删除新目录后重新启动即可重新导入。
+- 首次启动时如果新目录里还没有数据库，会导入 Electron 的数据（先找 `lite-connect`，再找 `LiteConnect`）；只有没有 Electron 数据时，才导入早期 Rust 测试版的 `com.liteconnect.rust-exp`。导入用只读方式打开源库，通过 `VACUUM INTO` 生成一致的副本（`lc_store::snapshot_database`），不会改动源数据。删除新目录后重新启动即可重新导入。
 - Electron 的 `Local State`（加密 Electron 密文的密钥）会复制一份到新目录，卸载 Electron 后旧密码仍能解密。
 - 密钥使用 `lc-store` 的 `ElectronCompatibleProtector`，可解密 Electron safeStorage（v10/v11）写入的数据。
 - 设置、AI 会话等存储键尽量沿用 Electron 的名称和格式。已知不兼容项记录在 `docs/parity/ipc.md`。

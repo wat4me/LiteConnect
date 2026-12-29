@@ -2,8 +2,9 @@
 //!
 //! The data directory is `<data_dir>/com.liteconnect.app` (`%APPDATA%` on Windows).
 //! It is separate from the Electron directory, so the two apps never share a live
-//! database. On first start, when that directory has no database yet, the newest
-//! available earlier install is copied in. Sources are opened read-only and never
+//! database. On first start, when that directory has no database yet, the Electron
+//! data is copied in; the experimental Rust directory is used only when no Electron
+//! data exists. Sources are opened read-only and never
 //! modified, so the import can be repeated by deleting the new directory.
 use lc_protocol::LcResult;
 use lc_store::{DB_FILE_NAME, snapshot_database};
@@ -54,11 +55,14 @@ pub fn prepare(base: &Path) -> PreparedDataDir {
 
     let mut imported = None;
     if !db_path.exists() {
-        let candidates = std::iter::once((
-            ImportSource::LegacyRustBuild,
-            base.join(LEGACY_RUST_DIR_NAME),
-        ))
-        .chain(electron_dirs(base).map(|d| (ImportSource::Electron, d)));
+        // Electron is the released product, so its data wins. The experimental Rust
+        // directory only exists on developer and tester machines and is a fallback.
+        let candidates = electron_dirs(base)
+            .map(|d| (ImportSource::Electron, d))
+            .chain(std::iter::once((
+                ImportSource::LegacyRustBuild,
+                base.join(LEGACY_RUST_DIR_NAME),
+            )));
         for (source, src_dir) in candidates {
             let src_db = src_dir.join(DB_FILE_NAME);
             if !src_db.is_file() {
@@ -159,7 +163,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_rust_build_wins_over_electron_but_still_copies_key() {
+    fn electron_wins_over_legacy_rust_build() {
         let base = tempfile::tempdir().expect("tempdir");
         seed_db(&base.path().join(LEGACY_RUST_DIR_NAME), "rust-exp");
         let electron = base.path().join("LiteConnect");
@@ -169,10 +173,23 @@ mod tests {
         let p = prepare(base.path());
         assert_eq!(
             p.imported.as_ref().map(|i| i.0),
+            Some(ImportSource::Electron)
+        );
+        assert_eq!(marker(&p.db_path), "electron");
+        assert!(p.dir.join(LOCAL_STATE_FILE).is_file());
+    }
+
+    #[test]
+    fn legacy_rust_build_is_the_fallback_without_electron_data() {
+        let base = tempfile::tempdir().expect("tempdir");
+        seed_db(&base.path().join(LEGACY_RUST_DIR_NAME), "rust-exp");
+
+        let p = prepare(base.path());
+        assert_eq!(
+            p.imported.as_ref().map(|i| i.0),
             Some(ImportSource::LegacyRustBuild)
         );
         assert_eq!(marker(&p.db_path), "rust-exp");
-        assert!(p.dir.join(LOCAL_STATE_FILE).is_file());
     }
 
     #[test]

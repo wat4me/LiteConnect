@@ -59,7 +59,7 @@ cargo build --release -p liteconnect-gpui
 ## 数据兼容性
 
 - 存储格式兼容 Electron 版（`electron` 分支）的 `liteconnect.sqlite`（WAL + STRICT schema v2）。
-- Windows 数据目录：`%APPDATA%\com.liteconnect.app\`。首次启动会自动导入 Electron 版（或早期 Rust 测试版）的数据，原数据不改动。
+- Windows 数据目录：`%APPDATA%\com.liteconnect.app\`。首次启动会自动导入 Electron 版的数据，原数据不改动。
 
 ## 许可
 
