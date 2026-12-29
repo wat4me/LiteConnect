@@ -2,6 +2,7 @@
 
 mod ai_mcp;
 mod docker_db;
+pub mod settings;
 mod ssh_sftp;
 mod store;
 pub use store::knowledge_storage_key;
@@ -46,60 +47,7 @@ use std::sync::{Arc, Mutex};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 use tokio::runtime::Runtime;
 
-#[derive(Debug, Clone)]
-pub struct AppPreferences {
-    pub theme: String,
-    pub terminal_font_size: f32,
-    pub terminal_font_family: String,
-    pub ui_font_family: String,
-    pub ui_scale: f32,
-    pub line_spacing: u16,
-    pub compact_connections: bool,
-    pub keepalive_secs: u32,
-    pub download_dir: String,
-    pub workspace_layout: lc_protocol::workspace_layout::WorkspaceDockLayout,
-    pub titlebar_resources_visible: bool,
-    pub titlebar_shortcuts_visible: bool,
-    pub db_page_size: u32,
-    pub db_max_rows: u32,
-    pub db_timeout_secs: u32,
-    pub db_confirm_dangerous_sql: bool,
-    pub sftp_conflict_strategy: String,
-    pub sftp_concurrency: u8,
-    pub auto_reconnect: bool,
-    pub monitor_enabled: bool,
-    pub x11_auto_start: bool,
-    pub x11_executable_path: String,
-}
-
-impl Default for AppPreferences {
-    fn default() -> Self {
-        Self {
-            theme: "dark".to_owned(),
-            terminal_font_size: 13.5,
-            terminal_font_family: lc_protocol::appearance::MONO_FONT.to_owned(),
-            ui_font_family: lc_protocol::appearance::UI_FONT.to_owned(),
-            ui_scale: 1.0,
-            line_spacing: 160,
-            compact_connections: false,
-            keepalive_secs: 30,
-            download_dir: String::new(),
-            workspace_layout: lc_protocol::workspace_layout::WorkspaceDockLayout::default(),
-            titlebar_resources_visible: true,
-            titlebar_shortcuts_visible: true,
-            db_page_size: 100,
-            db_max_rows: 1000,
-            db_timeout_secs: 30,
-            db_confirm_dangerous_sql: true,
-            sftp_conflict_strategy: "ask".to_owned(),
-            sftp_concurrency: 3,
-            auto_reconnect: true,
-            monitor_enabled: true,
-            x11_auto_start: true,
-            x11_executable_path: String::new(),
-        }
-    }
-}
+pub use settings::{AppPreferences, CommandSnippet, ConflictStrategy};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AiToolPermission {

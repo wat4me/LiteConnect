@@ -10,10 +10,10 @@
 |---|---|---|---|---|---|---|---|---|
 | SSH / SFTP / 监控 / Shell 历史 | 54 | 15 | 17 | 0 | 6 | 15 | 1 | 0 |
 | 连接存储 / 应用 / 窗口 / 更新 | 46 | 8 | 8 | 0 | 10 | 18 | 2 | 1 |
-| 设置 | 89 | 22 | 8 | 2 | 8 | 45 | 4 | 2 |
+| 设置 | 89 | 30 | 10 | 2 | 2 | 41 | 4 | 2 |
 | 数据库 / Docker | 48 | 26 | 8 | 0 | 9 | 3 | 2 | 0 |
 | AI / MCP | 48 | 10 | 14 | 0 | 5 | 18 | 1 | 3 |
-| **合计** | **285** | **81** | **55** | **2** | **38** | **99** | **10** | **6** |
+| **合计** | **285** | **89** | **57** | **2** | **32** | **95** | **10** | **6** |
 
 > 原先标为"疑似改进"的 6 条已经由作者确认：密码相关 3 条和 `db:useDatabase` 不是有意改动，需要对齐 Electron；下载冲突策略的 2 条确认为有意改进（保留 `ask`），其中的 bug 已修复。第 3 列现在是"有意改进（已确认）"。
 
@@ -22,7 +22,7 @@
 按影响排序，详细依据见各领域表格及其"要点"。
 
 1. **老用户数据迁移不到新应用。** Rust 使用 `%APPDATA%\com.liteconnect.rust-exp\liteconnect.sqlite`（`crates/lc-backend/src/lib.rs:586`），Electron 使用 `%APPDATA%\lite-connect\`，两者之间没有导入或复制逻辑。密钥解密已经兼容（`crates/lc-store/src/safe_storage.rs:126`），但下面几类数据的存储位置或格式不同，复制数据库文件也读不到：
-   - 命令片段：Electron 在 `settings.commandSnippets`，Rust 用单独的 `command-snippets`，并且只保存 id/name/command。
+   - ~~命令片段~~：已改为读写 `settings.commandSnippets`，保存时保留 Electron 的扩展字段。
    - DB 查询历史：存在不同的表里，字段名也不同（`at`/`rowCount` 对 `timestampMs`/`rows`）。兼容读取函数 `crates/lc-store/src/db.rs:675` 已经写了，但没有调用。
    - SFTP 书签、DB 保存的查询：Electron 存在 `renderer-state:*` 下，Rust 用了新的键名。
 2. **安全行为退化。**
@@ -33,7 +33,7 @@
    - 取消 DB 查询：只丢弃本地任务，不会向服务端发送 KILL/cancel，查询会继续在服务端执行。
 3. **部分连接连不上。** Rust 不支持跳板机、SSH agent 和 keyboard-interactive（2FA）登录，也不能取消正在进行的连接。DB 的 SSH 隧道必须依赖应用里已经打开的 SSH 会话。
 4. **整块功能缺失。** 自动更新、保存的凭据、导入 SSH config、Shell 命令历史与补全、监控告警和后台监控、AI 定时任务与通知、上下文压缩、模型能力和别名解析，以及整库导出。
-5. **设置项大量缺失或写死。** 设置类 89 个通道中有 45 个未实现。监控采样间隔写死为 3000ms，Electron 默认 5000ms。自动重连写死为 3 次，Electron 默认 5 次。DB 查询超时和最大行数的默认值、范围都与 Electron 不同。
+5. **设置项大量缺失。** 设置类 89 个通道中有 41 个未实现。设置已统一由 `crates/lc-backend/src/settings.rs` 读写；监控间隔、自动重连次数、DB 查询超时/最大行数/分页大小的默认值和范围已与 Electron 对齐（原先写死或不一致）。
 6. **导入导出格式不兼容。** DB 连接导入只接受裸数组，读不了 Electron 导出的 `{version, connections}` 格式。SSH 连接导入按原 id 写入，可能覆盖本地已有的同 id 连接。
 
 ## SSH / SFTP / 监控 / Shell 历史
@@ -185,19 +185,19 @@ Rust 侧设置统一存于 SQLite 单例 `settings`（与 Electron `SINGLETONS.s
 | settings:getAll | electron/ipc/settings/workspace.ts:14 | 返回全部设置快照（含 migrations） | crates/lc-backend/src/store.rs:927 `load_preferences`（app 启动时载入 `self.prefs`） | 部分 | 只解析约 22 个键（主题、终端字体、下载、DB、SFTP、重连、监控、X11、gpui 专有键），其余 Electron 键被忽略 |
 | settings:getAppBackground | electron/ipc/settings/appearance.ts:15 | `appBackground` {fileName, fit=cover(cover/contain/fill), overlay=55(0–90)} | 无 | 未实现 | 无壁纸功能 |
 | settings:getAutoReconnectEnabled | electron/ipc/settings/network.ts:73 | `autoReconnectEnabled`，默认 true | store.rs:1013（兼读 `autoReconnect`）；lib.rs:96 默认 true；UI views_settings.rs:1447；消费 apps/gpui-app/src/app.rs:609 | 已实现 | 同键同默认；Rust 额外写入冗余键 `autoReconnect`（store.rs:1110） |
-| settings:getAutoReconnectMaxRetries | electron/ipc/settings/network.ts:85 | `autoReconnectMaxRetries`，默认 5，范围 0–20 | apps/gpui-app/src/app.rs:629 硬编码 `reconnect_attempt < 3` | 未实现 | 无设置键/UI；固定 3 次，与 Electron 默认 5 不同 |
+| settings:getAutoReconnectMaxRetries | electron/ipc/settings/network.ts:85 | `autoReconnectMaxRetries`，默认 5，范围 0–20 | crates/lc-backend/src/settings.rs `auto_reconnect_max_retries`；app.rs 重连逻辑读取 | 已实现 | 默认 5，范围 0–20，负数回退默认、超上限截断，与 Electron 一致。网络设置页提供 3/5/10/20 次；关闭重连用开关 |
 | settings:getAutoUpdateEnabled | electron/ipc/settings/workspace.ts:96 | `autoUpdateEnabled`，默认 false | 无 | 未实现 | Rust 无自动更新机制 |
 | settings:getBundledX11InstallerStatus | electron/ipc/settings/x11.ts:158 | 检查打包的 VcXsrv 安装程序是否存在 | 无 | 未实现 | Rust 未打包 VcXsrv 安装器；仅检测本机已有 X Server（crates/lc-ssh/src/x11.rs:277） |
-| settings:getCommandSnippets | electron/ipc/registerSnippetHandlers.ts:12 | `settings.commandSnippets`（≤200 条；id/name/command/group/pinned/sortOrder/sendMode/hotkey/useCount/…） | crates/lc-backend/src/store.rs:1142 `load_snippets`；apps/gpui-app/src/app.rs:496；UI apps/gpui-app/src/views_snippets.rs:22 | 有差异 | Rust 读单独单例 `command-snippets`，而非 `settings.commandSnippets`，Electron 已有片段不可见；只保留 id/name/command；空时给 3 条中文预设 |
+| settings:getCommandSnippets | electron/ipc/registerSnippetHandlers.ts:12 | `settings.commandSnippets`（≤200 条；id/name/command/group/pinned/sortOrder/sendMode/hotkey/useCount/…） | crates/lc-backend/src/settings.rs `load_snippets` | 部分 | 已改为读写 ``settings.commandSnippets``（兼读旧的 ``command-snippets``），Electron 的片段可见。UI 仍只编辑名称和命令，分组/置顶/快捷键/发送方式不可编辑 |
 | settings:getConfiguredDownloadPath | electron/ipc/registerDownloadPathHandlers.ts:22 | `downloadPath` 原值，空=系统默认 | store.rs:970 → `prefs.download_dir`；UI views_settings.rs:1030 | 已实现 | 空串表示系统下载目录，语义一致 |
 | settings:getConnectionUsageStatsEnabled | electron/ipc/settings/network.ts:59 | `connectionUsageStatsEnabled`，默认 true（控制 useCount/lastConnectedAt 记录） | 无 | 未实现 | 无开关；Rust 不递增 use_count，仅在内存设 last_connected_at（app.rs:1043） |
 | settings:getDbConfirmDangerousSql | electron/ipc/settings/database.ts:36 | `dbConfirmDangerousSql`，默认 true | store.rs:995；lib.rs:93；UI views_settings.rs:1286/1348；消费 apps/gpui-app/src/views_db/mod.rs:1302 | 已实现 |  |
-| settings:getDbDefaultMaxRows | electron/ipc/settings/database.ts:54 | `dbDefaultMaxRows`，默认 1000，1–100000 | store.rs:985 clamp 100–50000；lib.rs:91 默认 1000；UI views_settings.rs:1246（500/1000/5000/10000）；消费 views_db/mod.rs:1130 | 有差异 | 范围 100–50000 vs 1–100000；UI 只能选 4 档。Electron 存的 20000、100 以下等值会被 clamp 或在 UI 中无选中项 |
-| settings:getDbDefaultQueryTimeoutSec | electron/ipc/settings/database.ts:66 | `dbDefaultQueryTimeoutSec`，默认 120，1–600 | store.rs:989（兼读 `dbDefaultTimeoutSec`）clamp 5–300；lib.rs:92 默认 30；UI views_settings.rs:1266（15/30/60/120）；消费 views_db/mod.rs:1131 | 有差异 | 默认 30 vs 120；范围 5–300 vs 1–600 |
+| settings:getDbDefaultMaxRows | electron/ipc/settings/database.ts:54 | `dbDefaultMaxRows`，默认 1000，1–100000 | crates/lc-backend/src/settings.rs `db_max_rows` | 已实现 | 默认 1000，范围 1–100000，与 Electron 一致（原为 100–50000） |
+| settings:getDbDefaultQueryTimeoutSec | electron/ipc/settings/database.ts:66 | `dbDefaultQueryTimeoutSec`，默认 120，1–600 | crates/lc-backend/src/settings.rs `db_timeout_secs`（兼读 `dbDefaultTimeoutSec`） | 已实现 | 默认 120，范围 1–600，与 Electron 一致（原为默认 30、5–300） |
 | settings:getDbDefaultRunScope | electron/ipc/settings/database.ts:78 | `dbDefaultRunScope`，默认 smart（smart/selection/statement/all） | 无 | 未实现 | 无运行范围设置 |
 | settings:getDbFontFamily | electron/ipc/settings/database.ts:7 | `dbFontFamily`，默认 Cascadia Code 等等宽栈 | 无 | 未实现 | DB 模块用全局等宽字体 |
 | settings:getDbFontSize | electron/ipc/settings/database.ts:19 | `dbFontSize`，默认 13，10–24 | 无 | 未实现 |  |
-| settings:getDbPageSize | electron/ipc/settings/database.ts:31 | `dbPageSize`，默认 100，取值 {50,100,200,500} | store.rs:982（clamp 10–1000）；lib.rs:90；UI views_settings.rs:1226（50/100/200/500）；消费 views_db/mod.rs:1193/1230 | 已实现 | 读取时放宽为 10–1000 区间（非枚举），UI 档位一致 |
+| settings:getDbPageSize | electron/ipc/settings/database.ts:31 | `dbPageSize`，默认 100，取值 {50,100,200,500} | crates/lc-backend/src/settings.rs `db_page_size` | 已实现 | 只接受 50/100/200/500，其他值回退 100，与 Electron 一致（原为 10–1000 截断） |
 | settings:getDefaultDownloadPath | electron/ipc/registerDownloadPathHandlers.ts:17 | 系统 Downloads 目录 | `dirs::download_dir()`：views_settings.rs:1031、crates/lc-backend/src/ssh_sftp.rs:881 | 已实现 | 原生直接调用 dirs，无需通道 |
 | settings:getDirTransferConcurrency | electron/ipc/registerDownloadPathHandlers.ts:57 | `dirTransferConcurrency`，默认 3，1–8 | store.rs:1006（兼读 `sftpDirConcurrency`）clamp 1–8；UI views_settings.rs:1064（1/2/3/5）；消费 crates/lc-backend/src/ssh_sftp.rs:887-912、:1034、:1176 | 部分 | 存储/消费一致；UI 只有 1/2/3/5 四档，缺 4、6、7、8 |
 | settings:getDirTransferFailPolicy | electron/ipc/registerDownloadPathHandlers.ts:67 | `dirTransferFailPolicy`，默认 stop（stop/continue） | 无 | 未实现 | 目录传输单文件失败策略不可配 |
@@ -208,7 +208,7 @@ Rust 侧设置统一存于 SQLite 单例 `settings`（与 Electron `SINGLETONS.s
 | settings:getLatencyEnabled | electron/ipc/settings/network.ts:31 | `latencyEnabled`，默认 true（会话延迟探测） | 无（crates/lc-ssh/src/monitor.rs:175 `measure_ssh_latency` 存在但无调用者） | 未实现 | 延迟测量函数未接入 UI |
 | settings:getLatencyIntervalMs | electron/ipc/settings/network.ts:45 | `latencyIntervalMs`，默认 10000，1000–60000 | 无 | 未实现 |  |
 | settings:getMonitorEnabled | electron/ipc/settings/network.ts:98 | `monitorEnabled`，默认 true | store.rs:1019；lib.rs:97；UI views_settings.rs:1461/1467；消费 apps/gpui-app/src/app.rs:3569 | 已实现 |  |
-| settings:getMonitorIntervalMs | electron/ipc/settings/network.ts:113 | `monitorIntervalMs`，默认 5000，2000–30000 | crates/lc-backend/src/ssh_sftp.rs:325 硬编码 3000ms（monitor.rs:117 clamp 1000–60000） | 未实现 | 无设置键/UI；固定 3s，与默认 5s 不同 |
+| settings:getMonitorIntervalMs | electron/ipc/settings/network.ts:113 | `monitorIntervalMs`，默认 5000，2000–30000 | crates/lc-backend/src/settings.rs `monitor_interval_ms`；ssh_sftp.rs `start_monitor` 读取 | 已实现 | 默认 5000，范围 2000–30000，低于下限回退默认、超上限截断，与 Electron 一致。修改后下次打开监控生效 |
 | settings:getRecentConnections | electron/ipc/settings/network.ts:14 | 由 `recentConnectionIds`（最多 12）得到最近连接列表 | apps/gpui-app/src/quick_connect.rs:43、views_connections.rs:303/372 按 `last_connected_at` 排序/过滤 | 有差异? | 不读 `recentConnectionIds`，改用连接对象的 lastConnectedAt；Rust 仅在内存更新（app.rs:1043），未见持久化 |
 | settings:getRecentDownloadPaths | electron/ipc/registerDownloadPathHandlers.ts:77 | `recentDownloadPaths`（≤5） | 无 | 未实现 |  |
 | settings:getSkippedUpdateVersion | electron/ipc/settings/workspace.ts:106 | `skippedUpdateVersion`，默认 '' | 无 | 未实现 | 无更新机制 |
@@ -233,17 +233,17 @@ Rust 侧设置统一存于 SQLite 单例 `settings`（与 Electron `SINGLETONS.s
 | settings:selectX11ServerExecutable | electron/ipc/settings/x11.ts:178 | 选择 X Server exe | views_settings.rs:1565 `prompt_for_paths` | 已实现 |  |
 | settings:setAiSettings | electron/ipc/registerAiHandlers.ts:134 | 校验并写 `settings.ai`（加密 apiKey），history 上限变化时裁剪历史 | crates/lc-backend/src/store.rs:1402 `save_ai_profile`；UI apps/gpui-app/src/views_ai.rs:5533/5688/6119 | 部分 | 只改当前 provider 的 protocol/baseUrl/apiKey/model；无 temperature、systemPrompt、maxToolRounds、history 上限、多 provider 增删的完整编辑（?）；不做历史裁剪。apiKey 以 Electron 兼容方式加密 |
 | settings:setAutoReconnectEnabled | electron/ipc/settings/network.ts:78 | 同 get；即时通知运行时 | views_settings.rs:1453 → save_preferences store.rs:1109 | 已实现 | 内存 prefs 即时生效 |
-| settings:setAutoReconnectMaxRetries | electron/ipc/settings/network.ts:90 | 0–20 clamp | 无（app.rs:629 固定 3） | 未实现 |  |
+| settings:setAutoReconnectMaxRetries | electron/ipc/settings/network.ts:90 | 0–20 clamp | crates/lc-backend/src/settings.rs `write_json`；views_settings.rs 网络页 | 已实现 | 同上 |
 | settings:setAutoUpdateEnabled | electron/ipc/settings/workspace.ts:101 | bool | 无 | 未实现 |  |
-| settings:setCommandSnippets | electron/ipc/registerSnippetHandlers.ts:17 | 规范化后写 `settings.commandSnippets`（≤200，name≤80，command≤8000） | store.rs:1177 `save_snippets` → 单例 `command-snippets`；app.rs:3294 | 有差异 | 写入位置不同；丢弃 group/pinned/sortOrder/sendMode/hotkey/useCount 等字段；无条数/长度限制 |
+| settings:setCommandSnippets | electron/ipc/registerSnippetHandlers.ts:17 | 规范化后写 `settings.commandSnippets`（≤200，name≤80，command≤8000） | crates/lc-backend/src/settings.rs `save_snippets` | 部分 | 按 id 合并保存，保留 group/pinned/sortOrder/sendMode/hotkey/使用统计等字段，补齐 createdAt/updatedAt。片段导入导出仍未实现 |
 | settings:setConnectionUsageStatsEnabled | electron/ipc/settings/network.ts:64 | bool | 无 | 未实现 |  |
 | settings:setDbConfirmDangerousSql | electron/ipc/settings/database.ts:41 | bool | views_settings.rs:1348 → store.rs:1096 | 已实现 |  |
-| settings:setDbDefaultMaxRows | electron/ipc/settings/database.ts:59 | 1–100000 | views_settings.rs:1259 → store.rs:1086 | 有差异 | 见 get：UI 4 档，读时 clamp 100–50000 |
-| settings:setDbDefaultQueryTimeoutSec | electron/ipc/settings/database.ts:71 | 1–600 | views_settings.rs:1279 → store.rs:1088（并写冗余 `dbDefaultTimeoutSec`） | 有差异 | 见 get：默认 30、范围 5–300 |
+| settings:setDbDefaultMaxRows | electron/ipc/settings/database.ts:59 | 1–100000 | crates/lc-backend/src/settings.rs `write_json`；views_settings.rs 数据库页 | 已实现 | UI 提供 500/1000/5000/10000；Electron 写入的其他合法值会保留 |
+| settings:setDbDefaultQueryTimeoutSec | electron/ipc/settings/database.ts:71 | 1–600 | crates/lc-backend/src/settings.rs `write_json`；views_settings.rs 数据库页 | 已实现 | UI 提供 15/30/60/120s；Electron 写入的其他合法值会保留 |
 | settings:setDbDefaultRunScope | electron/ipc/settings/database.ts:83 | smart/selection/statement/all | 无 | 未实现 |  |
 | settings:setDbFontFamily | electron/ipc/settings/database.ts:12 | string | 无 | 未实现 |  |
 | settings:setDbFontSize | electron/ipc/settings/database.ts:24 | 10–24 | 无 | 未实现 |  |
-| settings:setDbPageSize | electron/ipc/settings/database.ts:47 | {50,100,200,500}，否则 100 | views_settings.rs:1239 → store.rs:1085 | 已实现 |  |
+| settings:setDbPageSize | electron/ipc/settings/database.ts:47 | {50,100,200,500}，否则 100 | crates/lc-backend/src/settings.rs `write_json`；views_settings.rs 数据库页 | 已实现 | 同上 |
 | settings:setDirTransferConcurrency | electron/ipc/registerDownloadPathHandlers.ts:62 | 1–8 | views_settings.rs:1077 → store.rs:1107（并写 `sftpDirConcurrency`） | 部分 | UI 仅 1/2/3/5 |
 | settings:setDirTransferFailPolicy | electron/ipc/registerDownloadPathHandlers.ts:72 | stop/continue | 无 | 未实现 |  |
 | settings:setDownloadConflictStrategy | electron/ipc/registerDownloadPathHandlers.ts:52 | 仅 overwrite/skip/rename，否则抛错 | views_settings.rs:1057 → store.rs:1100（并写 `sftpConflictStrategy`） | 有差异(有意改进) | 可以写入 `ask`，Electron 不接受这个值。如果用户回到 Electron，读到 `ask` 会回退成 rename |
@@ -254,7 +254,7 @@ Rust 侧设置统一存于 SQLite 单例 `settings`（与 Electron `SINGLETONS.s
 | settings:setLatencyIntervalMs | electron/ipc/settings/network.ts:50 | 1000–60000，越界抛错 | 无 | 未实现 |  |
 | settings:setMany | electron/ipc/settings/workspace.ts:20 | 批量补丁写入 + locale/监控间隔/重连/X11/托盘/热键等联动 | store.rs:1039 `save_preferences`（每次全量写 AppPreferences 覆盖的键） | 部分 | 只覆盖 AppPreferences 字段；无 locale、托盘、全局热键等联动（这些属其他组时另计）；会额外写入多组冗余旧键 |
 | settings:setMonitorEnabled | electron/ipc/settings/network.ts:103 | bool，通知运行时 | views_settings.rs:1467 → store.rs:1111 | 已实现 | 关闭后是否立即 stop 正在运行的监控未核实 |
-| settings:setMonitorIntervalMs | electron/ipc/settings/network.ts:118 | 2000–30000，越界抛错，重设定时器 | 无（ssh_sftp.rs:325 固定 3000） | 未实现 |  |
+| settings:setMonitorIntervalMs | electron/ipc/settings/network.ts:118 | 2000–30000，越界抛错，重设定时器 | crates/lc-backend/src/settings.rs `write_json`；views_settings.rs 网络页（2/5/10/30s） | 已实现 | 同上 |
 | settings:setSkippedUpdateVersion | electron/ipc/settings/workspace.ts:111 | 非空 string | 无 | 未实现 |  |
 | settings:setTerminalCommandSuggestEnabled | electron/ipc/settings/terminal.ts:80 | bool | 无 | 未实现 |  |
 | settings:setTerminalFontFamily | electron/ipc/settings/terminal.ts:18 | string，空→默认栈 | views_settings.rs:835 → store.rs:1053 | 已实现 |  |

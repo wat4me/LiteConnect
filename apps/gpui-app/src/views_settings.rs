@@ -1,4 +1,5 @@
 use crate::app::{AppMode, LiteConnectGpuiApp};
+use crate::backend::ConflictStrategy;
 use crate::inputs::InputId;
 use crate::theme::{
     THEMES, accent, accent_text, bg_active_pill, bg_hover, bg_panel, bg_primary, bg_secondary,
@@ -1044,16 +1045,16 @@ impl LiteConnectGpuiApp {
         let conflict_entity = cx.entity().downgrade();
         let conflict_control = crate::ui::segmented_control(
             [
-                ("sftp-cf-ask", "询问", "ask"),
-                ("sftp-cf-overwrite", "覆盖", "overwrite"),
-                ("sftp-cf-skip", "跳过", "skip"),
-                ("sftp-cf-rename", "保留两份", "rename"),
+                ("sftp-cf-ask", "询问", ConflictStrategy::Ask),
+                ("sftp-cf-overwrite", "覆盖", ConflictStrategy::Overwrite),
+                ("sftp-cf-skip", "跳过", ConflictStrategy::Skip),
+                ("sftp-cf-rename", "保留两份", ConflictStrategy::Rename),
             ]
             .into_iter()
             .map(|(id, label, value)| crate::ui::SegmentedOption {
                 id: id.into(),
                 label: label.into(),
-                value: value.to_owned(),
+                value,
             })
             .collect(),
             &self.prefs.sftp_conflict_strategy,
@@ -1385,6 +1386,46 @@ impl LiteConnectGpuiApp {
                 });
             },
         );
+        let retries_entity = cx.entity().downgrade();
+        let retries_control = crate::ui::segmented_control(
+            [3u8, 5, 10, 20]
+                .into_iter()
+                .map(|n| crate::ui::SegmentedOption {
+                    id: format!("net-rr-{n}").into(),
+                    label: format!("{n} 次").into(),
+                    value: n,
+                })
+                .collect(),
+            &self.prefs.auto_reconnect_max_retries,
+            move |n, _, cx| {
+                let _ = retries_entity.update(cx, |app, cx| {
+                    app.prefs.auto_reconnect_max_retries = n;
+                    app.backend.save_preferences(&app.prefs);
+                    app.status_line = format!("已保存自动重连次数上限：{n} 次");
+                    cx.notify();
+                });
+            },
+        );
+        let mon_interval_entity = cx.entity().downgrade();
+        let mon_interval_control = crate::ui::segmented_control(
+            [2_000u32, 5_000, 10_000, 30_000]
+                .into_iter()
+                .map(|ms| crate::ui::SegmentedOption {
+                    id: format!("net-mi-{ms}").into(),
+                    label: format!("{}s", ms / 1000).into(),
+                    value: ms,
+                })
+                .collect(),
+            &self.prefs.monitor_interval_ms,
+            move |ms, _, cx| {
+                let _ = mon_interval_entity.update(cx, |app, cx| {
+                    app.prefs.monitor_interval_ms = ms;
+                    app.backend.save_preferences(&app.prefs);
+                    app.status_line = format!("已保存监控采样间隔：{}s", ms / 1000);
+                    cx.notify();
+                });
+            },
+        );
         let auto_rec = self.prefs.auto_reconnect;
         let mon_on = self.prefs.monitor_enabled;
         let x11_auto = self.prefs.x11_auto_start;
@@ -1456,6 +1497,13 @@ impl LiteConnectGpuiApp {
                             }),
                         ),
                     ))
+                    .when(auto_rec, |el| {
+                        el.child(setting_row(
+                            "自动重连次数上限",
+                            "每次断线最多尝试的重连次数，间隔按 2、4、8…秒递增，最长 30 秒。",
+                            retries_control,
+                        ))
+                    })
                     .child(div().h(px(1.0)).w_full().bg(border_subtle()))
                     .child(setting_row(
                         "启用服务器资源监控",
@@ -1469,7 +1517,14 @@ impl LiteConnectGpuiApp {
                                 cx.notify();
                             }),
                         ),
-                    )),
+                    ))
+                    .when(mon_on, |el| {
+                        el.child(setting_row(
+                            "监控采样间隔",
+                            "两次采集之间的间隔。修改后在下次打开监控时生效。",
+                            mon_interval_control,
+                        ))
+                    }),
             )
             .child(
                 div()

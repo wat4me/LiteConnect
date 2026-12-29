@@ -50,6 +50,18 @@ apps/gpui-app (liteconnect-gpui)      视图、交互状态、装配根
 
 设置和界面共用的纯数据放在 `lc-protocol`：`workspace_layout`（工具停靠布局及其 JSON 格式）和 `appearance`（默认字体、字体栈归一化、UI 缩放范围）。`lc-ui` 只补充展示部分，例如 `WorkspaceToolUi` 提供的图标和文案。
 
+## 设置
+
+`crates/lc-backend/src/settings.rs` 是设置的唯一读写入口，`scripts/check-architecture.ps1` 检查只有它引用 `Singletons::SETTINGS`。
+
+- 每个设置项只在这里定义一次：规范键名、旧别名、默认值和取值范围。读取时兼容旧别名；写入时同时写别名，旧版本仍能读到。
+- 默认值和范围以 Electron `SettingsStore` 为准，有意的差异要记录在 `docs/parity/ipc.md`。
+- 取值固定的设置用 enum 表示（如 `ConflictStrategy`），不用字符串比较。
+- 写入是“读出整个文档 → 修改本模块负责的键 → 写回”，AI 配置、Electron 独有设置这类其他键保持不变。AI 配置（`settings.ai`）的结构仍由 `store.rs` 解析，但也通过 `settings::read_doc` / `write_doc` 访问。
+- 命令片段存放在 `settings.commandSnippets`，与 Electron 相同。保存时按 id 合并，保留界面还不能编辑的字段。
+
+新增设置项时：在 `AppPreferences` 加字段，在 `keys` 中加键名，然后补全 `Default`、`from_json`、`write_json` 和测试。
+
 ## 运行时与事件模型
 
 - `GpuiBackend::new` 创建一个多线程 tokio `Runtime`。GPUI 主线程不运行 tokio。
@@ -98,7 +110,7 @@ CI（`.github/workflows/ci.yml`，Windows）依次执行：
 | 批次 | 问题与证据 | 做法 | 验收 |
 |---|---|---|---|
 | 0 门禁（已完成） | Rust 分支没有 CI；本文档描述的是 Electron | 恢复 CI，加入分层检查和 clippy 基线，固定工具链，重写本文档 | CI 通过；本文提到的模块真实存在 |
-| 1 设置单一来源 | `store.rs` 解析 `AppPreferences`，`ssh_sftp.rs` 又直接读原始 JSON，两边默认值不同，已导致下载冲突策略 bug；策略值是字符串；`lc-backend` 依赖 `lc-ui` | 类型化、serde 驱动的设置结构作为唯一读写入口，策略用 enum，Electron 键名兼容集中在一处；纯数据和纯函数迁出 `lc-ui`（已完成） | 只有设置模块读取 `Singletons::SETTINGS`；~~移除 `lc-backend -> lc-ui` 例外~~（已完成） |
+| 1 设置单一来源（已完成） | `store.rs` 解析 `AppPreferences`，`ssh_sftp.rs` 又直接读原始 JSON，两边默认值不同，已导致下载冲突策略 bug；策略值是字符串；`lc-backend` 依赖 `lc-ui` | `lc_backend::settings` 作为唯一读写入口，策略用 enum，Electron 键名与别名集中定义；纯数据和纯函数迁出 `lc-ui` | 分层检查强制只有 `settings.rs` 引用 `Singletons::SETTINGS`；`lc-backend -> lc-ui` 例外已移除 |
 | 2 拆分应用状态 | 所有功能共用一个 182 字段的结构体，任意视图可改任意状态；46 个变体集中在一个 `match` | 按功能收拢状态：先 SFTP（26 个 `sftp_*` 字段）收入 `SftpState`，再改为独立 GPUI `Entity` 并自行处理本功能事件；随后 AI、连接管理 | 每批后应用字段数下降；被拆出功能的事件不再经过 `handle_ui_event` 主 `match` |
 | 3 后端稳健性 | UI 线程有约 120 处同步 `load_/save_/get_` 调用持锁访问 SQLite；154 处 `let _ = tx.try_send`、15 处 `lock().ok()` 静默丢弃错误 | 存储访问移出 UI 线程；错误进入日志或用户提示 | 剩余的 `let _ =` 都有注释说明可以忽略的原因 |
 

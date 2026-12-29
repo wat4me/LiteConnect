@@ -53,6 +53,24 @@ foreach ($p in $meta.packages) {
     }
 }
 
+# Source rules: only these files may reference the given symbol.
+$sourceRules = @(
+    @{
+        Pattern = 'Singletons::SETTINGS'
+        Allowed = @('crates/lc-backend/src/settings.rs', 'crates/lc-store/src/')
+        Why     = 'settings are read and written only through lc_backend::settings'
+    }
+)
+foreach ($r in $sourceRules) {
+    $hits = git grep -n --untracked --fixed-strings $r.Pattern -- 'crates/*.rs' 'apps/*.rs' 2>$null
+    foreach ($h in $hits) {
+        $file = ($h -split ':', 2)[0]
+        if (-not ($r.Allowed | Where-Object { $file.StartsWith($_) })) {
+            $errors.Add("$h -- $($r.Why)")
+        }
+    }
+}
+
 foreach ($edge in $exceptions.Keys) {
     if (-not $usedExceptions.Contains($edge)) {
         $errors.Add("stale exception '$edge' no longer occurs; remove it from scripts/check-architecture.ps1")

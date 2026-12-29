@@ -996,222 +996,12 @@ impl GpuiBackend {
     // --- Preferences, Known Hosts & Snippets persistence ---
 
     pub fn load_preferences(&self) -> AppPreferences {
-        let mut prefs = AppPreferences::default();
-        let Some(v) = self.db.lock().ok().and_then(|db| {
-            db.get_singleton::<Value>(lc_store::Singletons::SETTINGS)
-                .ok()
-                .flatten()
-        }) else {
-            return prefs;
-        };
-        if let Some(theme) = v.get("theme").and_then(Value::as_str) {
-            theme.clone_into(&mut prefs.theme);
-        }
-        if let Some(fs) = v.get("terminalFontSize").and_then(Value::as_f64) {
-            #[allow(clippy::cast_possible_truncation)]
-            let clamped = (fs as f32).clamp(10.0, 24.0);
-            prefs.terminal_font_size = clamped;
-        }
-        if let Some(ff) = v
-            .get("terminalFontFamily")
-            .and_then(Value::as_str)
-            .and_then(lc_protocol::appearance::normalize_font_family)
-        {
-            prefs.terminal_font_family = ff;
-        }
-        if let Some(uf) = v
-            .get("uiFontFamily")
-            .and_then(Value::as_str)
-            .and_then(lc_protocol::appearance::normalize_font_family)
-        {
-            prefs.ui_font_family = uf;
-        }
-        if let Some(scale) = v.get("uiScale").and_then(Value::as_f64) {
-            #[allow(clippy::cast_possible_truncation)]
-            let s = lc_protocol::appearance::clamp_ui_scale(scale as f32);
-            prefs.ui_scale = s;
-        }
-        if let Some(spacing @ (140 | 160 | 180)) = v.get("gpuiLineSpacing").and_then(Value::as_u64)
-        {
-            prefs.line_spacing = u16::try_from(spacing).unwrap_or(160);
-        }
-        prefs.compact_connections = v
-            .get("gpuiCompactConnections")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        if let Some(ka) = v.get("keepaliveInterval").and_then(Value::as_u64) {
-            prefs.keepalive_secs = u32::try_from(ka).unwrap_or(30);
-        }
-        if let Some(dl) = v.get("downloadPath").and_then(Value::as_str) {
-            dl.clone_into(&mut prefs.download_dir);
-        }
-        if let Some(layout) = v.get("gpuiWorkspaceLayout") {
-            prefs.workspace_layout =
-                lc_protocol::workspace_layout::WorkspaceDockLayout::from_json(layout);
-        }
-        if let Some(b) = v.get("titlebarResourcesVisible").and_then(Value::as_bool) {
-            prefs.titlebar_resources_visible = b;
-        }
-        if let Some(b) = v.get("titlebarShortcutsVisible").and_then(Value::as_bool) {
-            prefs.titlebar_shortcuts_visible = b;
-        }
-        if let Some(n) = v.get("dbPageSize").and_then(Value::as_u64) {
-            prefs.db_page_size = u32::try_from(n).unwrap_or(100).clamp(10, 1000);
-        }
-        if let Some(n) = v.get("dbDefaultMaxRows").and_then(Value::as_u64) {
-            prefs.db_max_rows = u32::try_from(n).unwrap_or(1000).clamp(100, 50_000);
-        }
-        if let Some(n) = v
-            .get("dbDefaultQueryTimeoutSec")
-            .or_else(|| v.get("dbDefaultTimeoutSec"))
-            .and_then(Value::as_u64)
-        {
-            prefs.db_timeout_secs = u32::try_from(n).unwrap_or(30).clamp(5, 300);
-        }
-        if let Some(b) = v.get("dbConfirmDangerousSql").and_then(Value::as_bool) {
-            prefs.db_confirm_dangerous_sql = b;
-        }
-        if let Some(s) = v
-            .get("downloadConflictStrategy")
-            .or_else(|| v.get("sftpConflictStrategy"))
-            .and_then(Value::as_str)
-        {
-            s.clone_into(&mut prefs.sftp_conflict_strategy);
-        }
-        if let Some(n) = v
-            .get("dirTransferConcurrency")
-            .or_else(|| v.get("sftpDirConcurrency"))
-            .and_then(Value::as_u64)
-        {
-            prefs.sftp_concurrency = u8::try_from(n).unwrap_or(3).clamp(1, 8);
-        }
-        if let Some(b) = v
-            .get("autoReconnectEnabled")
-            .or_else(|| v.get("autoReconnect"))
-            .and_then(Value::as_bool)
-        {
-            prefs.auto_reconnect = b;
-        }
-        if let Some(b) = v.get("monitorEnabled").and_then(Value::as_bool) {
-            prefs.monitor_enabled = b;
-        }
-        if let Some(b) = v
-            .get("x11AutoStartEnabled")
-            .or_else(|| v.get("x11AutoStart"))
-            .and_then(Value::as_bool)
-        {
-            prefs.x11_auto_start = b;
-        }
-        if let Some(s) = v
-            .get("x11ServerPath")
-            .or_else(|| v.get("x11ExecutablePath"))
-            .and_then(Value::as_str)
-        {
-            s.clone_into(&mut prefs.x11_executable_path);
-        }
-        prefs
+        crate::settings::load(&self.db)
     }
 
     pub fn save_preferences(&self, prefs: &AppPreferences) {
-        if let Ok(db) = self.db.lock() {
-            let mut settings = db
-                .get_singleton::<Value>(lc_store::Singletons::SETTINGS)
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| json!({}));
-            if let Some(obj) = settings.as_object_mut() {
-                obj.insert("theme".to_owned(), Value::String(prefs.theme.clone()));
-                obj.insert(
-                    "terminalFontSize".to_owned(),
-                    json!(f64::from(prefs.terminal_font_size)),
-                );
-                obj.insert(
-                    "terminalFontFamily".to_owned(),
-                    Value::String(prefs.terminal_font_family.clone()),
-                );
-                obj.insert(
-                    "uiFontFamily".to_owned(),
-                    Value::String(prefs.ui_font_family.clone()),
-                );
-                obj.insert(
-                    "uiScale".to_owned(),
-                    json!(f64::from(lc_protocol::appearance::clamp_ui_scale(
-                        prefs.ui_scale
-                    ))),
-                );
-                obj.insert("gpuiLineSpacing".to_owned(), json!(prefs.line_spacing));
-                obj.insert(
-                    "gpuiCompactConnections".to_owned(),
-                    json!(prefs.compact_connections),
-                );
-                obj.insert("keepaliveInterval".to_owned(), json!(prefs.keepalive_secs));
-                obj.insert(
-                    "downloadPath".to_owned(),
-                    Value::String(prefs.download_dir.clone()),
-                );
-                obj.insert(
-                    "gpuiWorkspaceLayout".to_owned(),
-                    prefs.workspace_layout.to_json(),
-                );
-                obj.insert(
-                    "titlebarResourcesVisible".to_owned(),
-                    json!(prefs.titlebar_resources_visible),
-                );
-                obj.insert(
-                    "titlebarShortcutsVisible".to_owned(),
-                    json!(prefs.titlebar_shortcuts_visible),
-                );
-                obj.insert("dbPageSize".to_owned(), json!(prefs.db_page_size));
-                obj.insert("dbDefaultMaxRows".to_owned(), json!(prefs.db_max_rows));
-                obj.insert(
-                    "dbDefaultQueryTimeoutSec".to_owned(),
-                    json!(prefs.db_timeout_secs),
-                );
-                obj.insert(
-                    "dbDefaultTimeoutSec".to_owned(),
-                    json!(prefs.db_timeout_secs),
-                );
-                obj.insert(
-                    "dbConfirmDangerousSql".to_owned(),
-                    json!(prefs.db_confirm_dangerous_sql),
-                );
-                obj.insert(
-                    "downloadConflictStrategy".to_owned(),
-                    Value::String(prefs.sftp_conflict_strategy.clone()),
-                );
-                obj.insert(
-                    "sftpConflictStrategy".to_owned(),
-                    Value::String(prefs.sftp_conflict_strategy.clone()),
-                );
-                obj.insert(
-                    "dirTransferConcurrency".to_owned(),
-                    json!(prefs.sftp_concurrency),
-                );
-                obj.insert(
-                    "sftpDirConcurrency".to_owned(),
-                    json!(prefs.sftp_concurrency),
-                );
-                obj.insert(
-                    "autoReconnectEnabled".to_owned(),
-                    json!(prefs.auto_reconnect),
-                );
-                obj.insert("autoReconnect".to_owned(), json!(prefs.auto_reconnect));
-                obj.insert("monitorEnabled".to_owned(), json!(prefs.monitor_enabled));
-                obj.insert(
-                    "x11AutoStartEnabled".to_owned(),
-                    json!(prefs.x11_auto_start),
-                );
-                obj.insert("x11AutoStart".to_owned(), json!(prefs.x11_auto_start));
-                obj.insert(
-                    "x11ServerPath".to_owned(),
-                    Value::String(prefs.x11_executable_path.clone()),
-                );
-                obj.insert(
-                    "x11ExecutablePath".to_owned(),
-                    Value::String(prefs.x11_executable_path.clone()),
-                );
-            }
-            let _ = db.set_singleton(lc_store::Singletons::SETTINGS, &settings);
+        if let Err(err) = crate::settings::save(&self.db, prefs) {
+            tracing::error!("save preferences failed: {err}");
         }
     }
 
@@ -1230,48 +1020,13 @@ impl GpuiBackend {
             .map_err(|e| e.to_string())
     }
 
-    pub fn load_snippets(&self) -> Vec<(String, String, String)> {
-        let stored = self
-            .db
-            .lock()
-            .ok()
-            .and_then(|db| db.get_singleton::<Value>("command-snippets").ok().flatten());
-        let Some(arr) = stored.and_then(|v| v.as_array().cloned()) else {
-            return vec![
-                (
-                    "preset-1".to_owned(),
-                    "查看磁盘空间".to_owned(),
-                    "df -h".to_owned(),
-                ),
-                (
-                    "preset-2".to_owned(),
-                    "查看内存使用".to_owned(),
-                    "free -h".to_owned(),
-                ),
-                (
-                    "preset-3".to_owned(),
-                    "查看监听端口".to_owned(),
-                    "ss -tulpn".to_owned(),
-                ),
-            ];
-        };
-        arr.into_iter()
-            .filter_map(|v| {
-                let id = v.get("id").and_then(Value::as_str)?.to_owned();
-                let name = v.get("name").and_then(Value::as_str)?.to_owned();
-                let command = v.get("command").and_then(Value::as_str)?.to_owned();
-                Some((id, name, command))
-            })
-            .collect()
+    pub fn load_snippets(&self) -> Vec<crate::CommandSnippet> {
+        crate::settings::load_snippets(&self.db)
     }
 
-    pub fn save_snippets(&self, items: &[(String, String, String)]) {
-        let arr: Vec<Value> = items
-            .iter()
-            .map(|(id, name, command)| json!({ "id": id, "name": name, "command": command }))
-            .collect();
-        if let Ok(db) = self.db.lock() {
-            let _ = db.set_singleton("command-snippets", &Value::Array(arr));
+    pub fn save_snippets(&self, items: &[crate::CommandSnippet]) {
+        if let Err(err) = crate::settings::save_snippets(&self.db, items) {
+            tracing::error!("save snippets failed: {err}");
         }
     }
 
@@ -1280,9 +1035,7 @@ impl GpuiBackend {
     fn load_ai_settings_value(&self) -> Option<Value> {
         let db = self.db.lock().ok()?;
         // Electron stores AI config under `singletons['settings'].ai`.
-        if let Ok(Some(settings)) = db.get_singleton::<Value>(lc_store::Singletons::SETTINGS)
-            && let Some(mut ai) = settings.get("ai").cloned()
-        {
+        if let Some(mut ai) = crate::settings::read_doc(&db).get("ai").cloned() {
             if let Some(providers) = ai.get_mut("providers").and_then(Value::as_array_mut) {
                 for provider in providers {
                     let encrypted = provider
@@ -1416,12 +1169,7 @@ impl GpuiBackend {
                 .db
                 .lock()
                 .map_err(|_| LcError::Internal("db lock poisoned".to_owned()))?;
-            let mut settings = db
-                .get_singleton::<Value>(lc_store::Singletons::SETTINGS)
-                .ok()
-                .flatten()
-                .filter(Value::is_object)
-                .unwrap_or_else(|| json!({}));
+            let mut settings = crate::settings::read_doc(&db);
             let mut ai = settings
                 .get("ai")
                 .cloned()
@@ -1438,7 +1186,7 @@ impl GpuiBackend {
             if let Some(s_obj) = settings.as_object_mut() {
                 s_obj.insert("ai".to_owned(), ai);
             }
-            db.set_singleton(lc_store::Singletons::SETTINGS, &settings)?;
+            crate::settings::write_doc(&db, &settings)?;
         }
         Ok(self.load_ai_profile())
     }
@@ -1505,12 +1253,7 @@ impl GpuiBackend {
             .db
             .lock()
             .map_err(|_| LcError::Internal("db lock poisoned".to_owned()))?;
-        let mut settings = db
-            .get_singleton::<Value>(lc_store::Singletons::SETTINGS)
-            .ok()
-            .flatten()
-            .filter(Value::is_object)
-            .unwrap_or_else(|| json!({}));
+        let mut settings = crate::settings::read_doc(&db);
 
         let mut ai = settings
             .get("ai")
@@ -1587,7 +1330,7 @@ impl GpuiBackend {
         if let Some(s_obj) = settings.as_object_mut() {
             s_obj.insert("ai".to_owned(), ai);
         }
-        db.set_singleton(lc_store::Singletons::SETTINGS, &settings)
+        crate::settings::write_doc(&db, &settings)
     }
 
     /// Reads Electron-compatible AI threads from `host-v1:*`, `ai-workspace-scopes-v1`

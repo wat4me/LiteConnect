@@ -1,6 +1,6 @@
 use super::{
     GpuiBackend, GpuiMonitorSink, GpuiTerminalSink, GpuiTransferSink, PendingHostKey,
-    SftpLoadSource, UiEvent,
+    SftpLoadSource, UiEvent, settings::ConflictStrategy,
 };
 use bytes::Bytes;
 use lc_protocol::{
@@ -212,34 +212,14 @@ impl GpuiBackend {
                 return;
             };
             let (x11_auto_start, x11_executable, global_keepalive) = {
-                let prefs = db.lock().ok().and_then(|d| {
-                    d.get_singleton::<serde_json::Value>(lc_store::Singletons::SETTINGS)
-                        .ok()
-                        .flatten()
-                });
-                let auto = prefs
-                    .as_ref()
-                    .and_then(|v| {
-                        v.get("x11AutoStartEnabled")
-                            .or_else(|| v.get("x11AutoStart"))
-                    })
-                    .and_then(serde_json::Value::as_bool)
-                    .unwrap_or(true);
-                let exe = prefs
-                    .as_ref()
-                    .and_then(|v| {
-                        v.get("x11ServerPath")
-                            .or_else(|| v.get("x11ExecutablePath"))
-                    })
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_owned);
-                let ka = prefs
-                    .as_ref()
-                    .and_then(|v| v.get("keepaliveInterval"))
-                    .and_then(serde_json::Value::as_u64);
-                (auto, exe, ka)
+                let prefs = crate::settings::load(&db);
+                let exe =
+                    (!prefs.x11_executable_path.is_empty()).then_some(prefs.x11_executable_path);
+                (
+                    prefs.x11_auto_start,
+                    exe,
+                    Some(u64::from(prefs.keepalive_secs)),
+                )
             };
             let title = conn.profile.name.clone();
             let req = SshConnectRequest {
@@ -318,8 +298,9 @@ impl GpuiBackend {
             tx: self.ui_tx.clone(),
         });
         let monitor = self.monitor.clone();
+        let interval_ms = self.load_preferences().monitor_interval_ms;
         self.rt.spawn(async move {
-            monitor.start(connection_id, session_id, 3000, sink);
+            monitor.start(connection_id, session_id, interval_ms.into(), sink);
         });
     }
 
@@ -882,32 +863,12 @@ impl GpuiBackend {
         self.download_sftp_file_to(session_id, remote_path, &download_dir, None);
     }
 
-    fn read_sftp_prefs(&self) -> (String, usize) {
-        let prefs = self.db.lock().ok().and_then(|d| {
-            d.get_singleton::<serde_json::Value>(lc_store::Singletons::SETTINGS)
-                .ok()
-                .flatten()
-        });
-        let strategy = prefs
-            .as_ref()
-            .and_then(|v| {
-                v.get("downloadConflictStrategy")
-                    .or_else(|| v.get("sftpConflictStrategy"))
-            })
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("ask")
-            .to_owned();
-        let conc = prefs
-            .as_ref()
-            .and_then(|v| {
-                v.get("dirTransferConcurrency")
-                    .or_else(|| v.get("sftpDirConcurrency"))
-            })
-            .and_then(serde_json::Value::as_u64)
-            .and_then(|n| usize::try_from(n).ok())
-            .unwrap_or(3)
-            .clamp(1, 8);
-        (strategy, conc)
+    fn read_sftp_prefs(&self) -> (ConflictStrategy, usize) {
+        let prefs = self.load_preferences();
+        (
+            prefs.sftp_conflict_strategy,
+            usize::from(prefs.sftp_concurrency),
+        )
     }
 
     pub fn download_sftp_file_to(
@@ -915,7 +876,7 @@ impl GpuiBackend {
         session_id: SessionId,
         remote_path: String,
         download_dir: &std::path::Path,
-        strategy_override: Option<&str>,
+        strategy_override: Option<ConflictStrategy>,
     ) {
         let ssh = self.ssh.clone();
         let transfers = self.transfers.clone();
@@ -942,8 +903,8 @@ impl GpuiBackend {
             return;
         }
         let (pref_strategy, _) = self.read_sftp_prefs();
-        let effective = strategy_override.unwrap_or(&pref_strategy);
-        if effective == "ask" && raw_dest.exists() {
+        let effective = strategy_override.unwrap_or(pref_strategy);
+        if effective == ConflictStrategy::Ask && raw_dest.exists() {
             let _ = tx.try_send(UiEvent::SftpDownloadConflict {
                 session_id,
                 remote_path,
@@ -1181,10 +1142,10 @@ impl GpuiBackend {
             return;
         }
         let (pref_strategy, concurrency) = self.read_sftp_prefs();
-        let batch_strategy = if pref_strategy == "ask" {
-            "rename".to_owned()
-        } else {
-            pref_strategy
+        // Folder downloads do not prompt per file; `Ask` keeps both copies.
+        let batch_strategy = match pref_strategy {
+            ConflictStrategy::Ask => ConflictStrategy::Rename,
+            other => other,
         };
 
         self.rt.spawn(async move {
@@ -1217,7 +1178,7 @@ impl GpuiBackend {
                             dirs_to_walk.push((entry.path, child_local));
                         }
                     } else if let Some(resolved) =
-                        resolve_download_dest(&child_local, &batch_strategy)
+                        resolve_download_dest(&child_local, batch_strategy)
                     {
                         files_to_download.push((entry.path, resolved, entry.name));
                     } else {
@@ -1577,13 +1538,19 @@ async fn run_connect(
     }
 }
 
-pub fn resolve_download_dest(dest: &std::path::Path, strategy: &str) -> Option<std::path::PathBuf> {
+/// Resolves the local path for a download. `None` means skip. `Ask` must be handled by
+/// the caller before this point; if it arrives here it keeps both copies rather than
+/// overwriting.
+pub fn resolve_download_dest(
+    dest: &std::path::Path,
+    strategy: ConflictStrategy,
+) -> Option<std::path::PathBuf> {
     if !dest.exists() {
         return Some(dest.to_path_buf());
     }
     match strategy {
-        "skip" => None,
-        "rename" => {
+        ConflictStrategy::Skip => None,
+        ConflictStrategy::Rename | ConflictStrategy::Ask => {
             let parent = dest.parent().unwrap_or_else(|| std::path::Path::new("."));
             let stem = dest.file_stem().and_then(|s| s.to_str()).unwrap_or("file");
             let ext = dest.extension().and_then(|e| e.to_str());
@@ -1599,7 +1566,7 @@ pub fn resolve_download_dest(dest: &std::path::Path, strategy: &str) -> Option<s
             }
             Some(dest.to_path_buf())
         }
-        _ => Some(dest.to_path_buf()),
+        ConflictStrategy::Overwrite => Some(dest.to_path_buf()),
     }
 }
 
@@ -1676,25 +1643,33 @@ mod tests {
         std::fs::create_dir_all(&dir_path)?;
         let dir = TempDir(dir_path);
         let target = dir.0.join("report.txt");
-        assert_eq!(resolve_download_dest(&target, "skip"), Some(target.clone()));
         assert_eq!(
-            resolve_download_dest(&target, "rename"),
+            resolve_download_dest(&target, ConflictStrategy::Skip),
+            Some(target.clone())
+        );
+        assert_eq!(
+            resolve_download_dest(&target, ConflictStrategy::Rename),
             Some(target.clone())
         );
 
         std::fs::write(&target, b"existing")?;
-        assert_eq!(resolve_download_dest(&target, "skip"), None);
+        assert_eq!(resolve_download_dest(&target, ConflictStrategy::Skip), None);
         assert_eq!(
-            resolve_download_dest(&target, "overwrite"),
+            resolve_download_dest(&target, ConflictStrategy::Overwrite),
             Some(target.clone())
         );
         assert_eq!(
-            resolve_download_dest(&target, "rename"),
+            resolve_download_dest(&target, ConflictStrategy::Rename),
             Some(dir.0.join("report (1).txt"))
         );
         std::fs::write(dir.0.join("report (1).txt"), b"dup")?;
         assert_eq!(
-            resolve_download_dest(&target, "rename"),
+            resolve_download_dest(&target, ConflictStrategy::Rename),
+            Some(dir.0.join("report (2).txt"))
+        );
+        // `Ask` is handled before this point; reaching here must never overwrite.
+        assert_eq!(
+            resolve_download_dest(&target, ConflictStrategy::Ask),
             Some(dir.0.join("report (2).txt"))
         );
         Ok(())

@@ -2704,18 +2704,13 @@ impl LiteConnectGpuiApp {
                         let backend = Arc::clone(&this.backend);
                         let sid_c = sid_dl_to.clone();
                         let path_c = path_dl_to.clone();
-                        let strategy = this.prefs.sftp_conflict_strategy.clone();
+                        let strategy = this.prefs.sftp_conflict_strategy;
                         cx.spawn(async move |_entity, _cx| {
                             if let Ok(Ok(Some(mut dirs))) = rx.await
                                 && let Some(dest) = dirs.pop()
                             {
                                 // The backend raises `SftpDownloadConflict` for `ask`.
-                                backend.download_sftp_file_to(
-                                    sid_c,
-                                    path_c,
-                                    &dest,
-                                    Some(&strategy),
-                                );
+                                backend.download_sftp_file_to(sid_c, path_c, &dest, Some(strategy));
                             }
                         })
                         .detach();
@@ -3320,7 +3315,7 @@ impl LiteConnectGpuiApp {
                                             sid_rn.clone(),
                                             path_rn.clone(),
                                             &dir_rn,
-                                            Some("rename"),
+                                            Some(crate::backend::ConflictStrategy::Rename),
                                         );
                                         cx.notify();
                                     })),
@@ -3334,7 +3329,7 @@ impl LiteConnectGpuiApp {
                                             sid_ov.clone(),
                                             path_ov.clone(),
                                             &dir_ov,
-                                            Some("overwrite"),
+                                            Some(crate::backend::ConflictStrategy::Overwrite),
                                         );
                                         cx.notify();
                                     })),

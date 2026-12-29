@@ -495,7 +495,11 @@ impl LiteConnectGpuiApp {
         let snippets: Vec<SnippetEntry> = backend
             .load_snippets()
             .into_iter()
-            .map(|(id, name, command)| SnippetEntry { id, name, command })
+            .map(|s| SnippetEntry {
+                id: s.id,
+                name: s.name,
+                command: s.command,
+            })
             .collect();
         let ai_profile = backend.load_ai_profile();
         let ai_discovered_models = backend.load_ai_configured_models();
@@ -621,19 +625,21 @@ impl LiteConnectGpuiApp {
                             let port = app.mcp_port_draft.clone();
                             app.set_input_value(InputId::McpPort, port, cx);
                         }
+                        let max_retries = app.prefs.auto_reconnect_max_retries;
                         if let Some(sid) = auto_reconnect_sid
                             && let Some(sess) =
                                 app.sessions.iter_mut().find(|s| s.session_id == sid)
                             && sess.disconnected
                             && !sess.connection_id.starts_with("adhoc:")
-                            && sess.reconnect_attempt < 3
+                            && sess.reconnect_attempt < max_retries
                         {
                             sess.reconnect_attempt = sess.reconnect_attempt.saturating_add(1);
                             sess.auto_reconnecting = true;
                             let attempt = sess.reconnect_attempt;
-                            let delay = 1u64 << attempt;
+                            // Exponential backoff, capped at 30s for high retry counts.
+                            let delay = (1u64 << attempt.min(5)).min(30);
                             app.status_line = format!(
-                                "连接已断开，将在 {delay}s 后自动重连（第 {attempt}/3 次）…"
+                                "连接已断开，将在 {delay}s 后自动重连（第 {attempt}/{max_retries} 次）…"
                             );
                             let weak_app = this.clone();
                             cx.spawn(async move |_, cx| {
@@ -3285,10 +3291,14 @@ impl LiteConnectGpuiApp {
     }
 
     pub(crate) fn persist_snippets(&self) {
-        let items: Vec<(String, String, String)> = self
+        let items: Vec<crate::backend::CommandSnippet> = self
             .snippets
             .iter()
-            .map(|s| (s.id.clone(), s.name.clone(), s.command.clone()))
+            .map(|s| crate::backend::CommandSnippet {
+                id: s.id.clone(),
+                name: s.name.clone(),
+                command: s.command.clone(),
+            })
             .collect();
         self.backend.save_snippets(&items);
     }
