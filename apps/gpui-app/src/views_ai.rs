@@ -2098,8 +2098,8 @@ impl LiteConnectGpuiApp {
                                 icon_btn(
                                     ("ai-ws-host-term", hi),
                                     "icons/terminal.svg",
-                                    22.0,
-                                    12.0,
+                                    20.0,
+                                    11.0,
                                     false,
                                     icon_muted(),
                                 )
@@ -2119,8 +2119,8 @@ impl LiteConnectGpuiApp {
                                 icon_btn(
                                     ("ai-ws-host-rm", hi),
                                     "icons/close.svg",
-                                    20.0,
-                                    10.5,
+                                    18.5,
+                                    9.5,
                                     false,
                                     text_secondary(),
                                 )
@@ -2521,7 +2521,7 @@ impl LiteConnectGpuiApp {
                         } else {
                             "icons/chevron-right.svg"
                         })
-                        .size(spx(11.0))
+                        .size(spx(10.5))
                         .text_color(text_secondary()),
                 )
                 .child("深度思考"),
@@ -2612,7 +2612,7 @@ impl LiteConnectGpuiApp {
                         } else {
                             "icons/chevron-right.svg"
                         })
-                        .size(spx(11.0))
+                        .size(spx(10.5))
                         .text_color(text_secondary()),
                 )
                 .child(summary_label),
@@ -2663,7 +2663,7 @@ impl LiteConnectGpuiApp {
                                         } else {
                                             "icons/chevron-right.svg"
                                         })
-                                        .size(spx(10.5))
+                                        .size(spx(10.0))
                                         .flex_shrink_0()
                                         .text_color(text_secondary()),
                                 )
@@ -2757,7 +2757,7 @@ impl LiteConnectGpuiApp {
                                             } else {
                                                 "icons/chevron-right.svg"
                                             })
-                                            .size(spx(10.5))
+                                            .size(spx(10.0))
                                             .flex_shrink_0()
                                             .text_color(text_secondary()),
                                     )
@@ -2916,7 +2916,7 @@ impl LiteConnectGpuiApp {
                                 .child(
                                     svg()
                                         .path("icons/database.svg")
-                                        .size(spx(11.5))
+                                        .size(spx(11.0))
                                         .text_color(gpui::Hsla::from(text_secondary()).alpha(0.8)),
                                 )
                                 .child(compact),
@@ -2978,8 +2978,8 @@ impl LiteConnectGpuiApp {
                         icon_btn(
                             ("ai-ws-msg-copy", idx),
                             "icons/copy.svg",
-                            24.0,
-                            12.5,
+                            22.0,
+                            11.5,
                             false,
                             text_secondary(),
                         )
@@ -2995,8 +2995,8 @@ impl LiteConnectGpuiApp {
                             icon_btn(
                                 ("ai-ws-msg-regen", idx),
                                 "icons/refresh.svg",
-                                24.0,
-                                12.5,
+                                22.0,
+                                11.5,
                                 false,
                                 text_secondary(),
                             )
@@ -3011,8 +3011,8 @@ impl LiteConnectGpuiApp {
                         icon_btn(
                             ("ai-ws-msg-del", idx),
                             "icons/trash.svg",
-                            24.0,
-                            12.5,
+                            22.0,
+                            11.5,
                             false,
                             text_secondary(),
                         )
@@ -4328,7 +4328,7 @@ impl LiteConnectGpuiApp {
                                                             } else {
                                                                 "icons/chevron-right.svg"
                                                             })
-                                                            .size(spx(11.0))
+                                                            .size(spx(10.5))
                                                             .text_color(text_secondary()),
                                                     )
                                                     .child(format!("历史版本（{history_len}）")),
@@ -4588,7 +4588,7 @@ impl LiteConnectGpuiApp {
                     .child(
                         svg()
                             .path("icons/chevron-right.svg")
-                            .size(spx(11.0))
+                            .size(spx(10.5))
                             .text_color(icon_muted()),
                     ),
             );
@@ -5045,7 +5045,7 @@ impl LiteConnectGpuiApp {
                             .child(
                                 svg()
                                     .path("icons/close.svg")
-                                    .size(spx(11.0))
+                                    .size(spx(10.5))
                                     .text_color(text_secondary()),
                             ),
                     ),
@@ -5409,7 +5409,7 @@ impl LiteConnectGpuiApp {
             .child(
                 svg()
                     .path("icons/chevron-down.svg")
-                    .size(spx(10.5))
+                    .size(spx(10.0))
                     .flex_shrink_0()
                     .text_color(if self.ai.show_model_picker {
                         accent()
@@ -6084,7 +6084,7 @@ impl LiteConnectGpuiApp {
                     .child(
                         svg()
                             .path("icons/chevron-right.svg")
-                            .size(spx(11.0))
+                            .size(spx(10.5))
                             .text_color(icon_muted()),
                     ),
             );
