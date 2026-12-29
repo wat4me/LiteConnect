@@ -647,52 +647,95 @@ impl GpuiBackend {
         });
     }
 
+    /// Loads mode, times and owner for the properties dialog. Owner and group names
+    /// come from `stat` on the host when available (SFTP v3 only carries uid/gid).
+    pub fn sftp_stat(&self, session_id: SessionId, path: String) {
+        let ssh = self.ssh.clone();
+        let tx = self.ui_tx.clone();
+        self.rt.spawn(async move {
+            let result = load_stat(&ssh, &session_id, &path).await;
+            let _ = tx.try_send(UiEvent::SftpStatLoaded {
+                session_id,
+                path,
+                result,
+            });
+        });
+    }
+    /// Electron `sftpChmod`: SFTP setstat for one path, `chmod -R` over exec when
+    /// `recursive`. The mode must be 3–4 octal digits; it is checked before it
+    /// reaches the shell.
     pub fn sftp_chmod(
         &self,
         session_id: SessionId,
         parent_dir: String,
         path: String,
         mode_octal: String,
+        recursive: bool,
     ) {
         let ssh = self.ssh.clone();
         let tx = self.ui_tx.clone();
         self.rt.spawn(async move {
-            let Ok(mode) = u32::from_str_radix(mode_octal.trim(), 8) else {
+            let Some(mode) = parse_chmod_mode(&mode_octal) else {
                 let _ = tx.try_send(UiEvent::SftpError {
                     message: format!("权限格式无效：{mode_octal}（示例：755 或 644）"),
                 });
                 return;
             };
-            match ssh.open_sftp(session_id.clone()).await {
-                Ok(sftp) => match sftp.chmod(&path, mode).await {
-                    Ok(()) => {
-                        let _ = tx.try_send(UiEvent::StatusNotice(format!(
-                            "已修改权限为 {:04o}",
-                            mode & 0o7777
-                        )));
-                        if let Ok(entries) = sftp.list_dir(&parent_dir).await {
-                            let _ = tx.try_send(UiEvent::SftpEntries {
-                                session_id,
-                                dir: parent_dir,
-                                entries,
-                            });
-                        }
-                    }
-                    Err(err) => {
-                        let _ = tx.try_send(UiEvent::SftpError {
-                            message: err.to_string(),
-                        });
-                    }
-                },
+            let sftp = match ssh.open_sftp(session_id.clone()).await {
+                Ok(sftp) => sftp,
                 Err(err) => {
                     let _ = tx.try_send(UiEvent::SftpError {
                         message: err.to_string(),
+                    });
+                    return;
+                }
+            };
+            let outcome = if recursive {
+                let cmd = format!("chmod -R {:o} -- {}", mode, shell_quote(&path));
+                match ssh
+                    .exec_command(session_id.clone(), &cmd, std::time::Duration::from_secs(60))
+                    .await
+                {
+                    Ok(out) if out.exit_code.unwrap_or(0) == 0 => Ok(()),
+                    Ok(out) => Err(String::from_utf8_lossy(&out.stderr).trim().to_owned()),
+                    Err(err) => Err(err.to_string()),
+                }
+            } else {
+                sftp.chmod(&path, mode).await.map_err(|e| e.to_string())
+            };
+            match outcome {
+                Ok(()) => {
+                    let _ = tx.try_send(UiEvent::StatusNotice(format!(
+                        "已修改权限为 {:03o}{}",
+                        mode,
+                        if recursive { "（含子项）" } else { "" }
+                    )));
+                    if let Ok(entries) = sftp.list_dir(&parent_dir).await {
+                        let _ = tx.try_send(UiEvent::SftpEntries {
+                            session_id: session_id.clone(),
+                            dir: parent_dir,
+                            entries,
+                        });
+                    }
+                    let result = load_stat(&ssh, &session_id, &path).await;
+                    let _ = tx.try_send(UiEvent::SftpStatLoaded {
+                        session_id,
+                        path,
+                        result,
+                    });
+                }
+                Err(message) => {
+                    let _ = tx.try_send(UiEvent::SftpError {
+                        message: if message.is_empty() {
+                            "修改权限失败".to_owned()
+                        } else {
+                            message
+                        },
                     });
                 }
             }
         });
     }
-
     pub fn upload_sftp_file(&self, session_id: SessionId, remote_dir: String, local_path: PathBuf) {
         let ssh = self.ssh.clone();
         let transfers = self.transfers.clone();
@@ -1673,5 +1716,64 @@ mod tests {
             Some(dir.0.join("report (2).txt"))
         );
         Ok(())
+    }
+}
+
+async fn load_stat(
+    ssh: &SessionRegistry,
+    session_id: &SessionId,
+    path: &str,
+) -> Result<lc_ssh::SftpFileStat, String> {
+    let sftp = ssh
+        .open_sftp(session_id.clone())
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut stat = sftp.stat_meta(path).await.map_err(|e| e.to_string())?;
+    let cmd = format!("stat -c '%U %G' -- {}", shell_quote(path));
+    if let Ok(out) = ssh
+        .exec_command(session_id.clone(), &cmd, std::time::Duration::from_secs(10))
+        .await
+        && out.exit_code.unwrap_or(1) == 0
+    {
+        let text = String::from_utf8_lossy(&out.stdout);
+        let mut parts = text.split_whitespace();
+        if let (Some(user), Some(group)) = (parts.next(), parts.next()) {
+            user.clone_into(&mut stat.owner);
+            group.clone_into(&mut stat.group);
+        }
+    }
+    Ok(stat)
+}
+/// 3–4 octal digits (`755`, `0644`, `4755`), as accepted by Electron's mode input.
+pub fn parse_chmod_mode(raw: &str) -> Option<u32> {
+    let t = raw.trim();
+    if !(3..=4).contains(&t.len()) || !t.bytes().all(|b| (b'0'..=b'7').contains(&b)) {
+        return None;
+    }
+    u32::from_str_radix(t, 8).ok()
+}
+
+/// POSIX single-quote escaping for one shell argument.
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+#[cfg(test)]
+mod chmod_tests {
+    use super::{parse_chmod_mode, shell_quote};
+
+    #[test]
+    fn chmod_mode_accepts_only_octal_digits() {
+        assert_eq!(parse_chmod_mode("777"), Some(0o777));
+        assert_eq!(parse_chmod_mode(" 0644 "), Some(0o644));
+        assert_eq!(parse_chmod_mode("4755"), Some(0o4755));
+        for bad in ["", "77", "778", "12345", "7a7", "777; rm -rf /", "-R 7"] {
+            assert_eq!(parse_chmod_mode(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn shell_quote_escapes_single_quotes() {
+        assert_eq!(shell_quote("/a b/it's"), "'/a b/it'\\''s'");
     }
 }

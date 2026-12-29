@@ -6,6 +6,7 @@ use lc_protocol::TransferEvent;
 use lc_ssh::SftpEditorSaveResult;
 
 impl LiteConnectGpuiApp {
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn handle_sftp_ui_event(&mut self, ev: UiEvent) {
         match ev {
             UiEvent::SftpEntries {
@@ -146,7 +147,36 @@ impl LiteConnectGpuiApp {
                 }
             },
             UiEvent::SftpError { message } => {
+                if let Some(m) = self.sftp.props_modal.as_mut().filter(|m| m.loading) {
+                    m.loading = false;
+                    m.error = Some(message.clone());
+                }
                 self.status_line = format!("SFTP 错误: {message}");
+            }
+            UiEvent::SftpStatLoaded {
+                session_id,
+                path,
+                result,
+            } => {
+                if let Some(m) = self
+                    .sftp
+                    .props_modal
+                    .as_mut()
+                    .filter(|m| m.session_id == session_id && m.entry.path == path)
+                {
+                    m.loading = false;
+                    match result {
+                        Ok(stat) => {
+                            if let Some(bits) = crate::backend::parse_chmod_mode(&stat.mode) {
+                                m.mode_bits = bits;
+                                m.draft_valid = true;
+                            }
+                            m.error = None;
+                            m.stat = Some(stat);
+                        }
+                        Err(err) => m.error = Some(err),
+                    }
+                }
             }
             UiEvent::SftpDownloadConflict {
                 session_id,

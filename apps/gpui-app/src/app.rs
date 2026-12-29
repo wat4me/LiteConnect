@@ -568,6 +568,7 @@ impl LiteConnectGpuiApp {
                             continue;
                         }
                         let sync_editor = matches!(&ev, UiEvent::SftpFileLoaded { .. });
+                        let sync_props = matches!(&ev, UiEvent::SftpStatLoaded { .. });
                         let sync_mcp = matches!(&ev, UiEvent::McpStatusUpdated(_));
                         let auto_reconnect_sid = match &ev {
                             UiEvent::TerminalClosed { session_id, reason }
@@ -581,6 +582,10 @@ impl LiteConnectGpuiApp {
                         if sync_editor && let Some(ed) = &app.sftp.editor {
                             let content = ed.content.clone();
                             app.set_input_value(InputId::SftpEditor, content, cx);
+                        }
+                        if sync_props && let Some(m) = &app.sftp.props_modal {
+                            let mode = crate::views_sftp::fmt_mode(m.mode_bits);
+                            app.set_input_value(InputId::SftpChmodOctal, mode, cx);
                         }
                         if sync_mcp {
                             let port = app.mcp_port_draft.clone();
@@ -1129,6 +1134,7 @@ impl LiteConnectGpuiApp {
             | UiEvent::SftpFileLoaded { .. }
             | UiEvent::SftpFileSaved { .. }
             | UiEvent::SftpError { .. }
+            | UiEvent::SftpStatLoaded { .. }
             | UiEvent::SftpDownloadConflict { .. }
             | UiEvent::TransferUpdate { .. }) => self.handle_sftp_ui_event(ev),
             UiEvent::DockerLoaded {
@@ -5876,7 +5882,7 @@ impl Render for LiteConnectGpuiApp {
             root = root.child(self.render_sftp_editor_modal(ed, cx));
         }
         if let Some(props) = &self.sftp.props_modal {
-            root = root.child(Self::render_sftp_properties_modal(props, cx));
+            root = root.child(self.render_sftp_properties_modal(props, cx));
         }
         if let Some(sync) = &self.sftp.dir_sync_modal {
             root = root.child(Self::render_sftp_dir_sync_modal(sync, cx));

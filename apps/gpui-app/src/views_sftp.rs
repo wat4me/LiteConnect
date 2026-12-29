@@ -71,7 +71,39 @@ pub struct SftpPropertiesModal {
     pub session_id: SessionId,
     pub parent_dir: String,
     pub entry: SftpEntry,
+    /// Mode being edited (grid and octal input), up to 0o7777.
     pub mode_bits: u32,
+    /// False while the octal input holds something that is not 3–4 octal digits.
+    pub draft_valid: bool,
+    pub recursive: bool,
+    pub stat: Option<lc_ssh::SftpFileStat>,
+    pub loading: bool,
+    pub error: Option<String>,
+}
+
+/// 755, or four digits when setuid/setgid/sticky bits are set.
+pub(crate) fn fmt_mode(bits: u32) -> String {
+    if bits > 0o777 {
+        format!("{:04o}", bits & 0o7777)
+    } else {
+        format!("{bits:03o}")
+    }
+}
+
+/// Local YYYY-MM-DD HH:MM:SS for a unix-ms timestamp, -- when unknown.
+pub(crate) fn fmt_local_ms(ms: u64) -> String {
+    i64::try_from(ms)
+        .ok()
+        .filter(|v| *v > 0)
+        .and_then(chrono::DateTime::from_timestamp_millis)
+        .map_or_else(
+            || "--".to_owned(),
+            |d| {
+                d.with_timezone(&chrono::Local)
+                    .format("%Y-%m-%d %H:%M:%S")
+                    .to_string()
+            },
+        )
 }
 
 #[derive(Debug, Clone)]
@@ -2869,13 +2901,21 @@ impl LiteConnectGpuiApp {
                 false,
                 cx.listener(move |this, _, _, cx| {
                     this.sftp.context_menu = None;
-                    let bits = entry_for_props.permissions.unwrap_or(0o644) & 0o777;
+                    let bits = entry_for_props.permissions.unwrap_or(0o644) & 0o7777;
                     this.sftp.props_modal = Some(SftpPropertiesModal {
                         session_id: sid_props.clone(),
                         parent_dir: dir_props.clone(),
                         entry: entry_for_props.clone(),
                         mode_bits: bits,
+                        draft_valid: true,
+                        recursive: false,
+                        stat: None,
+                        loading: true,
+                        error: None,
                     });
+                    this.set_input_value(InputId::SftpChmodOctal, fmt_mode(bits), cx);
+                    this.backend
+                        .sftp_stat(sid_props.clone(), entry_for_props.path.clone());
                     cx.notify();
                 }),
             ))
@@ -2919,173 +2959,340 @@ impl LiteConnectGpuiApp {
 
     #[allow(clippy::too_many_lines)]
     pub(crate) fn render_sftp_properties_modal(
+        &self,
         props: &SftpPropertiesModal,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let octal = format!("{:03o}", props.mode_bits & 0o777);
-        let roles: &[(&str, u32)] = &[
-            ("所有者 (Owner)", 6),
-            ("所属组 (Group)", 3),
-            ("其他 (Other)", 0),
-        ];
-        let perms: &[(&str, u32)] = &[("读 (r)", 4), ("写 (w)", 2), ("执行 (x)", 1)];
+        let roles: [(&str, u32); 3] = [("所有者", 6), ("所属组", 3), ("其他", 0)];
+        let bits_def: [(&str, &str, u32); 3] = [("r", "读", 4), ("w", "写", 2), ("x", "执行", 1)];
+        let current_mode = props
+            .stat
+            .as_ref()
+            .and_then(|s| crate::backend::parse_chmod_mode(&s.mode));
+        let draft_valid = props.draft_valid;
+        let unchanged = current_mode == Some(props.mode_bits) && !props.recursive;
+        let can_apply = draft_valid && !unchanged && !props.loading;
+        let is_dir = props
+            .stat
+            .as_ref()
+            .map_or(props.entry.is_dir, |s| s.is_directory);
 
-        let mut matrix = div().flex().flex_col().gap(spx(6.0));
-        for (ri, &(role_label, shift)) in roles.iter().enumerate() {
-            let mut row = div().flex().items_center().justify_between().child(
-                div()
-                    .w(spx(120.0))
-                    .text_size(spx(12.0))
-                    .text_color(text_secondary())
-                    .child(role_label),
-            );
-            let mut btns = div().flex().gap(spx(6.0));
-            for (pi, &(p_label, mask)) in perms.iter().enumerate() {
-                let bit = mask << shift;
-                let checked = (props.mode_bits & bit) != 0;
-                btns = btns.child(
+        let label = |t: &'static str| {
+            div()
+                .w(spx(84.0))
+                .flex_shrink_0()
+                .text_size(spx(12.0))
+                .text_color(text_secondary())
+                .child(t)
+        };
+        let row = |l: &'static str, v: gpui::AnyElement| {
+            div()
+                .flex()
+                .items_center()
+                .gap(spx(8.0))
+                .min_h(spx(24.0))
+                .child(label(l))
+                .child(div().flex_1().min_w_0().child(v))
+        };
+        let value = |t: String| {
+            div()
+                .text_size(spx(12.0))
+                .text_color(text_primary())
+                .child(t)
+                .into_any_element()
+        };
+        let section_title = |t: &'static str| {
+            div()
+                .pt(spx(6.0))
+                .text_size(spx(11.0))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(text_secondary())
+                .child(t)
+        };
+
+        // Permission grid: header + one row per role, cells show the bit letter or '-'.
+        let cell_w = spx(44.0);
+        let mut grid = div().flex().flex_col().gap(spx(4.0)).child(
+            div()
+                .flex()
+                .items_center()
+                .gap(spx(6.0))
+                .child(div().w(spx(84.0)))
+                .children(bits_def.iter().map(|(_, name, _)| {
                     div()
-                        .id(("perm-bit", ri * 4 + pi))
-                        .px(spx(10.0))
-                        .py(spx(4.0))
+                        .w(cell_w)
+                        .flex()
+                        .justify_center()
+                        .text_size(spx(11.0))
+                        .text_color(text_secondary())
+                        .child(*name)
+                })),
+        );
+        for (ri, &(role, shift)) in roles.iter().enumerate() {
+            let mut r = div().flex().items_center().gap(spx(6.0)).child(label(role));
+            for (bi, &(letter, name, mask)) in bits_def.iter().enumerate() {
+                let bit = mask << shift;
+                let on = props.mode_bits & bit != 0;
+                r = r.child(
+                    div()
+                        .id(("perm-bit", ri * 3 + bi))
+                        .w(cell_w)
+                        .h(spx(24.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
                         .rounded(spx(5.0))
-                        .cursor_pointer()
-                        .text_size(spx(metrics::CAPTION))
-                        .bg(if checked { accent() } else { bg_tertiary() })
-                        .text_color(if checked {
-                            accent_text()
+                        .border_1()
+                        .border_color(if on { accent() } else { border_subtle() })
+                        .bg(if on {
+                            Hsla::from(accent()).alpha(0.16)
                         } else {
-                            text_secondary()
+                            bg_tertiary().into()
                         })
+                        .cursor_pointer()
+                        .hover(|s| s.border_color(accent()))
+                        .font_family(metrics::mono_font())
+                        .text_size(spx(12.0))
+                        .text_color(if on { accent() } else { text_secondary() })
+                        .tooltip(make_tooltip(format!("{role} {name}")))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(m) = &mut this.sftp.props_modal {
+                            let next = this.sftp.props_modal.as_mut().map(|m| {
                                 m.mode_bits ^= bit;
+                                m.draft_valid = true;
+                                m.mode_bits
+                            });
+                            if let Some(bits) = next {
+                                this.set_input_value(InputId::SftpChmodOctal, fmt_mode(bits), cx);
                             }
                             cx.notify();
                         }))
-                        .child(p_label),
+                        .child(if on { letter } else { "-" }),
                 );
             }
-            row = row.child(btns);
-            matrix = matrix.child(row);
+            grid = grid.child(r);
         }
 
         let sid_apply = props.session_id.clone();
         let dir_apply = props.parent_dir.clone();
         let path_apply = props.entry.path.clone();
-        let octal_apply = octal.clone();
+        let recursive = props.recursive;
+
+        let mut body = div().flex().flex_col().gap(spx(4.0)).child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(spx(2.0))
+                .p(spx(10.0))
+                .rounded(spx(8.0))
+                .bg(bg_secondary())
+                .child(
+                    div()
+                        .text_size(spx(13.0))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(text_primary())
+                        .child(props.entry.name.clone()),
+                )
+                .child(
+                    div()
+                        .font_family(metrics::mono_font())
+                        .text_size(spx(11.0))
+                        .text_color(text_secondary())
+                        .child(props.entry.path.clone()),
+                ),
+        );
+        if let Some(err) = &props.error {
+            body = body.child(
+                div()
+                    .px(spx(10.0))
+                    .py(spx(6.0))
+                    .rounded(spx(6.0))
+                    .bg(Hsla::from(danger()).alpha(0.12))
+                    .text_size(spx(12.0))
+                    .text_color(danger())
+                    .child(err.clone()),
+            );
+        }
+        if props.loading && props.stat.is_none() {
+            body = body.child(
+                div()
+                    .py(spx(4.0))
+                    .text_size(spx(12.0))
+                    .text_color(text_secondary())
+                    .child("正在读取属性…"),
+            );
+        }
+        let size = props.stat.as_ref().map_or(props.entry.size, |s| s.size);
+        body = body
+            .child(section_title("基本信息"))
+            .child(row(
+                "类型",
+                value(if is_dir { "目录" } else { "文件" }.to_owned()),
+            ))
+            .child(row(
+                "大小",
+                value(format!("{} ({size} 字节)", fmt_bytes(size))),
+            ));
+        if let Some(stat) = &props.stat {
+            body = body
+                .child(row("修改时间", value(fmt_local_ms(stat.mtime))))
+                .child(row("访问时间", value(fmt_local_ms(stat.atime))));
+        }
+        body = body
+            .child(section_title("权限"))
+            .child(row(
+                "当前权限",
+                div()
+                    .font_family(metrics::mono_font())
+                    .text_size(spx(12.0))
+                    .text_color(accent())
+                    .child(current_mode.map_or_else(|| "--".to_owned(), fmt_mode))
+                    .into_any_element(),
+            ))
+            .child(grid)
+            .child(row(
+                "八进制",
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(spx(8.0))
+                    .child(
+                        div()
+                            .w(spx(90.0))
+                            .child(self.input_view(InputId::SftpChmodOctal)),
+                    )
+                    .when(!draft_valid, |d| {
+                        d.child(
+                            div()
+                                .text_size(spx(11.0))
+                                .text_color(danger())
+                                .child("需为 3–4 位 0-7 数字"),
+                        )
+                    })
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .id("props-apply")
+                            .px(spx(12.0))
+                            .py(spx(4.0))
+                            .rounded(spx(metrics::RADIUS))
+                            .text_size(spx(12.0))
+                            .when(can_apply, |d| {
+                                d.bg(accent())
+                                    .hover(|s| s.bg(accent_hover()))
+                                    .cursor_pointer()
+                                    .text_color(accent_text())
+                            })
+                            .when(!can_apply, |d| {
+                                d.bg(bg_tertiary()).text_color(text_secondary())
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let Some(m) = this.sftp.props_modal.as_mut() else {
+                                    return;
+                                };
+                                if !m.draft_valid || m.loading {
+                                    return;
+                                }
+                                m.loading = true;
+                                m.error = None;
+                                let mode = fmt_mode(m.mode_bits);
+                                this.backend.sftp_chmod(
+                                    sid_apply.clone(),
+                                    dir_apply.clone(),
+                                    path_apply.clone(),
+                                    mode,
+                                    recursive,
+                                );
+                                cx.notify();
+                            }))
+                            .child("应用"),
+                    )
+                    .into_any_element(),
+            ));
+        if is_dir {
+            body = body.child(
+                div()
+                    .id("props-recursive")
+                    .flex()
+                    .items_center()
+                    .gap(spx(6.0))
+                    .pl(spx(92.0))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(m) = this.sftp.props_modal.as_mut() {
+                            m.recursive = !m.recursive;
+                        }
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .size(spx(14.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(spx(3.0))
+                            .border_1()
+                            .border_color(if recursive { accent() } else { border_color() })
+                            .when(recursive, |d| d.bg(accent()))
+                            .when(recursive, |d| {
+                                d.child(
+                                    svg()
+                                        .path("icons/check.svg")
+                                        .size(spx(10.0))
+                                        .text_color(accent_text()),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_size(spx(12.0))
+                            .text_color(text_primary())
+                            .child("同时应用到所有子目录和文件 (chmod -R)"),
+                    ),
+            );
+        }
+        if let Some(stat) = &props.stat {
+            body = body
+                .child(section_title("所有者"))
+                .child(row(
+                    "用户",
+                    value(format!("{} (uid {})", stat.owner, stat.uid)),
+                ))
+                .child(row(
+                    "组",
+                    value(format!("{} (gid {})", stat.group, stat.gid)),
+                ));
+        }
 
         crate::ui::modal_backdrop("sftp-props-backdrop").child(
             crate::ui::modal_card(
                 "sftp-props-card",
                 "props-close",
-                440.0,
-                format!("文件属性 · {}", props.entry.name),
+                460.0,
+                "文件属性",
                 cx.listener(|this, _, _, cx| {
                     this.sftp.props_modal = None;
                     cx.notify();
                 }),
             )
+            .child(body)
             .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(spx(4.0))
-                    .p(spx(10.0))
-                    .rounded(spx(8.0))
-                    .bg(bg_secondary())
-                    .child(
-                        div()
-                            .font_family(metrics::mono_font())
-                            .text_size(spx(11.0))
-                            .text_color(text_secondary())
-                            .child(format!("路径: {}", props.entry.path)),
-                    )
-                    .child(
-                        div()
-                            .font_family(metrics::mono_font())
-                            .text_size(spx(11.0))
-                            .text_color(text_secondary())
-                            .child(format!(
-                                "类型: {} · 大小: {}",
-                                if props.entry.is_dir {
-                                    "目录"
-                                } else {
-                                    "文件"
-                                },
-                                fmt_bytes(props.entry.size)
-                            )),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(spx(metrics::BODY))
-                            .text_color(text_primary())
-                            .child("权限位设置"),
-                    )
-                    .child(
-                        div()
-                            .px(spx(8.0))
-                            .py(px(2.0))
-                            .rounded(spx(5.0))
-                            .bg(bg_tertiary())
-                            .font_family(metrics::mono_font())
-                            .text_size(spx(metrics::BODY))
-                            .text_color(accent())
-                            .child(format!("0{octal}")),
-                    ),
-            )
-            .child(matrix)
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(spx(metrics::GAP))
-                    .pt(spx(6.0))
-                    .child(
-                        div()
-                            .id("props-cancel")
-                            .px(spx(12.0))
-                            .py(spx(6.0))
-                            .rounded(spx(metrics::RADIUS))
-                            .bg(bg_tertiary())
-                            .cursor_pointer()
-                            .text_size(spx(12.0))
-                            .text_color(text_primary())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.sftp.props_modal = None;
-                                cx.notify();
-                            }))
-                            .child("取消"),
-                    )
-                    .child(
-                        div()
-                            .id("props-apply")
-                            .px(spx(14.0))
-                            .py(spx(6.0))
-                            .rounded(spx(metrics::RADIUS))
-                            .bg(accent())
-                            .hover(|s| s.bg(accent_hover()))
-                            .cursor_pointer()
-                            .text_size(spx(12.0))
-                            .text_color(accent_text())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.backend.sftp_chmod(
-                                    sid_apply.clone(),
-                                    dir_apply.clone(),
-                                    path_apply.clone(),
-                                    octal_apply.clone(),
-                                );
-                                this.sftp.props_modal = None;
-                                cx.notify();
-                            }))
-                            .child("应用权限"),
-                    ),
+                div().flex().justify_end().pt(spx(8.0)).child(
+                    div()
+                        .id("props-cancel")
+                        .px(spx(12.0))
+                        .py(spx(6.0))
+                        .rounded(spx(metrics::RADIUS))
+                        .bg(bg_tertiary())
+                        .hover(|s| s.bg(bg_hover()))
+                        .cursor_pointer()
+                        .text_size(spx(12.0))
+                        .text_color(text_primary())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.sftp.props_modal = None;
+                            cx.notify();
+                        }))
+                        .child("关闭"),
+                ),
             ),
         )
     }

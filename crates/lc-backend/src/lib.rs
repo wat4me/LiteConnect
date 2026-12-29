@@ -9,6 +9,7 @@ mod ssh_sftp;
 mod store;
 pub mod update;
 pub mod user_data;
+pub use ssh_sftp::parse_chmod_mode;
 pub use store::knowledge_storage_key;
 
 #[derive(Debug, Clone)]
@@ -274,6 +275,12 @@ pub enum UiEvent {
     },
     SftpError {
         message: String,
+    },
+    /// Result of sftp_stat for the properties dialog.
+    SftpStatLoaded {
+        session_id: SessionId,
+        path: String,
+        result: Result<lc_ssh::SftpFileStat, String>,
     },
     /// Result of `check_for_update`; `Ok(None)` means up to date.
     UpdateChecked {

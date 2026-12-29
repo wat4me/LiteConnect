@@ -49,7 +49,7 @@ Rust 路径相对于 `D:\project\liteSSH-rust`。
 | monitor:start | electron/ipc/registerMonitorHandlers.ts:16 | 启动监控面板采样（间隔取自设置 monitorIntervalMs） | crates/lc-backend/src/ssh_sftp.rs:318 | 部分 | 采样间隔硬编码 3000ms，不读设置；没有接告警（Electron 有 monitorAlerts 时走 startPanel）。采样逻辑在 crates/lc-ssh/src/monitor.rs:102 |
 | monitor:stop | electron/ipc/registerMonitorHandlers.ts:29 | 停止监控采样 | crates/lc-backend/src/ssh_sftp.rs:329 | 已实现 | MonitorService::stop 取消 token |
 | sftp:cancelTransfer | electron/ipc/registerSftpTransferHandlers.ts:295 | 取消排队中或进行中的传输（含冲突询问） | crates/lc-backend/src/ssh_sftp.rs:590 | 部分 | 单文件可取消（TransferRegistry token）。文件夹传输被拆成逐文件 transfer，不能整体取消；没有传输队列，也没有“排队中取消” |
-| sftp:chmod | electron/ipc/registerSftpHandlers.ts:117 | 修改权限，可递归 | crates/lc-backend/src/ssh_sftp.rs:672 | 部分 | 只有单路径 setstat（crates/lc-ssh/src/sftp.rs:1044），不支持 `recursive`；UI 入口在 apps/gpui-app/src/views_sftp.rs:2988 |
+| sftp:chmod | electron/ipc/registerSftpHandlers.ts:117 | 修改权限，可递归 | crates/lc-backend/src/ssh_sftp.rs (`sftp_chmod`) | 一致 | 单路径用 SFTP setstat，递归时走 exec `chmod -R`，模式先校验为 3–4 位八进制；属性弹窗支持 rwx 网格、八进制输入和“应用到子项” |
 | sftp:chown | electron/ipc/registerSftpHandlers.ts:124 | 修改属主/属组，可递归 | — | 未实现 | 搜索 `chown` 只在 lc-mcp/bash_ast.rs 命中（命令分类用）；属性弹窗只能改权限 |
 | sftp:delete | electron/ipc/registerSftpHandlers.ts:145 | 删除文件/目录（目录先 rmdir，失败再 `rm -rf`） | crates/lc-backend/src/ssh_sftp.rs:780 | 有差异 | Rust 用纯 SFTP 递归删除（crates/lc-ssh/src/sftp.rs:995），对目录符号链接只 unlink，属于合理改进。但缺少 Electron 的“禁止删除 `/`”保护；大目录逐项删除比 `rm -rf` 慢 |
 | sftp:directoryPreview | electron/ipc/registerSftpHandlers.ts:90 | 目录同步前对比本地/远端（new/changed/same/blocked） | — | 未实现 | 有目录同步弹窗（apps/gpui-app/src/views_sftp.rs:3004），但不做差异预览，直接整目录上传或下载 |
@@ -67,7 +67,7 @@ Rust 路径相对于 `D:\project\liteSSH-rust`。
 | sftp:realpath | electron/ipc/registerSftpHandlers.ts:33 | 解析真实路径 | crates/lc-ssh/src/sftp.rs:170 | 已实现 | 用于跟随终端目录（ssh_sftp.rs:445） |
 | sftp:rename | electron/ipc/registerSftpHandlers.ts:132 | 重命名或移动 | crates/lc-backend/src/ssh_sftp.rs:630 | 已实现 | Rust 只接受同目录下的新名字（parent_dir + new_name），不能跨目录移动 |
 | sftp:resolveUploadConflict | electron/ipc/registerSftpTransferHandlers.ts:305 | 回复上传冲突询问（skip/overwrite/rename，可应用到全部） | — | 未实现 | 上传没有冲突检测，直接覆盖 |
-| sftp:stat | electron/ipc/registerSftpHandlers.ts:151 | stat，并通过 `stat -c %U:%G` 解析属主和属组名 | crates/lc-ssh/src/sftp.rs:956 | 部分 | `stat_meta` 只返回 uid/gid 数字且未被调用；属性弹窗（apps/gpui-app/src/views_sftp.rs:2792）只用列表项里的权限位，不显示属主和属组 |
+| sftp:stat | electron/ipc/registerSftpHandlers.ts:151 | stat，并通过 `stat -c %U:%G` 解析属主和属组名 | crates/lc-backend/src/ssh_sftp.rs (`sftp_stat`) | 一致 | `stat_meta` + exec `stat -c '%U %G'` 取名字，取不到时显示 uid/gid；属性弹窗显示大小、修改/访问时间、当前权限、属主属组 |
 | sftp:upload | electron/ipc/registerSftp*Handlers.ts | 上传单文件，支持冲突策略（含 ask）、续传、remoteFullPath | crates/lc-backend/src/ssh_sftp.rs:718 | 部分 | 有 pipelined 上传和进度。缺少冲突策略（直接覆盖）、resume、并发目标路径占用（claim/release）、队列 |
 | sftp:uploadDirectory | electron/ipc/registerSftp*Handlers.ts | 上传整个目录，支持冲突策略（含逐文件询问）、并发数、失败策略 | crates/lc-backend/src/ssh_sftp.rs:1017 | 部分 | 有并发数（读 dirTransferConcurrency）。缺少冲突处理（直接覆盖）和 failPolicy；mkdir 失败被忽略；没有目录级 transfer |
 | sftp:writeFile | electron/ipc/registerSftpHandlers.ts:110 | 写文本文件（大小上限，原子替换） | crates/lc-ssh/src/sftp.rs:1129 | 部分 | `write_text_file` 是 TRUNCATE 直写，非原子，没有大小上限；没有调用方 |

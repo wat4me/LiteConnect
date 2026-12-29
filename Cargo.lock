@@ -3746,6 +3746,7 @@ dependencies = [
  "async-channel",
  "base64 0.22.1",
  "bytes",
+ "chrono",
  "dirs",
  "gpui",
  "gpui_platform",

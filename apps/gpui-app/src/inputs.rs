@@ -26,6 +26,7 @@ pub(crate) enum InputId {
     SftpMkdir,
     SftpRename,
     SftpBookmarkRename,
+    SftpChmodOctal,
     SftpEditor,
     SnippetName,
     SnippetCmd,
@@ -195,6 +196,15 @@ pub(crate) fn init_inputs(
     reg(
         InputId::SftpMkdir,
         cx.new(|cx| TextInput::new(cx, "新目录名，回车创建…").with_compact(true)),
+    );
+    reg(
+        InputId::SftpChmodOctal,
+        cx.new(|cx| {
+            TextInput::new(cx, "755")
+                .with_compact(true)
+                .with_monospace(true)
+                .with_clearable(false)
+        }),
     );
     reg(
         InputId::SftpBookmarkRename,
@@ -518,6 +528,17 @@ fn on_input_event(
                     }
                 }
                 InputId::SftpBookmarkRename => app.sftp.bookmark_rename_draft.clone_from(val),
+                InputId::SftpChmodOctal => {
+                    if let Some(m) = app.sftp.props_modal.as_mut() {
+                        match crate::backend::parse_chmod_mode(val) {
+                            Some(bits) => {
+                                m.mode_bits = bits;
+                                m.draft_valid = true;
+                            }
+                            None => m.draft_valid = false,
+                        }
+                    }
+                }
                 InputId::SftpEditor => {
                     if let Some(ed) = &mut app.sftp.editor {
                         ed.content.clone_from(val);
