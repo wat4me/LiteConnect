@@ -15,14 +15,17 @@
 .
 ├── Cargo.toml             # 统一 Workspace 根配置、依赖与严格 lint 规则 (edition 2024)
 ├── rustfmt.toml           # 代码格式规范
-├── crates/                # 100% 框架无关的纯 Rust 核心层
+├── crates/                # 核心层；除 lc-ui 外不依赖 GPUI（分层规则见 ARCHITECTURE.md）
 │   ├── lc-protocol/       # 共享领域模型、统一错误码、会话与 SFTP 契约
 │   ├── lc-store/          # 兼容 liteconnect.sqlite 的 SQLite 存储层 + DPAPI/AES 加密
 │   ├── lc-ssh/            # russh PTY Actor、非 TOFU HostKey、SFTP 并发流水线与监控
 │   ├── lc-docker/         # Docker-over-SSH 引擎 (日志流、容器 PTY 终端)
 │   ├── lc-db/             # MySQL + PostgreSQL + Oracle 异步驱动 (sqlx + oracledb) + SSH 隧道 + 事务/CRUD
 │   ├── lc-ai/             # 多协议流式 SSE 引擎 (OpenAI Chat / Responses / Anthropic)
-│   └── lc-mcp/            # 内嵌 Axum HTTP MCP JSON-RPC 2.0 网关 + tree-sitter-bash 安全分类
+│   ├── lc-mcp/            # 内嵌 Axum HTTP MCP JSON-RPC 2.0 网关 + tree-sitter-bash 安全分类
+│   ├── lc-dnd/            # Windows OLE 虚拟文件拖出（SFTP 直接拖到资源管理器）
+│   ├── lc-ui/             # GPUI 基础组件、主题、终端模型
+│   └── lc-backend/        # 应用服务门面：tokio 运行时、命令入口与 UiEvent
 ├── apps/
 │   └── gpui-app/          # 纯 Rust + GPUI 原生桌面应用 (`liteconnect-gpui`)
 └── docs/                  # 文档与截图

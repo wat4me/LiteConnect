@@ -71,6 +71,17 @@ cargo build --release -p liteconnect-gpui
 pwsh -File scripts/prepare-x11-runtime.ps1
 ```
 
+### 提交前检查（与 CI 一致）
+
+```powershell
+cargo fmt --all -- --check
+pwsh -File scripts/check-architecture.ps1   # crate 分层规则
+pwsh -File scripts/check-clippy.ps1         # clippy 不得新增 warning；修复后加 -Update 下调基线
+cargo test --workspace --locked
+```
+
+工具链固定在 `rust-toolchain.toml`。规则说明见 `ARCHITECTURE.md` 的“依赖规则”和“质量门禁”。
+
 ## 数据目录与兼容性
 
 - Windows 默认数据目录（独立实验目录，避免影响 Electron 主线正式数据）：`%APPDATA%\com.liteconnect.rust-exp\liteconnect.sqlite`
