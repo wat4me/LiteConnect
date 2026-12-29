@@ -1746,23 +1746,42 @@ impl LiteConnectGpuiApp {
 
         if self.terminal_input_enabled() {
             let ks = &event.keystroke;
-            if ks.modifiers.control && ks.modifiers.shift && ks.key.eq_ignore_ascii_case("c") {
+            let ctrl_only = ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform;
+            let is_c = ks.key.eq_ignore_ascii_case("c");
+            let is_v = ks.key.eq_ignore_ascii_case("v");
+            // Ctrl+C copies when text is selected (like Windows Terminal); without a
+            // selection it falls through and sends ^C. Ctrl+Shift+C always copies.
+            if ctrl_only && is_c {
                 let target = if self.split.focus_secondary {
                     self.split.secondary_idx
                 } else {
                     self.active_session_idx
                 };
-                if let Some(sess) = target.and_then(|idx| self.sessions.get(idx))
-                    && !sess.docker_selected
-                    && let Some(text) = sess.terminal.selected_text()
-                {
+                let copied = target
+                    .and_then(|idx| self.sessions.get_mut(idx))
+                    .and_then(|sess| {
+                        let term = if sess.docker_selected {
+                            &mut sess.docker_exec.as_mut()?.terminal
+                        } else {
+                            &mut sess.terminal
+                        };
+                        let text = term.selected_text().filter(|t| !t.is_empty())?;
+                        if !ks.modifiers.shift {
+                            term.clear_selection();
+                        }
+                        Some(text)
+                    });
+                if let Some(text) = copied {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-                    self.status_line = "已复制终端选区".to_owned();
+                    "已复制终端选区".clone_into(&mut self.status_line);
                     cx.notify();
+                    return;
                 }
-                return;
+                if ks.modifiers.shift {
+                    return;
+                }
             }
-            if ks.modifiers.control && ks.modifiers.shift && ks.key.eq_ignore_ascii_case("v") {
+            if ctrl_only && is_v {
                 if let Some(text) = cx
                     .read_from_clipboard()
                     .and_then(|item| item.text())

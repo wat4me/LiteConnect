@@ -209,6 +209,10 @@ impl GpuiTerminal {
         self.scroll_offset = self.parser.screen().scrollback();
     }
 
+    pub fn clear_selection(&mut self) {
+        self.selection = None;
+    }
+
     pub fn resize_if_needed(&mut self, cols: u16, rows: u16) -> Option<(u32, u32)> {
         let cols = cols.clamp(20, 400);
         let rows = rows.clamp(5, 200);
