@@ -53,9 +53,21 @@ pub use settings::{AppPreferences, CommandSnippet, ConflictStrategy};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AiToolPermission {
+    /// Commands that may change the system and file writes wait for user approval
+    /// (Electron default `ask`). Read-only inspection runs without asking.
     #[default]
+    Ask,
     AutoExec,
     ReadOnly,
+}
+
+/// The user's answer to a tool call waiting in [`AiToolPermission::Ask`] mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AiToolApproval {
+    Allow,
+    /// Allow this call and every later call of the same request.
+    AllowForRequest,
+    Reject,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -140,6 +152,7 @@ pub struct AiTargetHost {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AiToolRunStatus {
+    AwaitingApproval,
     Running,
     Done,
     Error,
@@ -534,6 +547,9 @@ pub struct GpuiBackend {
     pub ai_streams: AiStreamTracker,
     pub ai_ssh_sessions: Arc<Mutex<std::collections::HashMap<String, SessionId>>>,
     pub mcp_jobs: McpJobStore,
+    /// Tool calls waiting for approval, keyed by tool call id.
+    pub ai_approvals:
+        Arc<Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<AiToolApproval>>>>,
     pub mcp_server: Arc<Mutex<Option<McpServerHandle>>>,
     pub ui_tx: async_channel::Sender<UiEvent>,
     sys: Mutex<System>,
@@ -594,6 +610,7 @@ impl GpuiBackend {
                 ai_streams,
                 ai_ssh_sessions: Arc::new(Mutex::new(std::collections::HashMap::new())),
                 mcp_jobs,
+                ai_approvals: Arc::new(Mutex::new(std::collections::HashMap::new())),
                 mcp_server: Arc::new(Mutex::new(None)),
                 ui_tx,
                 sys: Mutex::new(System::new()),

@@ -660,7 +660,8 @@ fn serialize_tool_runs(runs: &[AiToolRunItem]) -> Value {
         .iter()
         .map(|r| {
             let status = match r.status {
-                AiToolRunStatus::Running => "running",
+                // A saved, unanswered approval is an interrupted run.
+                AiToolRunStatus::AwaitingApproval | AiToolRunStatus::Running => "running",
                 AiToolRunStatus::Done => "done",
                 AiToolRunStatus::Error => "error",
             };

@@ -805,7 +805,7 @@ impl LiteConnectGpuiApp {
                 workspace_hosts: ai_workspace_hosts,
                 host_picker_open: false,
                 connected_hosts: HashMap::new(),
-                tool_permission: AiToolPermission::AutoExec,
+                tool_permission: AiToolPermission::Ask,
                 knowledge_open: false,
                 knowledge_host_id: None,
                 knowledge_mode: AiKnowledgeMode::Off,
@@ -1623,6 +1623,11 @@ impl LiteConnectGpuiApp {
                 cx.notify();
                 return;
             }
+            if let Some(run_id) = self.pending_ai_approval().map(|r| r.id.clone()) {
+                self.answer_ai_approval(&run_id, crate::backend::AiToolApproval::Reject);
+                cx.notify();
+                return;
+            }
             if self.paste_confirm.is_some() {
                 self.paste_confirm = None;
                 "已取消粘贴".clone_into(&mut self.status_line);
@@ -2283,7 +2288,11 @@ impl LiteConnectGpuiApp {
             if let Some(last) = self.ai.messages.last_mut() {
                 last.streaming = false;
                 for r in &mut last.tool_runs {
-                    if r.status == crate::backend::AiToolRunStatus::Running {
+                    if matches!(
+                        r.status,
+                        crate::backend::AiToolRunStatus::Running
+                            | crate::backend::AiToolRunStatus::AwaitingApproval
+                    ) {
                         r.status = crate::backend::AiToolRunStatus::Error;
                         r.is_error = true;
                         if r.output.is_empty() {
@@ -5742,6 +5751,9 @@ impl Render for LiteConnectGpuiApp {
         }
         if let Some(pending) = &self.paste_confirm {
             root = root.child(Self::render_paste_confirm_modal(pending, cx));
+        }
+        if let Some(run) = self.pending_ai_approval() {
+            root = root.child(Self::render_ai_approval_modal(run, cx));
         }
         if let Some(ctx_target) = &self.sftp.context_menu {
             root =

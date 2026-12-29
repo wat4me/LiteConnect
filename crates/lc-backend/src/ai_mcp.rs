@@ -1,7 +1,7 @@
 use super::store::{load_knowledge_state_in_db, save_knowledge_doc_in_db};
 use super::{
-    AiKnowledgeMode, AiProviderProfile, AiTargetHost, AiToolPermission, AiToolRunItem,
-    AiToolRunStatus, GpuiBackend, UiEvent,
+    AiKnowledgeMode, AiProviderProfile, AiTargetHost, AiToolApproval, AiToolPermission,
+    AiToolRunItem, AiToolRunStatus, GpuiBackend, UiEvent,
 };
 use lc_ai::{AiEventSink, AiMessage, AiStreamEvent, AiStreamRequest, AiToolCall, AiToolDefinition};
 use lc_mcp::tools::{
@@ -408,7 +408,7 @@ fn build_ssh_tools(
         },
     ];
 
-    if permission == AiToolPermission::AutoExec {
+    if permission != AiToolPermission::ReadOnly {
         tools.push(AiToolDefinition {
             name: "write_file".to_owned(),
             description: "Create or overwrite a UTF-8 remote file over SFTP (max 256 KiB). Prefer edit_file for partial changes to existing files.".to_owned(),
@@ -551,6 +551,9 @@ fn build_agent_system_prompt(
         }
     }
     let mode_desc = match permission {
+        AiToolPermission::Ask => {
+            "Ask mode: you may run SSH commands and inspect/modify/transfer remote files carefully, but the user approves every command that may change the system and every file write or upload before it runs. If a call is rejected (USER_REJECTED), do not retry it; explain and ask the user how to proceed."
+        }
         AiToolPermission::AutoExec => {
             "Auto-exec mode: you may run SSH commands and inspect/modify/transfer remote files carefully."
         }
@@ -602,6 +605,45 @@ fn resolve_target_host<'a>(
         return Ok(&hosts[0]);
     }
     Err("SCOPE_DENIED: specify connectionId when multiple hosts are attached".to_owned())
+}
+
+/// Whether a tool call must be approved in [`AiToolPermission::Ask`] mode: commands
+/// not classified as read-only, and remote file writes and uploads.
+fn tool_needs_approval(call: &AiToolCall) -> bool {
+    match call.name.as_str() {
+        "write_file" | "edit_file" | "upload_file" => true,
+        "exec" => {
+            let args: Value = serde_json::from_str(&call.arguments).unwrap_or_else(|_| json!({}));
+            let cmd = args
+                .get("command")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            lc_mcp::classify_bash_command(cmd).risk != BashRiskLevel::ReadOnly
+        }
+        _ => false,
+    }
+}
+
+/// Waits for the user's answer to `call_id`. `None` means the request was cancelled.
+async fn wait_for_approval(
+    approvals: &Mutex<HashMap<String, tokio::sync::oneshot::Sender<AiToolApproval>>>,
+    call_id: &str,
+    cancel: &CancellationToken,
+) -> Option<AiToolApproval> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    if let Ok(mut map) = approvals.lock() {
+        map.insert(call_id.to_owned(), tx);
+    }
+    let decision = tokio::select! {
+        () = cancel.cancelled() => None,
+        // A dropped sender (app shutting down) counts as a rejection.
+        r = rx => Some(r.unwrap_or(AiToolApproval::Reject)),
+    };
+    if let Ok(mut map) = approvals.lock() {
+        map.remove(call_id);
+    }
+    decision
 }
 
 struct ToolExecContext<'a> {
@@ -1372,9 +1414,11 @@ impl GpuiBackend {
         let ssh = self.ssh.clone();
         let ai_ssh_sessions = Arc::clone(&self.ai_ssh_sessions);
         let mcp_jobs = self.mcp_jobs.clone();
+        let approvals = Arc::clone(&self.ai_approvals);
 
         self.rt.spawn(async move {
             let (cancel, _guard) = tracker.register(request_id.clone());
+            let mut approve_all = false;
 
             // Ensure dedicated background SSH sessions are open for every attached host.
             let mut connected_map: HashMap<String, Result<SessionId, String>> = HashMap::new();
@@ -1505,6 +1549,37 @@ impl GpuiBackend {
                         status: AiToolRunStatus::Running,
                         is_error: false,
                     };
+                    if permission == AiToolPermission::Ask
+                        && !approve_all
+                        && tool_needs_approval(call)
+                    {
+                        run.status = AiToolRunStatus::AwaitingApproval;
+                        let _ = tx.try_send(UiEvent::AiToolRunUpdate {
+                            request_id: request_id.clone(),
+                            run: run.clone(),
+                        });
+                        let decision = wait_for_approval(&approvals, &call.id, &cancel).await;
+                        match decision {
+                            None => return,
+                            Some(AiToolApproval::Reject) => {
+                                run.status = AiToolRunStatus::Error;
+                                run.is_error = true;
+                                "用户拒绝执行".clone_into(&mut run.output);
+                                let _ = tx.try_send(UiEvent::AiToolRunUpdate {
+                                    request_id: request_id.clone(),
+                                    run,
+                                });
+                                working_messages.push(AiMessage::tool(
+                                    call.id.clone(),
+                                    "USER_REJECTED: the user declined this tool call.".to_owned(),
+                                ));
+                                continue;
+                            }
+                            Some(AiToolApproval::AllowForRequest) => approve_all = true,
+                            Some(AiToolApproval::Allow) => {}
+                        }
+                        run.status = AiToolRunStatus::Running;
+                    }
                     let _ = tx.try_send(UiEvent::AiToolRunUpdate {
                         request_id: request_id.clone(),
                         run: run.clone(),
@@ -1547,6 +1622,16 @@ impl GpuiBackend {
                 }));
             }
         });
+    }
+
+    /// Answers a tool call waiting for approval. Returns `false` if it is no longer waiting.
+    pub fn resolve_ai_tool_approval(&self, call_id: &str, decision: AiToolApproval) -> bool {
+        let sender = self
+            .ai_approvals
+            .lock()
+            .ok()
+            .and_then(|mut map| map.remove(call_id));
+        sender.is_some_and(|s| s.send(decision).is_ok())
     }
 
     pub fn abort_ai_stream(&self, request_id: &str) {
@@ -1608,5 +1693,90 @@ impl GpuiBackend {
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod approval_tests {
+    use super::*;
+
+    #[allow(clippy::needless_pass_by_value)]
+    fn call(name: &str, args: Value) -> AiToolCall {
+        AiToolCall {
+            id: "c1".to_owned(),
+            name: name.to_owned(),
+            arguments: args.to_string(),
+        }
+    }
+
+    #[test]
+    fn read_only_inspection_runs_without_approval() {
+        assert!(!tool_needs_approval(&call(
+            "exec",
+            json!({ "command": "ls -la /var/log" })
+        )));
+        assert!(!tool_needs_approval(&call(
+            "read_file",
+            json!({ "path": "/etc/hosts" })
+        )));
+        assert!(!tool_needs_approval(&call(
+            "grep",
+            json!({ "pattern": "x" })
+        )));
+        assert!(!tool_needs_approval(&call("list_jobs", json!({}))));
+    }
+
+    #[test]
+    fn changes_and_writes_need_approval() {
+        assert!(tool_needs_approval(&call(
+            "exec",
+            json!({ "command": "systemctl restart nginx" })
+        )));
+        assert!(tool_needs_approval(&call(
+            "exec",
+            json!({ "command": "rm /tmp/a" })
+        )));
+        assert!(tool_needs_approval(&call(
+            "write_file",
+            json!({ "path": "/a", "content": "" })
+        )));
+        assert!(tool_needs_approval(&call(
+            "edit_file",
+            json!({ "path": "/a" })
+        )));
+        assert!(tool_needs_approval(&call("upload_file", json!({}))));
+    }
+
+    #[tokio::test]
+    async fn approval_waits_for_answer_and_cancel_returns_none() {
+        let approvals = Arc::new(Mutex::new(HashMap::new()));
+        let cancel = CancellationToken::new();
+        let waiter = {
+            let approvals = Arc::clone(&approvals);
+            let cancel = cancel.clone();
+            tokio::spawn(async move { wait_for_approval(&approvals, "c1", &cancel).await })
+        };
+        // Wait until the call is registered, then answer it.
+        let sender = loop {
+            if let Some(s) = approvals.lock().ok().and_then(|mut m| m.remove("c1")) {
+                break s;
+            }
+            tokio::task::yield_now().await;
+        };
+        let _ = sender.send(AiToolApproval::AllowForRequest);
+        assert_eq!(
+            waiter.await.ok().flatten(),
+            Some(AiToolApproval::AllowForRequest)
+        );
+
+        let waiter = {
+            let approvals = Arc::clone(&approvals);
+            let cancel = cancel.clone();
+            tokio::spawn(async move { wait_for_approval(&approvals, "c2", &cancel).await })
+        };
+        tokio::task::yield_now().await;
+        cancel.cancel();
+        assert_eq!(waiter.await.ok().flatten(), None);
+        assert!(approvals.lock().is_ok_and(|m| m.is_empty()));
     }
 }

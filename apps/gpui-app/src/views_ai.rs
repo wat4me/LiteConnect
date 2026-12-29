@@ -725,6 +725,147 @@ fn estimate_context_usage(messages: &[AiChatBubble], model: &str) -> (u64, u64, 
     (used, window, pct)
 }
 
+impl LiteConnectGpuiApp {
+    /// First tool call of the active request that is waiting for the user's approval.
+    pub(crate) fn pending_ai_approval(&self) -> Option<&AiToolRunItem> {
+        self.ai.active_request_id.as_ref()?;
+        self.ai
+            .messages
+            .last()?
+            .tool_runs
+            .iter()
+            .find(|r| r.status == AiToolRunStatus::AwaitingApproval)
+    }
+
+    pub(crate) fn answer_ai_approval(
+        &mut self,
+        run_id: &str,
+        decision: crate::backend::AiToolApproval,
+    ) {
+        let delivered = self.backend.resolve_ai_tool_approval(run_id, decision);
+        if let Some(run) = self
+            .ai
+            .messages
+            .last_mut()
+            .and_then(|m| m.tool_runs.iter_mut().find(|r| r.id == run_id))
+        {
+            run.status = match decision {
+                crate::backend::AiToolApproval::Reject => {
+                    run.is_error = true;
+                    "用户拒绝执行".clone_into(&mut run.output);
+                    AiToolRunStatus::Error
+                }
+                _ if delivered => AiToolRunStatus::Running,
+                _ => {
+                    run.is_error = true;
+                    "请求已结束".clone_into(&mut run.output);
+                    AiToolRunStatus::Error
+                }
+            };
+        }
+    }
+
+    pub(crate) fn render_ai_approval_modal(
+        run: &AiToolRunItem,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let (action_label, hint) = format_tool_run_display(run);
+        let id_allow = run.id.clone();
+        let id_all = run.id.clone();
+        let id_reject = run.id.clone();
+        let id_close = run.id.clone();
+        let target = if run.host_label.is_empty() {
+            action_label
+        } else {
+            format!("{} · {}", run.host_label, action_label)
+        };
+        crate::ui::modal_backdrop("ai-approval-backdrop").child(
+            crate::ui::modal_card(
+                "ai-approval-card",
+                "ai-approval-close",
+                520.0,
+                "AI 请求执行操作",
+                cx.listener(move |this, _, _, cx| {
+                    this.answer_ai_approval(&id_close, crate::backend::AiToolApproval::Reject);
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(spx(8.0))
+                    .child(
+                        div()
+                            .text_size(spx(12.5))
+                            .text_color(text_secondary())
+                            .child("这个操作可能修改服务器上的文件或系统状态，确认后才会执行。"),
+                    )
+                    .child(
+                        div()
+                            .text_size(spx(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(text_primary())
+                            .child(target),
+                    )
+                    .child(
+                        div()
+                            .id("ai-approval-detail")
+                            .max_h(spx(220.0))
+                            .overflow_y_scroll()
+                            .p(spx(8.0))
+                            .rounded(spx(metrics::RADIUS))
+                            .bg(crate::theme::bg_primary())
+                            .font_family(metrics::mono_font())
+                            .text_size(spx(12.0))
+                            .child(truncate_chars_simple(&hint, 2000)),
+                    ),
+            )
+            .child(
+                crate::ui::modal_footer()
+                    .child(
+                        crate::ui::Button::new("ai-approval-reject", "拒绝")
+                            .variant(crate::ui::ButtonVariant::Ghost)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.answer_ai_approval(
+                                    &id_reject,
+                                    crate::backend::AiToolApproval::Reject,
+                                );
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(spx(8.0))
+                            .child(
+                                crate::ui::Button::new("ai-approval-all", "本轮全部允许")
+                                    .variant(crate::ui::ButtonVariant::Secondary)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.answer_ai_approval(
+                                            &id_all,
+                                            crate::backend::AiToolApproval::AllowForRequest,
+                                        );
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                crate::ui::Button::new("ai-approval-allow", "允许执行")
+                                    .variant(crate::ui::ButtonVariant::Primary)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.answer_ai_approval(
+                                            &id_allow,
+                                            crate::backend::AiToolApproval::Allow,
+                                        );
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            ),
+        )
+    }
+}
+
 fn format_tool_run_display(run: &AiToolRunItem) -> (String, String) {
     const HINT_KEYS: &[&str] = &[
         "command",
@@ -2560,6 +2701,9 @@ impl LiteConnectGpuiApp {
                                 String::new()
                             };
                             let (dot_color, status_label) = match run.status {
+                                AiToolRunStatus::AwaitingApproval => {
+                                    (crate::theme::warning(), "待确认")
+                                }
                                 AiToolRunStatus::Running => (accent(), "执行中"),
                                 AiToolRunStatus::Done => (success(), "完成"),
                                 AiToolRunStatus::Error => (danger(), "失败"),
@@ -3471,6 +3615,13 @@ impl LiteConnectGpuiApp {
     ) -> crate::ui::Dropdown {
         let current = self.ai.tool_permission;
         let trigger_label = match current {
+            AiToolPermission::Ask => {
+                if compact {
+                    "确认"
+                } else {
+                    "每次确认"
+                }
+            }
             AiToolPermission::AutoExec => {
                 if compact {
                     "自动"
@@ -3502,6 +3653,15 @@ impl LiteConnectGpuiApp {
         .tooltip("选择 AI 工具执行权限")
         .menu_width(256.0)
         .menu_title("AI 工具权限")
+        .option(
+            crate::ui::DropdownOption::new("每次确认")
+                .description("查询类操作直接执行；会修改系统的命令和文件写入、上传需要你确认")
+                .selected(current == AiToolPermission::Ask)
+                .on_select(cx.listener(|this, _, _, cx| {
+                    this.ai.tool_permission = AiToolPermission::Ask;
+                    cx.notify();
+                })),
+        )
         .option(
             crate::ui::DropdownOption::new("自动执行")
                 .description("允许 AI 自动执行运维与查询工具，明确高危操作仍会拦截或确认")

@@ -25,9 +25,9 @@
    - ~~命令片段~~：已改为读写 `settings.commandSnippets`，保存时保留 Electron 的扩展字段。
    - ~~DB 查询历史、SFTP 书签、DB 保存的查询~~：已改为读写 Electron 格式（`crates/lc-backend/src/user_data.rs`），旧 Rust 格式读取后在下次保存时迁移。仍未接入：DB 查询草稿（`renderer-state:db-query-drafts`）和批量命令历史（`renderer-state:batch-command-history`）。
 2. **安全行为退化。**
-   - AI 工具审批：Electron 默认 `ask`；Rust 只有 AutoExec 和 ReadOnly 两种模式，默认 AutoExec（`crates/lc-backend/src/lib.rs:105`），写命令执行前不需要确认。
-   - 终端粘贴确认：Rust 没有这个功能，多行粘贴会直接执行。
-   - SFTP 编辑器保存：Rust 截断原文件后原地写入（`crates/lc-ssh/src/sftp.rs:1092`），Electron 是先写临时文件再替换。上传遇到同名文件时直接覆盖，没有冲突处理。
+   - ~~AI 工具审批~~：新增默认的“每次确认”模式，非只读命令和文件写入、上传执行前需用户确认（`crates/lc-backend/src/ai_mcp.rs`）。
+   - ~~终端粘贴确认~~：已实现（`apps/gpui-app/src/paste_guard.rs`）。
+   - ~~SFTP 编辑器保存~~：已改为写临时文件后原子替换。上传遇到同名文件时仍直接覆盖，没有冲突处理。
    - 危险 SQL 检测（`crates/lc-db/src/sql_util.rs:386`）：漏判 `WITH … DELETE/UPDATE`，`--` 注释里的 WHERE 也会被当成真的 WHERE。
    - ~~取消 DB 查询~~：MySQL/PostgreSQL 取消或超时时会发送 `KILL QUERY` / `pg_cancel_backend`（`crates/lc-db/src/manager.rs`）。Oracle 仍只取消本地任务。
 3. **部分连接连不上。** Rust 不支持跳板机、SSH agent 和 keyboard-interactive（2FA）登录，也不能取消正在进行的连接。DB 的 SSH 隧道必须依赖应用里已经打开的 SSH 会话。
@@ -380,7 +380,7 @@ Rust 路径相对 `D:\project\liteSSH-rust`；Electron 路径相对 `D:\project\
 | ai:openWorkspaceScope | electron/ipc/registerAiHandlers.ts:117 | 打开/创建多主机工作区 scope | `ensure_ai_scope_for_hosts` store.rs:1871；`open_ai_workspace` app.rs:2956 | 已实现 | 共用 `ai-workspace-scopes-v1` 单例 |
 | ai:previewHistoryPrune | electron/ipc/registerAiHandlers.ts:129 | 预览历史上限变更将裁剪的数量 | 无 | 未实现 | Rust 无历史上限设置与裁剪 |
 | ai:removeSchedule | electron/ipc/registerAiScheduleHandlers.ts:20 | 删除 AI 定时任务 | 无 | 未实现 | |
-| ai:resolveToolApproval | electron/ipc/registerAiHandlers.ts:329 | 对待审批工具调用批准/拒绝（可记住、目录级） | 无 | 有差异 | Rust 权限只有 AutoExec/ReadOnly（lib.rs:105-109，默认 AutoExec），Electron 有 ask/readonly/auto 且默认 ask（shared/aiToolPolicy.ts:9）；Rust 仅有灾难命令拦截 + 只读模式 bash 分类拦截（ai_mcp.rs:880-895） |
+| ai:resolveToolApproval | electron/ipc/registerAiHandlers.ts:329 | 对待审批工具调用批准/拒绝（可记住、目录级） | crates/lc-backend/src/ai_mcp.rs `resolve_ai_tool_approval` / `wait_for_approval`；views_ai.rs `render_ai_approval_modal` | 部分 | 新增“每次确认”模式并设为默认：非只读命令和 write_file/edit_file/upload_file 执行前弹窗，可“允许执行”“本轮全部允许”“拒绝”（拒绝后模型收到 USER_REJECTED）。尚无跨会话的“记住”和按目录授权 |
 | ai:runSchedule | electron/ipc/registerAiScheduleHandlers.ts:21 | 立即运行定时任务 | 无 | 未实现 | |
 | ai:saveConversation | electron/ipc/registerAiHandlers.ts:186 | 保存线程消息并选中 | `save_ai_thread_messages` store.rs:1602 | 有差异 | 写入 Electron v2 布局（index 存根 + `ai-msg-v2` 文档，storageVersion=2）；未变化消息保留原文档，变化消息只写 Rust 字段（toolRuns/segments 结构可能与 Electron 不一致?）；无限额裁剪、无“线程已删除不可编辑”检查 |
 | ai:saveNotificationSettings | electron/ipc/registerAiScheduleHandlers.ts:24 | 保存通知设置 | 无 | 未实现 | |
