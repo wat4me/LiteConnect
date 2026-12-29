@@ -25,7 +25,7 @@ impl LiteConnectGpuiApp {
             && self.pending_ai_approval().is_none()
             && self.tab_context_menu.is_none()
             && self.tool_context_menu.is_none()
-            && self.term_context_menu.is_none()
+            && self.term.context_menu.is_none()
             && !self.ai.knowledge_open
             && self.active_session_idx.is_some()
     }

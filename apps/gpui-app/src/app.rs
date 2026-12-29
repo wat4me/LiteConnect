@@ -16,7 +16,7 @@ use crate::ui::spx;
 use crate::ui::{IconButton, TextInput, WorkspaceToolUi as _, make_tooltip, metrics};
 use crate::views_ai::{AiChatBubble, AiThreadSummary};
 use crate::views_batch_mcp::{BatchExecOutput, McpClientTab};
-use crate::views_connections::{ConnSortMode, GroupContextMenu};
+use crate::views_connections::ConnSortMode;
 use crate::views_db::DbWorkbenchState;
 use crate::views_settings::SettingsTab;
 use crate::views_snippets::SnippetEntry;
@@ -281,39 +281,26 @@ pub struct LiteConnectGpuiApp {
     pub(crate) jump_query: String,
     pub(crate) prefs: AppPreferences,
     pub(crate) known_hosts: Vec<KnownHostEntry>,
-    pub(crate) group_filter: GroupFilter,
+    pub(crate) group_panel: crate::group_state::GroupPanelState,
     pub(crate) search_query: String,
-    pub(crate) group_search_query: String,
     pub(crate) inputs: HashMap<InputId, Entity<TextInput>>,
     input_subs: Vec<Subscription>,
     pub(crate) collapsed_group_ids: HashSet<String>,
-    pub(crate) group_rename_id: Option<String>,
-    pub(crate) group_rename_draft: String,
     pub(crate) new_group_open: bool,
     pub(crate) new_group_name: String,
     pub(crate) new_group_parent_id: Option<String>,
-    pub(crate) group_context_menu: Option<GroupContextMenu>,
     pub(crate) conn: crate::conn_state::ConnState,
     pub(crate) connections: Vec<Connection>,
     pub(crate) groups: Vec<Group>,
-    pub(crate) group_panel_scroll: gpui::ScrollHandle,
     pub(crate) settings_scroll: gpui::ScrollHandle,
-    pub(crate) docker_list_scroll: gpui::ScrollHandle,
-    pub(crate) docker_logs_scroll: gpui::UniformListScrollHandle,
-    pub(crate) docker_overview_scroll: gpui::ScrollHandle,
-    pub(crate) docker_inspect_scroll: gpui::ScrollHandle,
-    pub(crate) docker_search_query: String,
-    pub(crate) term_context_menu: Option<(usize, gpui::Point<gpui::Pixels>)>,
+    pub(crate) docker: crate::docker_state::DockerUiState,
+    pub(crate) term: crate::term_state::TermUiState,
     host_tabs: crate::host_tabs::HostTabs,
     host_scroll: gpui::ScrollHandle,
     terminal_scroll: gpui::ScrollHandle,
     pub(crate) sessions: Vec<OpenSession>,
     pub(crate) active_session_idx: Option<usize>,
-    split_secondary_idx: Option<usize>,
-    split_focus_secondary: bool,
-    split_mode: crate::ui::SplitMode,
-    split_secondary_side: crate::ui::SplitSide,
-    split_ratio: f32,
+    pub(crate) split: crate::split_state::SplitState,
     terminal_area_bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
     tab_split_drag: Option<crate::ui::TabSplitDrag>,
     suppress_next_tab_click: bool,
@@ -342,14 +329,11 @@ pub struct LiteConnectGpuiApp {
     pub(crate) sync_input_enabled: bool,
     pub(crate) sync_target_ids: Vec<SessionId>,
     // Terminal search bar state
-    pub(crate) term_search_open: bool,
-    pub(crate) term_search_query: String,
-    term_search_hits: Vec<crate::terminal::SearchHit>,
-    term_search_task: Option<gpui::Task<()>>,
     pub(crate) sftp: crate::sftp_state::SftpState,
     /// Paste waiting for confirmation (see `paste_guard`).
     pub(crate) paste_confirm: Option<crate::paste_guard::PendingPaste>,
-    term_search_idx: usize,
+    /// Newer release found by the update check.
+    pub(crate) update_available: Option<crate::backend::update::UpdateInfo>,
     // Per-connection test results
     // AI sidebar & standalone workspace state
     pub(crate) ai: crate::ai_state::AiState,
@@ -675,18 +659,21 @@ impl LiteConnectGpuiApp {
             jump_query: String::new(),
             prefs,
             known_hosts,
-            group_filter: GroupFilter::All,
+            group_panel: crate::group_state::GroupPanelState {
+                filter: GroupFilter::All,
+                search_query: String::new(),
+                rename_id: None,
+                rename_draft: String::new(),
+                context_menu: None,
+                panel_scroll: gpui::ScrollHandle::new(),
+            },
             search_query: String::new(),
-            group_search_query: String::new(),
             inputs: HashMap::new(),
             input_subs: Vec::new(),
             collapsed_group_ids: HashSet::new(),
-            group_rename_id: None,
-            group_rename_draft: String::new(),
             new_group_open: false,
             new_group_name: String::new(),
             new_group_parent_id: None,
-            group_context_menu: None,
             conn: crate::conn_state::ConnState {
                 tools_menu_open: false,
                 tag_dropdown_open: false,
@@ -709,24 +696,34 @@ impl LiteConnectGpuiApp {
             },
             connections,
             groups,
-            group_panel_scroll: gpui::ScrollHandle::new(),
             settings_scroll: gpui::ScrollHandle::new(),
-            docker_list_scroll: gpui::ScrollHandle::new(),
-            docker_logs_scroll: gpui::UniformListScrollHandle::new(),
-            docker_overview_scroll: gpui::ScrollHandle::new(),
-            docker_inspect_scroll: gpui::ScrollHandle::new(),
-            docker_search_query: String::new(),
-            term_context_menu: None,
+            docker: crate::docker_state::DockerUiState {
+                list_scroll: gpui::ScrollHandle::new(),
+                logs_scroll: gpui::UniformListScrollHandle::new(),
+                overview_scroll: gpui::ScrollHandle::new(),
+                inspect_scroll: gpui::ScrollHandle::new(),
+                search_query: String::new(),
+            },
+            term: crate::term_state::TermUiState {
+                context_menu: None,
+                search_open: false,
+                search_query: String::new(),
+                search_hits: Vec::new(),
+                search_task: None,
+                search_idx: 0,
+            },
             host_tabs: Default::default(),
             host_scroll: gpui::ScrollHandle::new(),
             terminal_scroll: gpui::ScrollHandle::new(),
             sessions: Vec::new(),
             active_session_idx: None,
-            split_secondary_idx: None,
-            split_focus_secondary: false,
-            split_mode: crate::ui::SplitMode::None,
-            split_secondary_side: crate::ui::SplitSide::Right,
-            split_ratio: 0.5,
+            split: crate::split_state::SplitState {
+                secondary_idx: None,
+                focus_secondary: false,
+                mode: crate::ui::SplitMode::None,
+                secondary_side: crate::ui::SplitSide::Right,
+                ratio: 0.5,
+            },
             terminal_area_bounds: std::rc::Rc::new(std::cell::Cell::new(gpui::Bounds::default())),
             tab_split_drag: None,
             suppress_next_tab_click: false,
@@ -764,13 +761,9 @@ impl LiteConnectGpuiApp {
             sync_input_open: false,
             sync_input_enabled: false,
             sync_target_ids: Vec::new(),
-            term_search_open: false,
-            term_search_query: String::new(),
-            term_search_hits: Vec::new(),
-            term_search_task: None,
             sftp: crate::sftp_state::SftpState::new(sftp_global_bookmarks),
             paste_confirm: None,
-            term_search_idx: 0,
+            update_available: None,
             ai: crate::ai_state::AiState {
                 profile: ai_profile,
                 show_config: false,
@@ -858,6 +851,9 @@ impl LiteConnectGpuiApp {
         app.inputs = inputs;
         app.input_subs = subs;
         app.refresh_ai_knowledge();
+        if app.prefs.auto_update_check {
+            app.backend.check_for_update(false);
+        }
         app
     }
 
@@ -968,16 +964,16 @@ impl LiteConnectGpuiApp {
                         self.host_tabs.select(&cid, &previous);
                     }
                     if self.active_session_idx == Some(primary)
-                        && self.split_secondary_idx.is_none()
+                        && self.split.secondary_idx.is_none()
                     {
                         self.host_tabs.select(&p.connection_id, &p.session_id);
-                        self.split_secondary_idx = Some(new_idx);
-                        if self.split_mode == crate::ui::SplitMode::None {
-                            self.split_mode = crate::ui::SplitMode::Vertical;
-                            self.split_secondary_side = crate::ui::SplitSide::Right;
+                        self.split.secondary_idx = Some(new_idx);
+                        if self.split.mode == crate::ui::SplitMode::None {
+                            self.split.mode = crate::ui::SplitMode::Vertical;
+                            self.split.secondary_side = crate::ui::SplitSide::Right;
                         }
                         self.reveal_tab(new_idx);
-                        self.split_focus_secondary = true;
+                        self.split.focus_secondary = true;
                     }
                 } else {
                     self.app_mode = AppMode::Ssh;
@@ -1418,6 +1414,29 @@ impl LiteConnectGpuiApp {
                     ok,
                 });
             }
+            UiEvent::UpdateChecked { result, manual } => match result {
+                Ok(Some(info)) => {
+                    if manual || info.version != self.prefs.skipped_update_version {
+                        self.status_line =
+                            format!("发现新版本 v{}，可在设置 → 应用中查看", info.version);
+                        self.update_available = Some(info);
+                    }
+                }
+                Ok(None) => {
+                    self.update_available = None;
+                    if manual {
+                        self.status_line =
+                            format!("已是最新版本 v{}", crate::backend::update::CURRENT_VERSION);
+                    }
+                }
+                Err(err) => {
+                    if manual {
+                        self.status_line = format!("检查更新失败：{err}");
+                    } else {
+                        tracing::warn!("update check failed: {err}");
+                    }
+                }
+            },
             UiEvent::StatusNotice(msg) => {
                 self.status_line = msg;
             }
@@ -1586,8 +1605,8 @@ impl LiteConnectGpuiApp {
                 cx.notify();
                 return;
             }
-            if self.group_context_menu.is_some() {
-                self.group_context_menu = None;
+            if self.group_panel.context_menu.is_some() {
+                self.group_panel.context_menu = None;
                 cx.notify();
                 return;
             }
@@ -1601,9 +1620,9 @@ impl LiteConnectGpuiApp {
                 cx.notify();
                 return;
             }
-            if self.group_rename_id.is_some() {
-                self.group_rename_id = None;
-                self.group_rename_draft.clear();
+            if self.group_panel.rename_id.is_some() {
+                self.group_panel.rename_id = None;
+                self.group_panel.rename_draft.clear();
                 self.blur_inputs(window, cx);
                 cx.notify();
                 return;
@@ -1613,8 +1632,8 @@ impl LiteConnectGpuiApp {
                 cx.notify();
                 return;
             }
-            if self.term_context_menu.is_some() {
-                self.term_context_menu = None;
+            if self.term.context_menu.is_some() {
+                self.term.context_menu = None;
                 cx.notify();
                 return;
             }
@@ -1660,8 +1679,8 @@ impl LiteConnectGpuiApp {
                 cx.notify();
                 return;
             }
-            if self.term_search_open {
-                self.term_search_open = false;
+            if self.term.search_open {
+                self.term.search_open = false;
                 self.clear_term_matches();
                 self.blur_inputs(window, cx);
                 cx.notify();
@@ -1728,8 +1747,8 @@ impl LiteConnectGpuiApp {
         if self.terminal_input_enabled() {
             let ks = &event.keystroke;
             if ks.modifiers.control && ks.modifiers.shift && ks.key.eq_ignore_ascii_case("c") {
-                let target = if self.split_focus_secondary {
-                    self.split_secondary_idx
+                let target = if self.split.focus_secondary {
+                    self.split.secondary_idx
                 } else {
                     self.active_session_idx
                 };
@@ -1812,8 +1831,8 @@ impl LiteConnectGpuiApp {
             }
             return sent;
         }
-        let target_idx = if self.split_focus_secondary
-            && let Some(sec_idx) = self.split_secondary_idx
+        let target_idx = if self.split.focus_secondary
+            && let Some(sec_idx) = self.split.secondary_idx
             && sec_idx < self.sessions.len()
         {
             sec_idx
@@ -1868,9 +1887,9 @@ impl LiteConnectGpuiApp {
     }
 
     fn toggle_terminal_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.term_search_open = !self.term_search_open;
+        self.term.search_open = !self.term.search_open;
         self.clear_term_matches();
-        if self.term_search_open {
+        if self.term.search_open {
             self.focus_input(InputId::TermSearch, window, cx);
         } else {
             self.blur_inputs(window, cx);
@@ -1879,9 +1898,9 @@ impl LiteConnectGpuiApp {
     }
 
     pub(crate) fn clear_term_matches(&mut self) {
-        self.term_search_task = None;
-        self.term_search_hits.clear();
-        self.term_search_idx = 0;
+        self.term.search_task = None;
+        self.term.search_hits.clear();
+        self.term.search_idx = 0;
         self.invalidate_search_targets();
     }
 
@@ -1908,9 +1927,9 @@ impl LiteConnectGpuiApp {
     // A new query cancels the previous timer. Waiting until after layout also avoids
     // finding matches in the old terminal grid before the search bar takes space.
     fn schedule_terminal_search(&mut self, cx: &mut Context<Self>) {
-        if !self.term_search_open
-            || self.term_search_query.trim().is_empty()
-            || self.term_search_task.is_some()
+        if !self.term.search_open
+            || self.term.search_query.trim().is_empty()
+            || self.term.search_task.is_some()
             || self.home_active
             || self.show_settings
             || self.app_mode != AppMode::Ssh
@@ -1926,12 +1945,12 @@ impl LiteConnectGpuiApp {
         if term.search_current {
             return;
         }
-        self.term_search_task = Some(cx.spawn(async move |this, cx| {
+        self.term.search_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(Duration::from_millis(110))
                 .await;
             let _ = this.update(cx, |app, cx| {
-                app.term_search_task = None;
+                app.term.search_task = None;
                 app.refresh_term_search(false);
                 cx.notify();
             });
@@ -1947,35 +1966,35 @@ impl LiteConnectGpuiApp {
             return;
         };
         term.search_current = true;
-        self.term_search_hits = term.find_matches(&self.term_search_query);
-        let n = self.term_search_hits.len();
-        self.term_search_idx = if n == 0 {
+        self.term.search_hits = term.find_matches(&self.term.search_query);
+        let n = self.term.search_hits.len();
+        self.term.search_idx = if n == 0 {
             0
         } else if last {
             n - 1
         } else {
-            self.term_search_idx.min(n - 1)
+            self.term.search_idx.min(n - 1)
         };
-        if let Some(&hit) = self.term_search_hits.get(self.term_search_idx) {
+        if let Some(&hit) = self.term.search_hits.get(self.term.search_idx) {
             term.show_match(hit);
         }
     }
 
     pub(crate) fn step_term_search(&mut self, forward: bool) {
-        self.term_search_task = None;
+        self.term.search_task = None;
         let Some(idx) = self.search_terminal_index() else {
             return;
         };
         let Some(term) = self.sessions[idx].search_terminal_mut() else {
             return;
         };
-        let n = self.term_search_hits.len();
+        let n = self.term.search_hits.len();
         if n == 0 || term.search_hit.is_none() {
-            self.term_search_idx = 0;
+            self.term.search_idx = 0;
             self.refresh_term_search(!forward);
         } else {
-            self.term_search_idx = (self.term_search_idx + if forward { 1 } else { n - 1 }) % n;
-            term.show_match(self.term_search_hits[self.term_search_idx]);
+            self.term.search_idx = (self.term.search_idx + if forward { 1 } else { n - 1 }) % n;
+            term.show_match(self.term.search_hits[self.term.search_idx]);
         }
     }
 
@@ -2045,7 +2064,7 @@ impl LiteConnectGpuiApp {
     }
 
     pub(crate) fn open_new_conn_modal(&mut self) {
-        let default_group = match self.group_filter {
+        let default_group = match self.group_panel.filter {
             GroupFilter::Group(i) => self.groups.get(i).map(|g| g.id.clone()),
             _ => None,
         };
@@ -2806,11 +2825,11 @@ impl LiteConnectGpuiApp {
     }
 
     pub(crate) fn submit_group_rename(&mut self) {
-        let Some(gid) = self.group_rename_id.take() else {
+        let Some(gid) = self.group_panel.rename_id.take() else {
             return;
         };
-        let new_name = self.group_rename_draft.trim().to_owned();
-        self.group_rename_draft.clear();
+        let new_name = self.group_panel.rename_draft.trim().to_owned();
+        self.group_panel.rename_draft.clear();
         if new_name.is_empty() {
             return;
         }
@@ -3359,12 +3378,12 @@ impl LiteConnectGpuiApp {
         if self.sync_target_ids.len() < 2 {
             self.sync_input_enabled = false;
         }
-        if self.split_secondary_idx == Some(idx) {
+        if self.split.secondary_idx == Some(idx) {
             self.clear_split();
-        } else if let Some(sec) = self.split_secondary_idx
+        } else if let Some(sec) = self.split.secondary_idx
             && sec > idx
         {
-            self.split_secondary_idx = Some(sec - 1);
+            self.split.secondary_idx = Some(sec - 1);
         }
         self.active_session_idx =
             self.active_session_idx
@@ -4227,8 +4246,8 @@ impl LiteConnectGpuiApp {
     }
 
     fn focused_idx(&self) -> Option<usize> {
-        if self.split_focus_secondary {
-            self.split_secondary_idx.or(self.active_session_idx)
+        if self.split.focus_secondary {
+            self.split.secondary_idx.or(self.active_session_idx)
         } else {
             self.active_session_idx
         }
@@ -4254,7 +4273,7 @@ impl LiteConnectGpuiApp {
             || self.show_resources_popup
             || self.sftp.context_menu.is_some()
             || self.conn.context_menu.is_some()
-            || self.group_context_menu.is_some()
+            || self.group_panel.context_menu.is_some()
             || self.sftp.props_modal.is_some()
             || self.sftp.dir_sync_modal.is_some()
             || self.sftp.conflict_modal.is_some()
@@ -4336,8 +4355,8 @@ impl LiteConnectGpuiApp {
                     } else {
                         (i + 1) % tabs.len()
                     }];
-                    if Some(next) == self.split_secondary_idx || next == primary {
-                        self.split_focus_secondary = next != primary;
+                    if Some(next) == self.split.secondary_idx || next == primary {
+                        self.split.focus_secondary = next != primary;
                         self.clear_term_matches();
                     } else {
                         self.activate_terminal(next);
@@ -4523,10 +4542,10 @@ impl LiteConnectGpuiApp {
                         if std::mem::take(&mut this.suppress_next_tab_click) {
                             return;
                         }
-                        if Some(s_idx) == this.split_secondary_idx {
-                            this.split_focus_secondary = true;
+                        if Some(s_idx) == this.split.secondary_idx {
+                            this.split.focus_secondary = true;
                         } else if Some(s_idx) == this.active_session_idx {
-                            this.split_focus_secondary = false;
+                            this.split.focus_secondary = false;
                         } else {
                             this.activate_terminal(s_idx);
                         }
@@ -4768,16 +4787,17 @@ impl LiteConnectGpuiApp {
             self.render_docker_view(idx, cx).into_any_element()
         } else {
             let content = if let Some(sec_idx) = self
-                .split_secondary_idx
+                .split
+                .secondary_idx
                 .filter(|&s| s < self.sessions.len() && s != idx)
             {
-                let mode = if self.split_mode == crate::ui::SplitMode::None {
+                let mode = if self.split.mode == crate::ui::SplitMode::None {
                     crate::ui::SplitMode::Vertical
                 } else {
-                    self.split_mode
+                    self.split.mode
                 };
                 let is_vert = mode == crate::ui::SplitMode::Vertical;
-                let secondary_first = self.split_secondary_side.is_secondary_first();
+                let secondary_first = self.split.secondary_side.is_secondary_first();
                 let split_resizing = matches!(
                     self.resize_drag,
                     Some(crate::ui::ResizeDrag::TerminalSplit { .. })
@@ -4789,18 +4809,18 @@ impl LiteConnectGpuiApp {
                     f32::from(bounds.size.height)
                 };
                 let first_ratio = if secondary_first {
-                    1.0 - self.split_ratio
+                    1.0 - self.split.ratio
                 } else {
-                    self.split_ratio
+                    self.split.ratio
                 };
                 let first_px = (extent > 120.0).then(|| {
                     ((extent - 6.0) * first_ratio).clamp(120.0, (extent - 126.0).max(120.0))
                 });
 
                 let primary_el =
-                    self.render_split_pane_wrapper(idx, !self.split_focus_secondary, false, cx);
+                    self.render_split_pane_wrapper(idx, !self.split.focus_secondary, false, cx);
                 let secondary_el =
-                    self.render_split_pane_wrapper(sec_idx, self.split_focus_secondary, true, cx);
+                    self.render_split_pane_wrapper(sec_idx, self.split.focus_secondary, true, cx);
                 let (first_el, second_el) = if secondary_first {
                     (secondary_el, primary_el)
                 } else {
@@ -4828,7 +4848,7 @@ impl LiteConnectGpuiApp {
                     .overflow_hidden()
                     .child(second_el);
 
-                let sec_side = self.split_secondary_side;
+                let sec_side = self.split.secondary_side;
                 let divider = div()
                     .id("term-split-resizer")
                     .group("term-split-resizer")
@@ -4843,7 +4863,7 @@ impl LiteConnectGpuiApp {
                         cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
                             cx.stop_propagation();
                             if ev.click_count >= 2 {
-                                this.split_ratio = 0.5;
+                                this.split.ratio = 0.5;
                                 this.resize_drag = None;
                             } else {
                                 let start_pos = if is_vert {
@@ -4853,7 +4873,7 @@ impl LiteConnectGpuiApp {
                                 };
                                 this.resize_drag = Some(crate::ui::ResizeDrag::TerminalSplit {
                                     start_pos,
-                                    start_ratio: this.split_ratio,
+                                    start_ratio: this.split.ratio,
                                     container_extent: extent,
                                     mode,
                                     secondary_side: sec_side,
@@ -4931,7 +4951,7 @@ impl LiteConnectGpuiApp {
         } else {
             None
         };
-        let search_bar = if self.term_search_open {
+        let search_bar = if self.term.search_open {
             Some(self.render_term_search_bar(cx).into_any_element())
         } else {
             None
@@ -5020,17 +5040,17 @@ impl LiteConnectGpuiApp {
             .is_none()
         {
             "请先打开容器终端".to_owned()
-        } else if self.term_search_query.trim().is_empty() {
+        } else if self.term.search_query.trim().is_empty() {
             String::new()
-        } else if self.term_search_task.is_some() {
+        } else if self.term.search_task.is_some() {
             "搜索中…".to_owned()
-        } else if self.term_search_hits.is_empty() {
+        } else if self.term.search_hits.is_empty() {
             "无匹配".to_owned()
         } else {
             format!(
                 "{}/{}",
-                self.term_search_idx + 1,
-                self.term_search_hits.len()
+                self.term.search_idx + 1,
+                self.term.search_hits.len()
             )
         };
         div()
@@ -5109,7 +5129,7 @@ impl LiteConnectGpuiApp {
                     .hover(|s| s.bg(bg_active_pill()))
                     .tooltip(make_tooltip("关闭搜索 (Esc)"))
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.term_search_open = false;
+                        this.term.search_open = false;
                         this.clear_term_matches();
                         this.blur_inputs(window, cx);
                         cx.notify();
@@ -5134,7 +5154,7 @@ impl LiteConnectGpuiApp {
         let (scroll_offset, max_scrollback, visible_rows) = sess.terminal.scrollback_metrics();
         let entity_weak = cx.entity().downgrade();
         let scroll_entity = entity_weak.clone();
-        let in_split = self.split_secondary_idx.is_some();
+        let in_split = self.split.secondary_idx.is_some();
         let is_disconnected = sess.disconnected;
         let disconnect_reason = sess.disconnect_reason.clone();
         let is_saved_conn = !sess.connection_id.starts_with("adhoc:");
@@ -5153,7 +5173,7 @@ impl LiteConnectGpuiApp {
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
-                    if this.split_focus_secondary != is_secondary {
+                    if this.split.focus_secondary != is_secondary {
                         this.clear_term_matches();
                     }
                     if let Some(sess) = this.sessions.get_mut(sess_idx) {
@@ -5164,8 +5184,8 @@ impl LiteConnectGpuiApp {
                             term.begin_selection(event.position);
                         }
                     }
-                    this.term_context_menu = None;
-                    this.split_focus_secondary = is_secondary;
+                    this.term.context_menu = None;
+                    this.split.focus_secondary = is_secondary;
                     this.blur_inputs(window, cx);
                     cx.notify();
                 }),
@@ -5174,8 +5194,8 @@ impl LiteConnectGpuiApp {
                 gpui::MouseButton::Right,
                 cx.listener(move |this, event: &gpui::MouseDownEvent, window, cx| {
                     cx.stop_propagation();
-                    this.split_focus_secondary = is_secondary;
-                    this.term_context_menu = Some((sess_idx, event.position));
+                    this.split.focus_secondary = is_secondary;
+                    this.term.context_menu = Some((sess_idx, event.position));
                     this.blur_inputs(window, cx);
                     cx.notify();
                 }),
@@ -5759,13 +5779,13 @@ impl Render for LiteConnectGpuiApp {
             root =
                 root.child(self.render_sftp_context_menu(ctx_target, window.viewport_size(), cx));
         }
-        if let Some(gmenu) = &self.group_context_menu {
+        if let Some(gmenu) = &self.group_panel.context_menu {
             root = root.child(self.render_group_context_menu(gmenu, window.viewport_size(), cx));
         }
         if let Some(menu) = &self.conn.context_menu {
             root = root.child(self.render_conn_context_menu(menu, window.viewport_size(), cx));
         }
-        if let Some((sess_idx, pos)) = self.term_context_menu {
+        if let Some((sess_idx, pos)) = self.term.context_menu {
             root = root.child(self.render_term_context_menu(
                 sess_idx,
                 pos,
@@ -6630,15 +6650,15 @@ impl LiteConnectGpuiApp {
     }
 
     pub(crate) fn is_split_active(&self) -> bool {
-        self.split_mode != crate::ui::SplitMode::None && self.split_secondary_idx.is_some()
+        self.split.mode != crate::ui::SplitMode::None && self.split.secondary_idx.is_some()
     }
 
     fn clear_split(&mut self) {
-        self.split_secondary_idx = None;
-        self.split_focus_secondary = false;
-        self.split_mode = crate::ui::SplitMode::None;
-        self.split_secondary_side = crate::ui::SplitSide::Right;
-        self.split_ratio = 0.5;
+        self.split.secondary_idx = None;
+        self.split.focus_secondary = false;
+        self.split.mode = crate::ui::SplitMode::None;
+        self.split.secondary_side = crate::ui::SplitSide::Right;
+        self.split.ratio = 0.5;
     }
 
     fn open_split_mode(&mut self, idx: usize, mode: crate::ui::SplitMode) {
@@ -6648,12 +6668,12 @@ impl LiteConnectGpuiApp {
                 crate::ui::SplitSide::Right
             }
         };
-        if self.split_secondary_idx.is_some() {
-            if self.split_mode == mode {
+        if self.split.secondary_idx.is_some() {
+            if self.split.mode == mode {
                 self.clear_split();
             } else {
-                self.split_mode = mode;
-                self.split_secondary_side = default_side;
+                self.split.mode = mode;
+                self.split.secondary_side = default_side;
                 self.status_line = match mode {
                     crate::ui::SplitMode::Horizontal => "已切换为上下分屏".to_owned(),
                     crate::ui::SplitMode::Vertical | crate::ui::SplitMode::None => {
@@ -6674,10 +6694,10 @@ impl LiteConnectGpuiApp {
                 (0..self.sessions.len()).find(|&i| i != idx && !self.sessions[i].disconnected)
             })
         {
-            self.split_secondary_idx = Some(other);
-            self.split_mode = mode;
-            self.split_secondary_side = default_side;
-            self.split_focus_secondary = false;
+            self.split.secondary_idx = Some(other);
+            self.split.mode = mode;
+            self.split.secondary_side = default_side;
+            self.split.focus_secondary = false;
             self.status_line = match mode {
                 crate::ui::SplitMode::Horizontal => "已开启上下分屏".to_owned(),
                 crate::ui::SplitMode::Vertical | crate::ui::SplitMode::None => {
@@ -6685,8 +6705,8 @@ impl LiteConnectGpuiApp {
                 }
             };
         } else if !cid_split.starts_with("adhoc:") {
-            self.split_mode = mode;
-            self.split_secondary_side = default_side;
+            self.split.mode = mode;
+            self.split.secondary_side = default_side;
             "正在为分屏开启第二个终端…".clone_into(&mut self.status_line);
             self.backend.connect_for_pane(
                 cid_split,
@@ -6700,15 +6720,15 @@ impl LiteConnectGpuiApp {
     }
 
     fn swap_split_panes(&mut self) {
-        let (Some(primary), Some(sec)) = (self.active_session_idx, self.split_secondary_idx) else {
+        let (Some(primary), Some(sec)) = (self.active_session_idx, self.split.secondary_idx) else {
             return;
         };
         if primary >= self.sessions.len() || sec >= self.sessions.len() || primary == sec {
             return;
         }
         self.active_session_idx = Some(sec);
-        self.split_secondary_idx = Some(primary);
-        self.split_focus_secondary = !self.split_focus_secondary;
+        self.split.secondary_idx = Some(primary);
+        self.split.focus_secondary = !self.split.focus_secondary;
         let new_primary = &self.sessions[sec];
         self.host_tabs
             .select(&new_primary.connection_id, &new_primary.session_id);
@@ -6736,27 +6756,27 @@ impl LiteConnectGpuiApp {
             return;
         }
         if dragged_idx != active_idx {
-            self.split_secondary_idx = Some(dragged_idx);
-            self.split_mode = mode;
-            self.split_secondary_side = side;
-            self.split_focus_secondary = true;
+            self.split.secondary_idx = Some(dragged_idx);
+            self.split.mode = mode;
+            self.split.secondary_side = side;
+            self.split.focus_secondary = true;
             self.sessions[active_idx].docker_selected = false;
-        } else if self.split_secondary_idx.is_some() {
-            self.split_mode = mode;
-            self.split_secondary_side = side.opposite();
+        } else if self.split.secondary_idx.is_some() {
+            self.split.mode = mode;
+            self.split.secondary_side = side.opposite();
         } else {
             let cid = self.sessions[active_idx].connection_id.clone();
             if let Some(other) = (0..self.sessions.len())
                 .find(|&i| i != active_idx && self.sessions[i].connection_id == cid)
                 .or_else(|| (0..self.sessions.len()).find(|&i| i != active_idx))
             {
-                self.split_secondary_idx = Some(other);
-                self.split_mode = mode;
-                self.split_secondary_side = side.opposite();
-                self.split_focus_secondary = false;
+                self.split.secondary_idx = Some(other);
+                self.split.mode = mode;
+                self.split.secondary_side = side.opposite();
+                self.split.focus_secondary = false;
             } else if !cid.starts_with("adhoc:") {
-                self.split_mode = mode;
-                self.split_secondary_side = side.opposite();
+                self.split.mode = mode;
+                self.split.secondary_side = side.opposite();
                 "正在为分屏开启第二个终端…".clone_into(&mut self.status_line);
                 self.backend.connect_for_pane(
                     cid,
@@ -6911,7 +6931,7 @@ impl LiteConnectGpuiApp {
                     } else {
                         f32::from(ev.position.y)
                     };
-                    self.split_ratio = crate::ui::compute_split_ratio(
+                    self.split.ratio = crate::ui::compute_split_ratio(
                         start_ratio,
                         cur - start_pos,
                         container_extent,
@@ -7461,8 +7481,8 @@ impl LiteConnectGpuiApp {
         sess.docker_inspect = None;
         sess.docker_inspect_error = None;
         sess.docker_inspect_loading = true;
-        self.docker_overview_scroll.scroll_to_top_of_item(0);
-        self.docker_inspect_scroll.scroll_to_top_of_item(0);
+        self.docker.overview_scroll.scroll_to_top_of_item(0);
+        self.docker.inspect_scroll.scroll_to_top_of_item(0);
         self.backend.inspect_docker_container(sid, container_id);
     }
 
@@ -7560,7 +7580,7 @@ impl LiteConnectGpuiApp {
                 false,
                 cx.listener(move |this, _, _, cx| {
                     cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_text.clone()));
-                    this.term_context_menu = None;
+                    this.term.context_menu = None;
                     "已复制终端选区".clone_into(&mut this.status_line);
                     cx.notify();
                 }),
@@ -7572,7 +7592,7 @@ impl LiteConnectGpuiApp {
                 "发送到 AI 分析",
                 false,
                 cx.listener(move |this, _, _, cx| {
-                    this.term_context_menu = None;
+                    this.term.context_menu = None;
                     if !this.is_panel_active(DockPanel::Ai) {
                         this.toggle_panel(sess_idx, DockPanel::Ai);
                     }
@@ -7592,7 +7612,7 @@ impl LiteConnectGpuiApp {
                 "粘贴",
                 false,
                 cx.listener(move |this, _, _, cx| {
-                    this.term_context_menu = None;
+                    this.term.context_menu = None;
                     if let Some(text) = cx
                         .read_from_clipboard()
                         .and_then(|item| item.text())
@@ -7610,8 +7630,8 @@ impl LiteConnectGpuiApp {
                 "搜索终端 (Ctrl+F)",
                 false,
                 cx.listener(move |this, _, window, cx| {
-                    this.term_context_menu = None;
-                    if this.term_search_open {
+                    this.term.context_menu = None;
+                    if this.term.search_open {
                         this.focus_input(InputId::TermSearch, window, cx);
                         cx.notify();
                     } else {
@@ -7625,7 +7645,7 @@ impl LiteConnectGpuiApp {
                 "清屏",
                 false,
                 cx.listener(move |this, _, _, cx| {
-                    this.term_context_menu = None;
+                    this.term.context_menu = None;
                     if let Some(s) = this.sessions.get_mut(sess_idx) {
                         s.terminal.clear_screen();
                     }
@@ -7641,7 +7661,7 @@ impl LiteConnectGpuiApp {
                 "新建终端",
                 false,
                 cx.listener(move |this, _, _, cx| {
-                    this.term_context_menu = None;
+                    this.term.context_menu = None;
                     this.backend.connect_saved(cid_new.clone(), 120, 36);
                     cx.notify();
                 }),
@@ -7653,7 +7673,7 @@ impl LiteConnectGpuiApp {
                     "重新连接",
                     false,
                     cx.listener(move |this, _, _, cx| {
-                        this.term_context_menu = None;
+                        this.term.context_menu = None;
                         this.reconnect_terminal(sess_idx);
                         cx.notify();
                     }),
@@ -7666,7 +7686,7 @@ impl LiteConnectGpuiApp {
             pos,
             card,
             cx.listener(|this, _, _, cx| {
-                this.term_context_menu = None;
+                this.term.context_menu = None;
                 cx.notify();
             }),
         )

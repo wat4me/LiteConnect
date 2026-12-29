@@ -452,9 +452,9 @@ fn on_input_event(
                     app.conn.cursor = None;
                     app.conn.scroll.scroll_to_top_of_item(0);
                 }
-                InputId::GroupSearch => app.group_search_query.clone_from(val),
+                InputId::GroupSearch => app.group_panel.search_query.clone_from(val),
                 InputId::GroupNew => app.new_group_name.clone_from(val),
-                InputId::GroupRename => app.group_rename_draft.clone_from(val),
+                InputId::GroupRename => app.group_panel.rename_draft.clone_from(val),
                 InputId::QuickConnect | InputId::SnippetSearch => {
                     if let Some(picker) = &mut app.quick_connect {
                         picker.search(val);
@@ -462,12 +462,12 @@ fn on_input_event(
                 }
                 InputId::JumpSearch => app.jump_query.clone_from(val),
                 InputId::TermSearch => {
-                    app.term_search_query.clone_from(val);
+                    app.term.search_query.clone_from(val);
                     app.clear_term_matches();
                 }
                 InputId::DockerSearch => {
-                    app.docker_search_query.clone_from(val);
-                    app.docker_list_scroll.scroll_to_top_of_item(0);
+                    app.docker.search_query.clone_from(val);
+                    app.docker.list_scroll.scroll_to_top_of_item(0);
                 }
                 InputId::ModalName => app.conn.modal.name.clone_from(val),
                 InputId::ModalHost => app.conn.modal.host.clone_from(val),
@@ -672,8 +672,8 @@ fn on_input_event(
                 InputId::SftpRename => app.sftp.inline_op = None,
                 InputId::GroupNew => app.new_group_open = false,
                 InputId::GroupRename => {
-                    app.group_rename_id = None;
-                    app.group_rename_draft.clear();
+                    app.group_panel.rename_id = None;
+                    app.group_panel.rename_draft.clear();
                 }
                 InputId::QuickConnect | InputId::SnippetSearch => app.quick_connect = None,
                 InputId::JumpSearch => {
@@ -682,7 +682,7 @@ fn on_input_event(
                     app.set_input_value(InputId::JumpSearch, "", cx);
                 }
                 InputId::TermSearch => {
-                    app.term_search_open = false;
+                    app.term.search_open = false;
                     app.clear_term_matches();
                 }
                 _ => {}

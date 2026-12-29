@@ -34,3 +34,6 @@ groups.json
 .antigravitycli/
 .playwright-cli/
 node_modules/
+
+# Release packages
+/dist/

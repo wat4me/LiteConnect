@@ -642,6 +642,7 @@ impl LiteConnectGpuiApp {
                     .text_color(text_secondary())
                     .child("管理常规偏好设置、工具栏布局与默认配置。"),
             )
+            .child(self.render_update_card(cx))
             .child(
                 div()
                     .flex()
@@ -1030,6 +1031,88 @@ impl LiteConnectGpuiApp {
                     ),
             )
             .child(self.render_paste_settings_card(cx))
+    }
+
+    fn render_update_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let current = crate::backend::update::CURRENT_VERSION;
+        let auto = self.prefs.auto_update_check;
+        let mut card = div()
+            .flex()
+            .flex_col()
+            .gap(spx(12.0))
+            .p(spx(16.0))
+            .rounded(spx(10.0))
+            .bg(bg_panel())
+            .border_1()
+            .border_color(border_subtle())
+            .child(
+                div()
+                    .text_size(spx(13.0))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(text_primary())
+                    .child(format!("版本与更新（当前 v{current}）")),
+            )
+            .child(setting_row(
+                "启动时检查更新",
+                "启动时查询 GitHub 上的最新发布版本，有新版本时提示。不会自动下载或安装。",
+                setting_toggle_pill(
+                    "settings-auto-update",
+                    auto,
+                    cx.listener(|this, _, _, cx| {
+                        this.prefs.auto_update_check = !this.prefs.auto_update_check;
+                        this.backend.save_preferences(&this.prefs);
+                        cx.notify();
+                    }),
+                ),
+            ))
+            .child(setting_row(
+                "检查更新",
+                "立即查询最新版本。",
+                crate::ui::Button::new("settings-check-update", "检查更新")
+                    .variant(crate::ui::ButtonVariant::Secondary)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        "正在检查更新…".clone_into(&mut this.status_line);
+                        this.backend.check_for_update(true);
+                        cx.notify();
+                    })),
+            ));
+        if let Some(info) = &self.update_available {
+            let url = info.url.clone();
+            let version = info.version.clone();
+            card = card
+                .child(div().h(px(1.0)).w_full().bg(border_subtle()))
+                .child(
+                    div()
+                        .text_size(spx(13.0))
+                        .text_color(crate::theme::accent())
+                        .child(format!("发现新版本 v{}", info.version)),
+                )
+                .child(setting_row(
+                    "下载新版本",
+                    "前往发布页下载新版本压缩包，解压后替换旧版本即可，数据不受影响。",
+                    div()
+                        .flex()
+                        .gap(spx(8.0))
+                        .child(
+                            crate::ui::Button::new("settings-skip-update", "跳过此版本")
+                                .variant(crate::ui::ButtonVariant::Ghost)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.prefs.skipped_update_version.clone_from(&version);
+                                    this.backend.save_preferences(&this.prefs);
+                                    this.update_available = None;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            crate::ui::Button::new("settings-open-release", "前往下载")
+                                .variant(crate::ui::ButtonVariant::Primary)
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    cx.open_url(&url);
+                                })),
+                        ),
+                ));
+        }
+        card
     }
 
     fn render_paste_settings_card(&self, cx: &mut Context<Self>) -> impl IntoElement {

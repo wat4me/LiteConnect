@@ -310,7 +310,7 @@ impl LiteConnectGpuiApp {
         let group_matches: Vec<&Connection> = self
             .connections
             .iter()
-            .filter(|c| match &self.group_filter {
+            .filter(|c| match &self.group_panel.filter {
                 GroupFilter::All => true,
                 GroupFilter::Pinned => c.pinned.unwrap_or(false),
                 GroupFilter::Recent => c.last_connected_at.is_some_and(|t| t > 0),
@@ -340,8 +340,8 @@ impl LiteConnectGpuiApp {
             .collect();
 
         let cross_group_hits =
-            if !query.is_empty() && matches!(self.group_filter, GroupFilter::Group(_)) {
-                let subtree = match &self.group_filter {
+            if !query.is_empty() && matches!(self.group_panel.filter, GroupFilter::Group(_)) {
+                let subtree = match &self.group_panel.filter {
                     GroupFilter::Group(i) => self
                         .groups
                         .get(*i)
@@ -361,7 +361,7 @@ impl LiteConnectGpuiApp {
                 0
             };
 
-        let sort_mode = if self.group_filter == GroupFilter::Recent
+        let sort_mode = if self.group_panel.filter == GroupFilter::Recent
             && self.conn.sort_mode == ConnSortMode::Default
         {
             ConnSortMode::Recent
@@ -370,7 +370,7 @@ impl LiteConnectGpuiApp {
         };
         filtered.sort_by(|a, b| {
             let pin_ord = b.pinned.unwrap_or(false).cmp(&a.pinned.unwrap_or(false));
-            if pin_ord != Ordering::Equal && self.group_filter != GroupFilter::Recent {
+            if pin_ord != Ordering::Equal && self.group_panel.filter != GroupFilter::Recent {
                 return pin_ord;
             }
             match sort_mode {
@@ -442,7 +442,7 @@ impl LiteConnectGpuiApp {
                     .text_size(spx(12.0))
                     .text_color(accent())
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.group_filter = GroupFilter::All;
+                        this.group_panel.filter = GroupFilter::All;
                         cx.notify();
                     }))
                     .child(format!(
@@ -526,7 +526,7 @@ impl LiteConnectGpuiApp {
             .iter()
             .filter(|c| c.last_connected_at.is_some_and(|t| t > 0))
             .count();
-        let gq = self.group_search_query.trim().to_ascii_lowercase();
+        let gq = self.group_panel.search_query.trim().to_ascii_lowercase();
 
         // Top AI workspace entry card (neutral surface matching main branch).
         let ai_count = self.ai.threads.iter().filter(|t| !t.archived).count();
@@ -606,7 +606,7 @@ impl LiteConnectGpuiApp {
 
         let mut scroll_col = div()
             .id("conn-group-panel-scroll")
-            .track_scroll(&self.group_panel_scroll)
+            .track_scroll(&self.group_panel.panel_scroll)
             .min_h_0()
             .flex()
             .flex_col()
@@ -617,9 +617,9 @@ impl LiteConnectGpuiApp {
             .overflow_y_scroll();
 
         if gq.is_empty() {
-            let all_active = self.group_filter == GroupFilter::All;
-            let pin_active = self.group_filter == GroupFilter::Pinned;
-            let rec_active = self.group_filter == GroupFilter::Recent;
+            let all_active = self.group_panel.filter == GroupFilter::All;
+            let pin_active = self.group_panel.filter == GroupFilter::Pinned;
+            let rec_active = self.group_panel.filter == GroupFilter::Recent;
             scroll_col = scroll_col
                 .child(
                     div()
@@ -636,7 +636,7 @@ impl LiteConnectGpuiApp {
                     total,
                     all_active,
                     cx.listener(|this, _, _, cx| {
-                        this.group_filter = GroupFilter::All;
+                        this.group_panel.filter = GroupFilter::All;
                         cx.notify();
                     }),
                 ))
@@ -647,7 +647,7 @@ impl LiteConnectGpuiApp {
                     pinned,
                     pin_active,
                     cx.listener(|this, _, _, cx| {
-                        this.group_filter = GroupFilter::Pinned;
+                        this.group_panel.filter = GroupFilter::Pinned;
                         cx.notify();
                     }),
                 ))
@@ -658,7 +658,7 @@ impl LiteConnectGpuiApp {
                     recent_count,
                     rec_active,
                     cx.listener(|this, _, _, cx| {
-                        this.group_filter = GroupFilter::Recent;
+                        this.group_panel.filter = GroupFilter::Recent;
                         cx.notify();
                     }),
                 ));
@@ -694,7 +694,7 @@ impl LiteConnectGpuiApp {
                     );
                 for (ti, (tag_id, tag_label, hex, count)) in used_tags.into_iter().enumerate() {
                     let filter = GroupFilter::Tag(tag_id.to_owned());
-                    let active = self.group_filter == filter;
+                    let active = self.group_panel.filter == filter;
                     scroll_col = scroll_col.child(
                         div()
                             .id(("grp-tag", ti))
@@ -716,7 +716,7 @@ impl LiteConnectGpuiApp {
                                     .hover(|s| s.bg(Hsla::from(bg_hover()).alpha(0.55)))
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.group_filter = filter.clone();
+                                this.group_panel.filter = filter.clone();
                                 cx.notify();
                             }))
                             .child(
@@ -797,8 +797,8 @@ impl LiteConnectGpuiApp {
                 continue;
             }
             let collapsed = gq.is_empty() && self.collapsed_group_ids.contains(&g.id);
-            let active = self.group_filter == GroupFilter::Group(idx);
-            let is_renaming = self.group_rename_id.as_deref() == Some(g.id.as_str());
+            let active = self.group_panel.filter == GroupFilter::Group(idx);
+            let is_renaming = self.group_panel.rename_id.as_deref() == Some(g.id.as_str());
             let indent_px = px(f32::from(u16::try_from(depth).unwrap_or(8)) * 12.0 + 4.0);
             let gid_toggle = g.id.clone();
             let gid_select = g.id.clone();
@@ -855,7 +855,7 @@ impl LiteConnectGpuiApp {
                     MouseButton::Right,
                     cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                         cx.stop_propagation();
-                        this.group_context_menu = Some(GroupContextMenu {
+                        this.group_panel.context_menu = Some(GroupContextMenu {
                             group: g_ctx_right.clone(),
                             pos: ev.position,
                             choosing_parent: false,
@@ -864,13 +864,13 @@ impl LiteConnectGpuiApp {
                     }),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    if this.group_filter == GroupFilter::Group(idx) {
+                    if this.group_panel.filter == GroupFilter::Group(idx) {
                         if !this.collapsed_group_ids.remove(&gid_select) {
                             this.collapsed_group_ids.insert(gid_select.clone());
                         }
                     } else {
                         this.collapsed_group_ids.remove(&gid_select);
-                        this.group_filter = GroupFilter::Group(idx);
+                        this.group_panel.filter = GroupFilter::Group(idx);
                     }
                     cx.notify();
                 }))
@@ -1005,7 +1005,7 @@ impl LiteConnectGpuiApp {
                                                 cx.listener(
                                                     move |this, ev: &MouseDownEvent, _, cx| {
                                                         cx.stop_propagation();
-                                                        this.group_context_menu =
+                                                        this.group_panel.context_menu =
                                                             Some(GroupContextMenu {
                                                                 group: g_ctx_btn.clone(),
                                                                 pos: ev.position,
@@ -1256,7 +1256,7 @@ impl LiteConnectGpuiApp {
                     .child(scroll_col)
                     .child(crate::ui::vertical_scrollbar(
                         "conn-group-panel-sb",
-                        self.group_panel_scroll.clone(),
+                        self.group_panel.panel_scroll.clone(),
                     )),
             )
             .child(new_group_footer)
@@ -1271,7 +1271,7 @@ impl LiteConnectGpuiApp {
         visible_ids: &[String],
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let (heading_icon, active_group_heading) = match &self.group_filter {
+        let (heading_icon, active_group_heading) = match &self.group_panel.filter {
             GroupFilter::All => ("icons/home.svg", "全部连接".to_owned()),
             GroupFilter::Pinned => ("icons/pin.svg", "已置顶".to_owned()),
             GroupFilter::Recent => ("icons/history.svg", "最近使用".to_owned()),
@@ -1960,7 +1960,7 @@ impl LiteConnectGpuiApp {
         let use_count = conn.use_count.unwrap_or(0);
         let has_color_tag = conn.color_tag.as_deref().is_some_and(|t| !t.is_empty());
         let tag_rgb_val = conn_tag_rgb(conn.color_tag.as_deref());
-        let group_badge = if matches!(self.group_filter, GroupFilter::Group(_)) {
+        let group_badge = if matches!(self.group_panel.filter, GroupFilter::Group(_)) {
             None
         } else {
             conn.group.as_deref().and_then(|gid| {
@@ -2787,7 +2787,7 @@ impl LiteConnectGpuiApp {
                     "移动到…",
                     false,
                     cx.listener(|this, _, _, cx| {
-                        if let Some(m) = this.group_context_menu.as_mut() {
+                        if let Some(m) = this.group_panel.context_menu.as_mut() {
                             m.choosing_parent = false;
                         }
                         cx.notify();
@@ -2814,7 +2814,7 @@ impl LiteConnectGpuiApp {
                             .text_color(text_primary())
                             .hover(|s| s.bg(bg_hover()))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.group_context_menu = None;
+                                this.group_panel.context_menu = None;
                                 this.move_group_parent(&gid_top, None);
                                 cx.notify();
                             }))
@@ -2847,7 +2847,7 @@ impl LiteConnectGpuiApp {
                                 .text_color(text_primary())
                                 .hover(|s| s.bg(bg_hover()))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.group_context_menu = None;
+                                    this.group_panel.context_menu = None;
                                     this.move_group_parent(&gid_mv, Some(pid_mv.clone()));
                                     cx.notify();
                                 }))
@@ -2861,7 +2861,7 @@ impl LiteConnectGpuiApp {
                 menu.pos,
                 move_card,
                 cx.listener(|this, _, _, cx| {
-                    this.group_context_menu = None;
+                    this.group_panel.context_menu = None;
                     cx.notify();
                 }),
             );
@@ -2885,10 +2885,10 @@ impl LiteConnectGpuiApp {
                 "打开分组",
                 false,
                 cx.listener(move |this, _, _, cx| {
-                    this.group_context_menu = None;
+                    this.group_panel.context_menu = None;
                     if let Some(i) = group_idx {
                         this.collapsed_group_ids.remove(&gid_open);
-                        this.group_filter = GroupFilter::Group(i);
+                        this.group_panel.filter = GroupFilter::Group(i);
                     }
                     cx.notify();
                 }),
@@ -2911,7 +2911,7 @@ impl LiteConnectGpuiApp {
                             .text_color(text_primary())
                             .hover(|s| s.bg(bg_hover()))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.group_context_menu = None;
+                                this.group_panel.context_menu = None;
                                 this.open_ai_workspace(Some(ai_conn_ids.clone()));
                                 cx.notify();
                             }))
@@ -2935,7 +2935,7 @@ impl LiteConnectGpuiApp {
                 "新建子分组",
                 false,
                 cx.listener(move |this, _, window, cx| {
-                    this.group_context_menu = None;
+                    this.group_panel.context_menu = None;
                     this.new_group_parent_id = Some(gid_sub.clone());
                     this.new_group_open = true;
                     this.new_group_name.clear();
@@ -2951,7 +2951,7 @@ impl LiteConnectGpuiApp {
                 "移动到…",
                 false,
                 cx.listener(|this, _, _, cx| {
-                    if let Some(m) = this.group_context_menu.as_mut() {
+                    if let Some(m) = this.group_panel.context_menu.as_mut() {
                         m.choosing_parent = true;
                     }
                     cx.notify();
@@ -2963,9 +2963,9 @@ impl LiteConnectGpuiApp {
                 "重命名",
                 false,
                 cx.listener(move |this, _, window, cx| {
-                    this.group_context_menu = None;
-                    this.group_rename_id = Some(gid_ren.clone());
-                    this.group_rename_draft.clone_from(&gname_ren);
+                    this.group_panel.context_menu = None;
+                    this.group_panel.rename_id = Some(gid_ren.clone());
+                    this.group_panel.rename_draft.clone_from(&gname_ren);
                     this.set_input_value(InputId::GroupRename, gname_ren.clone(), cx);
                     this.focus_input(InputId::GroupRename, window, cx);
                     cx.notify();
@@ -2978,7 +2978,7 @@ impl LiteConnectGpuiApp {
                     "设为默认分组",
                     false,
                     cx.listener(move |this, _, _, cx| {
-                        this.group_context_menu = None;
+                        this.group_panel.context_menu = None;
                         this.set_default_group(&gid_def);
                         cx.notify();
                     }),
@@ -2994,7 +2994,7 @@ impl LiteConnectGpuiApp {
                 if is_collapsed { "展开" } else { "折叠" },
                 false,
                 cx.listener(move |this, _, _, cx| {
-                    this.group_context_menu = None;
+                    this.group_panel.context_menu = None;
                     if !this.collapsed_group_ids.remove(&gid_fold) {
                         this.collapsed_group_ids.insert(gid_fold.clone());
                     }
@@ -3007,7 +3007,7 @@ impl LiteConnectGpuiApp {
                 "上移",
                 false,
                 cx.listener(move |this, _, _, cx| {
-                    this.group_context_menu = None;
+                    this.group_panel.context_menu = None;
                     this.reorder_group_sibling(&gid_up, true);
                     cx.notify();
                 }),
@@ -3018,7 +3018,7 @@ impl LiteConnectGpuiApp {
                 "下移",
                 false,
                 cx.listener(move |this, _, _, cx| {
-                    this.group_context_menu = None;
+                    this.group_panel.context_menu = None;
                     this.reorder_group_sibling(&gid_down, false);
                     cx.notify();
                 }),
@@ -3031,7 +3031,7 @@ impl LiteConnectGpuiApp {
                         "删除分组",
                         true,
                         cx.listener(move |this, _, _, cx| {
-                            this.group_context_menu = None;
+                            this.group_panel.context_menu = None;
                             let parent_of_deleted = this
                                 .groups
                                 .iter()
@@ -3066,7 +3066,7 @@ impl LiteConnectGpuiApp {
                             if this.backend.delete_group(&gid_remove).is_ok() {
                                 this.groups = this.backend.list_groups();
                                 this.connections = this.backend.list_connections();
-                                this.group_filter = GroupFilter::All;
+                                this.group_panel.filter = GroupFilter::All;
                                 "已删除分组".clone_into(&mut this.status_line);
                             }
                             cx.notify();
@@ -3079,7 +3079,7 @@ impl LiteConnectGpuiApp {
             menu.pos,
             card,
             cx.listener(|this, _, _, cx| {
-                this.group_context_menu = None;
+                this.group_panel.context_menu = None;
                 cx.notify();
             }),
         )

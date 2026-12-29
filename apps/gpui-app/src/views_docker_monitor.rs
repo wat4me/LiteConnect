@@ -355,7 +355,7 @@ impl LiteConnectGpuiApp {
             .filter(|c| matches_docker_filter(c, DockerStateFilter::Stopped, ""))
             .count();
         let cur_filter = sess.docker_filter;
-        let query = self.docker_search_query.trim();
+        let query = self.docker.search_query.trim();
 
         let filtered: Vec<&DockerContainerSummary> = sess
             .docker_containers
@@ -387,7 +387,7 @@ impl LiteConnectGpuiApp {
                     if let Some(s) = this.sessions.get_mut(idx) {
                         s.docker_filter = f;
                     }
-                    this.docker_list_scroll.scroll_to_top_of_item(0);
+                    this.docker.list_scroll.scroll_to_top_of_item(0);
                     cx.notify();
                 }))
                 .child(label)
@@ -452,7 +452,7 @@ impl LiteConnectGpuiApp {
 
         let mut list = div()
             .id("docker-scroll")
-            .track_scroll(&self.docker_list_scroll)
+            .track_scroll(&self.docker.list_scroll)
             .flex()
             .flex_col()
             .flex_1()
@@ -696,7 +696,7 @@ impl LiteConnectGpuiApp {
                     .child(list)
                     .child(crate::ui::vertical_scrollbar(
                         "docker-list-sb",
-                        self.docker_list_scroll.clone(),
+                        self.docker.list_scroll.clone(),
                     )),
             );
 
@@ -978,7 +978,7 @@ impl LiteConnectGpuiApp {
 
         let mut content = div()
             .id("docker-overview-scroll")
-            .track_scroll(&self.docker_overview_scroll)
+            .track_scroll(&self.docker.overview_scroll)
             .flex()
             .flex_col()
             .flex_1()
@@ -1204,7 +1204,7 @@ impl LiteConnectGpuiApp {
             .child(content)
             .child(crate::ui::vertical_scrollbar(
                 "docker-overview-sb",
-                self.docker_overview_scroll.clone(),
+                self.docker.overview_scroll.clone(),
             ))
     }
 
@@ -1350,7 +1350,7 @@ impl LiteConnectGpuiApp {
                     ),
             );
 
-        let base_scroll = self.docker_logs_scroll.0.borrow().base_handle.clone();
+        let base_scroll = self.docker.logs_scroll.0.borrow().base_handle.clone();
         let log_body = if line_count == 0 {
             div()
                 .flex()
@@ -1402,7 +1402,7 @@ impl LiteConnectGpuiApp {
                 }),
             )
             .with_horizontal_sizing_behavior(gpui::ListHorizontalSizingBehavior::Unconstrained)
-            .track_scroll(&self.docker_logs_scroll)
+            .track_scroll(&self.docker.logs_scroll)
             .flex_1()
             .w_full()
             .h_full()
@@ -1758,7 +1758,7 @@ impl LiteConnectGpuiApp {
 
         let body = div()
             .id("docker-inspect-scroll")
-            .track_scroll(&self.docker_inspect_scroll)
+            .track_scroll(&self.docker.inspect_scroll)
             .flex()
             .flex_col()
             .flex_1()
@@ -1795,7 +1795,7 @@ impl LiteConnectGpuiApp {
                     .child(body)
                     .child(crate::ui::vertical_scrollbar(
                         "docker-inspect-sb",
-                        self.docker_inspect_scroll.clone(),
+                        self.docker.inspect_scroll.clone(),
                     )),
             )
     }

@@ -93,6 +93,8 @@ mod keys {
     pub const X11_SERVER_PATH_ALIASES: &[&str] = &["x11ExecutablePath"];
     pub const COMMAND_SNIPPETS: &str = "commandSnippets";
     pub const PASTE_CONFIRM: &str = "terminalPasteConfirmEnabled";
+    pub const AUTO_UPDATE_CHECK: &str = "autoUpdateEnabled";
+    pub const SKIPPED_UPDATE_VERSION: &str = "skippedUpdateVersion";
     pub const PASTE_CONFIRM_MAX_CHARS: &str = "terminalPasteConfirmMaxChars";
 }
 
@@ -131,6 +133,10 @@ pub struct AppPreferences {
     pub terminal_paste_confirm: bool,
     /// Single-line pastes longer than this are confirmed too.
     pub terminal_paste_confirm_max_chars: u32,
+    /// Check GitHub for a newer release at startup (Electron default off).
+    pub auto_update_check: bool,
+    /// Release the user chose to skip; startup checks stay quiet about it.
+    pub skipped_update_version: String,
 }
 
 impl Default for AppPreferences {
@@ -162,6 +168,8 @@ impl Default for AppPreferences {
             x11_executable_path: String::new(),
             terminal_paste_confirm: true,
             terminal_paste_confirm_max_chars: 400,
+            auto_update_check: false,
+            skipped_update_version: String::new(),
         }
     }
 }
@@ -314,6 +322,14 @@ impl AppPreferences {
         {
             p.terminal_paste_confirm_max_chars = n;
         }
+        if let Some(b) = v.get(keys::AUTO_UPDATE_CHECK).and_then(Value::as_bool) {
+            p.auto_update_check = b;
+        }
+        if let Some(s) = v.get(keys::SKIPPED_UPDATE_VERSION).and_then(Value::as_str) {
+            s.trim()
+                .trim_start_matches('v')
+                .clone_into(&mut p.skipped_update_version);
+        }
         p
     }
 
@@ -415,6 +431,12 @@ impl AppPreferences {
             keys::PASTE_CONFIRM_MAX_CHARS,
             &[],
             json!(self.terminal_paste_confirm_max_chars),
+        );
+        put(keys::AUTO_UPDATE_CHECK, &[], json!(self.auto_update_check));
+        put(
+            keys::SKIPPED_UPDATE_VERSION,
+            &[],
+            json!(self.skipped_update_version),
         );
     }
 }

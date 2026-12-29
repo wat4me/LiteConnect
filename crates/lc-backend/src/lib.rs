@@ -6,6 +6,7 @@ mod docker_db;
 pub mod settings;
 mod ssh_sftp;
 mod store;
+pub mod update;
 pub mod user_data;
 pub use store::knowledge_storage_key;
 
@@ -272,6 +273,11 @@ pub enum UiEvent {
     },
     SftpError {
         message: String,
+    },
+    /// Result of `check_for_update`; `Ok(None)` means up to date.
+    UpdateChecked {
+        result: Result<Option<update::UpdateInfo>, String>,
+        manual: bool,
     },
     /// A single-file download hit an existing local file while the conflict
     /// strategy is `ask`; the UI must let the user choose before retrying with
