@@ -2727,7 +2727,7 @@ impl LiteConnectGpuiApp {
                 let dir_ex = parent_dir.clone();
                 menu = menu.child(Self::ctx_menu_btn(
                     "sftp-ctx-extract",
-                    "icons/folder-up.svg",
+                    "icons/file-archive.svg",
                     "远端解压",
                     false,
                     cx.listener(move |this, _, _, cx| {

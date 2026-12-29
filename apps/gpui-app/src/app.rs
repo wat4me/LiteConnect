@@ -6207,7 +6207,7 @@ impl LiteConnectGpuiApp {
         if has_others {
             card = card.child(crate::ui::menu_item(
                 "ssh-tab-ctx-others",
-                "icons/trash.svg",
+                "icons/close.svg",
                 others_label,
                 true,
                 cx.listener(move |this, _, _, cx| {
@@ -6558,7 +6558,7 @@ impl LiteConnectGpuiApp {
         if can_down {
             card = card.child(crate::ui::menu_item(
                 "tool-ctx-down",
-                "icons/chevron-down.svg",
+                "icons/arrow-down.svg",
                 "下移",
                 false,
                 cx.listener(move |this, _, _, cx| {
@@ -7720,7 +7720,7 @@ impl LiteConnectGpuiApp {
         card = card
             .child(crate::ui::menu_item(
                 "term-ctx-paste",
-                "icons/file-text.svg",
+                "icons/paste.svg",
                 "粘贴",
                 false,
                 cx.listener(move |this, _, _, cx| {

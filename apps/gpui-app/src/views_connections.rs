@@ -2239,7 +2239,7 @@ impl LiteConnectGpuiApp {
                     }))
                     .child(
                         svg()
-                            .path("icons/link.svg")
+                            .path("icons/plug.svg")
                             .size(spx(13.5))
                             .text_color(icon_muted()),
                     ),
@@ -3014,7 +3014,7 @@ impl LiteConnectGpuiApp {
             ))
             .child(Self::conn_ctx_menu_btn(
                 "grp-ctx-down",
-                "icons/chevron-down.svg",
+                "icons/arrow-down.svg",
                 "下移",
                 false,
                 cx.listener(move |this, _, _, cx| {

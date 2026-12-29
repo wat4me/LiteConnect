@@ -1162,7 +1162,7 @@ impl LiteConnectGpuiApp {
                     ))
                     .child(menu_item(
                         "db-md-imp",
-                        "icons/upload.svg",
+                        "icons/download.svg",
                         "导入 SQL 脚本",
                         false,
                         cx.listener(move |this, _, _, cx| {
@@ -1173,7 +1173,7 @@ impl LiteConnectGpuiApp {
                     .child(menu_divider())
                     .child(menu_item(
                         "db-md-def",
-                        if is_def { "icons/pin-fill.svg" } else { "icons/pin.svg" },
+                        if is_def { "icons/star-fill.svg" } else { "icons/star.svg" },
                         if is_def { "取消默认查询库" } else { "设为默认查询库" },
                         false,
                         cx.listener(move |this, _, _, cx| {

@@ -1810,7 +1810,7 @@ impl LiteConnectGpuiApp {
                                         if thread.archived {
                                             "icons/refresh.svg"
                                         } else {
-                                            "icons/folder.svg"
+                                            "icons/archive.svg"
                                         },
                                         18.0,
                                         10.0,

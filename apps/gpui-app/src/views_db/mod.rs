@@ -2523,7 +2523,7 @@ impl LiteConnectGpuiApp {
             .child(crate::ui::menu_divider())
             .child(crate::ui::menu_item(
                 "db-tab-ctx-all",
-                "icons/trash.svg",
+                "icons/close.svg",
                 "关闭全部标签",
                 true,
                 cx.listener(move |this, _, _, cx| {
