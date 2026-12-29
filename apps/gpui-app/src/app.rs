@@ -222,29 +222,100 @@ pub(crate) struct PendingSftpOutDrag {
     pub(crate) click_toggle: Option<(SftpEntry, bool, Arc<Vec<SftpEntry>>)>,
 }
 
+/// Text selection in the AI chat. A selection can span several text blocks of one
+/// group (the Markdown blocks of one message); `order` sorts blocks top to bottom.
 #[derive(Debug, Clone)]
 pub(crate) struct AiTextSelection {
-    pub(crate) block_key: u64,
-    pub(crate) text: gpui::SharedString,
-    pub(crate) anchor: usize,
-    pub(crate) head: usize,
+    pub(crate) group: u64,
+    /// `(block order, byte index)` where the drag started.
+    pub(crate) anchor: (u64, usize),
+    /// `(block order, byte index)` of the current end.
+    pub(crate) head: (u64, usize),
     pub(crate) dragging: bool,
+    /// Text of every block in the group, captured when the selection started.
+    pub(crate) texts: std::collections::BTreeMap<u64, gpui::SharedString>,
 }
 
 impl AiTextSelection {
-    pub(crate) fn range(&self) -> Option<std::ops::Range<usize>> {
-        let len = self.text.len();
-        let a = self.anchor.min(len);
-        let b = self.head.min(len);
-        let (start, end) = if a <= b { (a, b) } else { (b, a) };
-        if start >= end || !self.text.is_char_boundary(start) || !self.text.is_char_boundary(end) {
+    fn ordered(&self) -> ((u64, usize), (u64, usize)) {
+        if self.anchor <= self.head {
+            (self.anchor, self.head)
+        } else {
+            (self.head, self.anchor)
+        }
+    }
+
+    /// Selected byte range inside block `order`, if any part of it is selected.
+    pub(crate) fn range_in(&self, order: u64) -> Option<std::ops::Range<usize>> {
+        let text = self.texts.get(&order)?;
+        let ((so, si), (eo, ei)) = self.ordered();
+        if order < so || order > eo {
+            return None;
+        }
+        let len = text.len();
+        let start = if order == so { si.min(len) } else { 0 };
+        let end = if order == eo { ei.min(len) } else { len };
+        if start >= end || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
             return None;
         }
         Some(start..end)
     }
 
-    pub(crate) fn selected_text(&self) -> Option<&str> {
-        self.range().map(|r| &self.text[r])
+    /// Selected text; blocks are joined with newlines.
+    pub(crate) fn selected_text(&self) -> Option<String> {
+        let ((so, _), (eo, _)) = self.ordered();
+        let parts: Vec<&str> = self
+            .texts
+            .range(so..=eo)
+            .filter_map(|(order, text)| self.range_in(*order).map(|r| &text[r]))
+            .collect();
+        (!parts.is_empty()).then(|| parts.join("\n"))
+    }
+}
+
+#[cfg(test)]
+mod ai_selection_tests {
+    use super::AiTextSelection;
+    use gpui::SharedString;
+
+    fn sel(anchor: (u64, usize), head: (u64, usize)) -> AiTextSelection {
+        AiTextSelection {
+            group: 1,
+            anchor,
+            head,
+            dragging: false,
+            texts: [
+                (10, SharedString::from("first line")),
+                (20, SharedString::from("second")),
+                (30, SharedString::from("third block")),
+            ]
+            .into_iter()
+            .collect(),
+        }
+    }
+
+    #[test]
+    fn selects_within_one_block() {
+        assert_eq!(
+            sel((10, 0), (10, 5)).selected_text().as_deref(),
+            Some("first")
+        );
+        assert_eq!(
+            sel((10, 5), (10, 0)).selected_text().as_deref(),
+            Some("first")
+        );
+        assert_eq!(sel((10, 3), (10, 3)).selected_text(), None);
+    }
+
+    #[test]
+    fn spans_blocks_in_either_direction() {
+        let s = sel((10, 6), (30, 5));
+        assert_eq!(s.selected_text().as_deref(), Some("line\nsecond\nthird"));
+        assert_eq!(s.range_in(20), Some(0..6));
+        let back = sel((30, 5), (10, 6));
+        assert_eq!(back.selected_text().as_deref(), Some("line\nsecond\nthird"));
+        assert_eq!(back.range_in(10), Some(6..10));
+        assert_eq!(back.range_in(30), Some(0..5));
     }
 }
 
@@ -765,6 +836,7 @@ impl LiteConnectGpuiApp {
             paste_confirm: None,
             update_available: None,
             ai: crate::ai_state::AiState {
+                sel_registry: std::cell::RefCell::new(HashMap::new()),
                 profile: ai_profile,
                 show_config: false,
                 reveal_key: false,
@@ -1737,7 +1809,7 @@ impl LiteConnectGpuiApp {
                     .as_ref()
                     .and_then(AiTextSelection::selected_text)
             {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(sel_text.to_owned()));
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(sel_text));
                 "已复制选中文本".clone_into(&mut self.status_line);
                 cx.notify();
                 return;

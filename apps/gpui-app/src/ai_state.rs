@@ -8,6 +8,8 @@ use std::collections::HashMap;
 // Independent UI flags, not a state machine.
 #[allow(clippy::struct_excessive_bools)]
 pub(crate) struct AiState {
+    /// Text of the selectable blocks rendered this frame, keyed by `(group, order)`.
+    pub(crate) sel_registry: std::cell::RefCell<HashMap<(u64, u64), gpui::SharedString>>,
     pub(crate) profile: AiProviderProfile,
     pub(crate) show_config: bool,
     pub(crate) reveal_key: bool,

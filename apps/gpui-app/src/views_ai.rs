@@ -1109,6 +1109,8 @@ impl LiteConnectGpuiApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let sidebar = self.render_ai_workspace_sidebar(cx);
+        // Rebuilt by the selectable text blocks rendered this frame.
+        self.ai.sel_registry.borrow_mut().clear();
         let header = self.render_ai_workspace_header(cx);
         let host_picker_card = self.ai.host_picker_open.then(|| {
             div()
@@ -2360,6 +2362,8 @@ impl LiteConnectGpuiApp {
                         .text_color(text_primary())
                         .child(self.render_selectable_styled_text(
                             user_key,
+                            user_key,
+                            0,
                             SharedString::from(msg.content.clone()),
                             Vec::new(),
                             cx,
@@ -2523,6 +2527,8 @@ impl LiteConnectGpuiApp {
                     .text_color(text_secondary())
                     .child(self.render_selectable_styled_text(
                         reason_key,
+                        reason_key,
+                        0,
                         SharedString::from(text.to_owned()),
                         Vec::new(),
                         cx,
@@ -2681,6 +2687,8 @@ impl LiteConnectGpuiApp {
                                     .text_color(text_secondary())
                                     .child(self.render_selectable_styled_text(
                                         step_reason_key,
+                                        step_reason_key,
+                                        0,
                                         SharedString::from(text.clone()),
                                         Vec::new(),
                                         cx,
@@ -3029,19 +3037,27 @@ impl LiteConnectGpuiApp {
             )
     }
 
+    /// Selectable text block. Blocks sharing `group` form one selection that can span
+    /// them; `order` sorts the blocks top to bottom.
     fn render_selectable_styled_text(
         &self,
         block_key: u64,
+        group: u64,
+        order: u64,
         text: SharedString,
         base_highlights: Vec<(Range<usize>, HighlightStyle)>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
+        self.ai
+            .sel_registry
+            .borrow_mut()
+            .insert((group, order), text.clone());
         let sel_range = self
             .ai
             .text_selection
             .as_ref()
-            .filter(|s| s.block_key == block_key)
-            .and_then(crate::app::AiTextSelection::range);
+            .filter(|s| s.group == group)
+            .and_then(|s| s.range_in(order));
         let sel_bg = gpui::Hsla::from(accent()).alpha(0.28);
         let merged = merge_selection_highlight(base_highlights, sel_range, sel_bg);
         let styled = StyledText::new(text.clone()).with_highlights(merged);
@@ -3070,12 +3086,21 @@ impl LiteConnectGpuiApp {
                     } else {
                         (ix, ix, true)
                     };
+                    let mut texts: std::collections::BTreeMap<u64, SharedString> = this
+                        .ai
+                        .sel_registry
+                        .borrow()
+                        .iter()
+                        .filter(|((g, _), _)| *g == group)
+                        .map(|((_, o), t)| (*o, t.clone()))
+                        .collect();
+                    texts.insert(order, text_down.clone());
                     this.ai.text_selection = Some(crate::app::AiTextSelection {
-                        block_key,
-                        text: text_down.clone(),
-                        anchor,
-                        head,
+                        group,
+                        anchor: (order, anchor),
+                        head: (order, head),
                         dragging,
+                        texts,
                     });
                     this.blur_inputs(window, cx);
                     this.focus_handle.focus(window, cx);
@@ -3086,7 +3111,7 @@ impl LiteConnectGpuiApp {
                 let Some(sel) = this.ai.text_selection.as_mut() else {
                     return;
                 };
-                if sel.block_key != block_key || !sel.dragging {
+                if sel.group != group || !sel.dragging {
                     return;
                 }
                 if !ev.dragging() {
@@ -3097,8 +3122,8 @@ impl LiteConnectGpuiApp {
                     Ok(i) | Err(i) => i,
                 };
                 let ix = clamp_char_boundary(&text_move, raw_ix);
-                if sel.head != ix {
-                    sel.head = ix;
+                if sel.head != (order, ix) {
+                    sel.head = (order, ix);
                     cx.notify();
                 }
             }))
@@ -3106,7 +3131,7 @@ impl LiteConnectGpuiApp {
                 gpui::MouseButton::Left,
                 cx.listener(move |this, _, _, _| {
                     if let Some(sel) = this.ai.text_selection.as_mut()
-                        && sel.block_key == block_key
+                        && sel.group == group
                     {
                         sel.dragging = false;
                     }
@@ -3116,7 +3141,7 @@ impl LiteConnectGpuiApp {
                 gpui::MouseButton::Left,
                 cx.listener(move |this, _, _, _| {
                     if let Some(sel) = this.ai.text_selection.as_mut()
-                        && sel.block_key == block_key
+                        && sel.group == group
                     {
                         sel.dragging = false;
                     }
@@ -3129,10 +3154,10 @@ impl LiteConnectGpuiApp {
                         .ai
                         .text_selection
                         .as_ref()
-                        .filter(|s| s.block_key == block_key)
+                        .filter(|s| s.group == group)
                         .and_then(crate::app::AiTextSelection::selected_text)
                     {
-                        cx.write_to_clipboard(ClipboardItem::new_string(sel_text.to_owned()));
+                        cx.write_to_clipboard(ClipboardItem::new_string(sel_text));
                         "已复制选中文本".clone_into(&mut this.status_line);
                         cx.stop_propagation();
                         cx.notify();
@@ -3154,6 +3179,8 @@ impl LiteConnectGpuiApp {
         let mut code_idx = 0usize;
         let line_h = px(base_size * 1.56);
 
+        // All blocks of one message form one selection group, so a drag can span them.
+        let md_group = ai_sel_key(msg_idx as u64, u64::MAX, 0);
         let cached = cached_rich_markdown(content);
         for (block_i, block) in cached.iter().enumerate() {
             match block {
@@ -3164,6 +3191,7 @@ impl LiteConnectGpuiApp {
                         _ => base_size,
                     };
                     let key = ai_sel_key(msg_idx as u64, block_i as u64, 10);
+                    let order = (block_i as u64) * 1_000_000;
                     col = col.child(
                         div()
                             .w_full()
@@ -3174,6 +3202,8 @@ impl LiteConnectGpuiApp {
                             .text_color(text_primary())
                             .child(self.render_selectable_styled_text(
                                 key,
+                                md_group,
+                                order,
                                 inline.plain.clone(),
                                 inline_md_highlights(inline),
                                 cx,
@@ -3202,6 +3232,7 @@ impl LiteConnectGpuiApp {
                         .border_color(border_subtle());
                     for (ci, cell) in headers.iter().enumerate() {
                         let key = ai_sel_key(msg_idx as u64, block_i as u64, 1000 + ci as u64);
+                        let order = (block_i as u64) * 1_000_000 + 1000 + ci as u64;
                         head_row = head_row.child(
                             div()
                                 .flex_1()
@@ -3213,6 +3244,8 @@ impl LiteConnectGpuiApp {
                                 .text_color(text_primary())
                                 .child(self.render_selectable_styled_text(
                                     key,
+                                    md_group,
+                                    order,
                                     cell.plain.clone(),
                                     inline_md_highlights(cell),
                                     cx,
@@ -3231,6 +3264,8 @@ impl LiteConnectGpuiApp {
                                 block_i as u64,
                                 2000 + (ri as u64) * 64 + ci as u64,
                             );
+                            let order =
+                                (block_i as u64) * 1_000_000 + 2000 + (ri as u64) * 64 + ci as u64;
                             r_div = r_div.child(
                                 div()
                                     .flex_1()
@@ -3241,6 +3276,8 @@ impl LiteConnectGpuiApp {
                                     .text_color(text_primary())
                                     .child(self.render_selectable_styled_text(
                                         key,
+                                        md_group,
+                                        order,
                                         cell.plain.clone(),
                                         inline_md_highlights(cell),
                                         cx,
@@ -3253,6 +3290,7 @@ impl LiteConnectGpuiApp {
                 }
                 CachedRichMdBlock::ListItem { marker, inline } => {
                     let key = ai_sel_key(msg_idx as u64, block_i as u64, 11);
+                    let order = (block_i as u64) * 1_000_000;
                     col = col.child(
                         div()
                             .flex()
@@ -3272,6 +3310,8 @@ impl LiteConnectGpuiApp {
                             .child(div().flex_1().min_w_0().text_color(text_primary()).child(
                                 self.render_selectable_styled_text(
                                     key,
+                                    md_group,
+                                    order,
                                     inline.plain.clone(),
                                     inline_md_highlights(inline),
                                     cx,
@@ -3281,6 +3321,7 @@ impl LiteConnectGpuiApp {
                 }
                 CachedRichMdBlock::Blockquote(inline) => {
                     let key = ai_sel_key(msg_idx as u64, block_i as u64, 12);
+                    let order = (block_i as u64) * 1_000_000;
                     col = col.child(
                         div()
                             .w_full()
@@ -3293,6 +3334,8 @@ impl LiteConnectGpuiApp {
                             .text_color(text_secondary())
                             .child(self.render_selectable_styled_text(
                                 key,
+                                md_group,
+                                order,
                                 inline.plain.clone(),
                                 inline_md_highlights(inline),
                                 cx,
@@ -3304,6 +3347,7 @@ impl LiteConnectGpuiApp {
                 }
                 CachedRichMdBlock::Paragraph(inline) => {
                     let key = ai_sel_key(msg_idx as u64, block_i as u64, 13);
+                    let order = (block_i as u64) * 1_000_000;
                     col = col.child(
                         div()
                             .w_full()
@@ -3312,6 +3356,8 @@ impl LiteConnectGpuiApp {
                             .text_color(text_primary())
                             .child(self.render_selectable_styled_text(
                                 key,
+                                md_group,
+                                order,
                                 inline.plain.clone(),
                                 inline_md_highlights(inline),
                                 cx,
@@ -5179,6 +5225,8 @@ impl LiteConnectGpuiApp {
 
     #[allow(clippy::too_many_lines)]
     pub(crate) fn render_ai_drawer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        // Rebuilt by the selectable text blocks rendered this frame.
+        self.ai.sel_registry.borrow_mut().clear();
         let header = self.render_ai_header(cx);
         let threads_card = self
             .ai
@@ -6234,8 +6282,11 @@ impl LiteConnectGpuiApp {
                     .text_size(spx(11.5))
                     .line_height(spx(17.5))
                     .text_color(text_primary())
+                    // Code blocks select on their own; they have a copy button for the whole block.
                     .child(self.render_selectable_styled_text(
                         ai_sel_key(msg_idx as u64, block_idx as u64, 99),
+                        ai_sel_key(msg_idx as u64, block_idx as u64, 99),
+                        0,
                         SharedString::from(code_display),
                         Vec::new(),
                         cx,
