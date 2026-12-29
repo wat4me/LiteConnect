@@ -29,7 +29,7 @@
    - 终端粘贴确认：Rust 没有这个功能，多行粘贴会直接执行。
    - SFTP 编辑器保存：Rust 截断原文件后原地写入（`crates/lc-ssh/src/sftp.rs:1092`），Electron 是先写临时文件再替换。上传遇到同名文件时直接覆盖，没有冲突处理。
    - 危险 SQL 检测（`crates/lc-db/src/sql_util.rs:386`）：漏判 `WITH … DELETE/UPDATE`，`--` 注释里的 WHERE 也会被当成真的 WHERE。
-   - 取消 DB 查询：只丢弃本地任务，不会向服务端发送 KILL/cancel，查询会继续在服务端执行。
+   - ~~取消 DB 查询~~：MySQL/PostgreSQL 取消或超时时会发送 `KILL QUERY` / `pg_cancel_backend`（`crates/lc-db/src/manager.rs`）。Oracle 仍只取消本地任务。
 3. **部分连接连不上。** Rust 不支持跳板机、SSH agent 和 keyboard-interactive（2FA）登录，也不能取消正在进行的连接。DB 的 SSH 隧道必须依赖应用里已经打开的 SSH 会话。
 4. **整块功能缺失。** 自动更新、保存的凭据、导入 SSH config、Shell 命令历史与补全、监控告警和后台监控、AI 定时任务与通知、上下文压缩、模型能力和别名解析，以及整库导出。
 5. **设置项大量缺失。** 设置类 89 个通道中有 41 个未实现。设置已统一由 `crates/lc-backend/src/settings.rs` 读写；监控间隔、自动重连次数、DB 查询超时/最大行数/分页大小的默认值和范围已与 Electron 对齐（原先写死或不一致）。
@@ -288,7 +288,7 @@ Rust 侧设置统一存于 SQLite 单例 `settings`（与 Electron `SINGLETONS.s
 |---|---|---|---|---|---|
 | db:assessSqlRisk | electron/ipc/registerDbHandlers.ts:469 | 词法评估危险 SQL（`shared/sqlRisk.ts`），返回 level none/high/uncertain + kinds | crates/lc-db/src/sql_util.rs:386 `is_dangerous_sql`；调用 apps/gpui-app/src/views_db/mod.rs:1302 | 有差异 | Rust 只返回 bool。规则差异：Rust 额外把 ALTER 算危险；不处理 `WITH … DELETE/UPDATE`（CTE 外层写语句无 WHERE 不报）；没有 uncertain（未闭合字符串/注释不提示）；语句内部注释不剥离（`-- where`、`#` 注释里的 WHERE 会被当成有 WHERE，漏报）；无 multi_statement 标记 |
 | db:cancelExport | electron/ipc/registerDbHandlers.ts:502 | 取消流式导出 | 无（crates/lc-db/src/manager.rs:914 `export_table_csv` 无取消令牌） | 未实现 | |
-| db:cancelQuery | electron/ipc/registerDbHandlers.ts:405 | 取消运行中查询（MySQL `KILL QUERY`、PG `pg_cancel_backend`、Oracle 驱动取消） | crates/lc-db/src/manager.rs:662；crates/lc-backend/src/docker_db.rs:455 | 部分 | Rust 只取消本地 future（CancellationToken + select），不向服务端发送 KILL/cancel，服务端语句可能继续执行；事务中取消会直接丢弃事务连接（manager.rs:652） |
+| db:cancelQuery | electron/ipc/registerDbHandlers.ts:405 | 取消运行中查询（MySQL `KILL QUERY`、PG `pg_cancel_backend`、Oracle 驱动取消） | crates/lc-db/src/manager.rs `query` / `ServerQuery` | 部分 | MySQL 发送 `KILL QUERY <连接id>`、PG 发送 `pg_cancel_backend(pid)`，超时同样处理；随后最多等 3 秒让语句返回，连接保持干净。事务内取消会关闭该事务连接（不再放回连接池）。Oracle 仍只取消本地任务 |
 | db:cancelSqlScript | electron/ipc/registerDbHandlers.ts:162 | 取消 SQL 脚本导入任务 | crates/lc-backend/src/docker_db.rs:786；crates/lc-db/src/manager.rs:797 | 已实现 | 语句间及执行中 select 取消；同样为客户端侧取消。Oracle 取消时回滚 |
 | db:clearQueryHistory | electron/ipc/registerDbHandlers.ts:556 | 清空查询历史（可按 connectionId） | apps/gpui-app/src/views_db/query_tab.rs:1003 → crates/lc-backend/src/store.rs:2028 | 部分 | 只能全部清空，无按连接清空；写入位置与 Electron 不同（见 listQueryHistory） |
 | db:commitTransaction | electron/ipc/registerDbHandlers.ts:444 | 提交 clientKey 对应事务 | crates/lc-db/src/manager.rs:324；crates/lc-backend/src/docker_db.rs:485 | 已实现 | 以 tab_id 作为 tx_id；三引擎均支持；不返回 DbTransactionState，改为 UiEvent::DbTxChanged |

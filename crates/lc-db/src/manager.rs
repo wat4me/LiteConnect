@@ -36,6 +36,39 @@ enum EnginePool {
     Oracle(Arc<oracledb::Pool>),
 }
 
+/// A running statement that can be stopped from another connection.
+enum ServerQuery {
+    Mysql { pool: MySqlPool, id: u64 },
+    Postgres { pool: PgPool, pid: i32 },
+}
+
+impl ServerQuery {
+    async fn cancel(self) -> LcResult<()> {
+        match self {
+            Self::Mysql { pool, id } => mysql::cancel_backend(&pool, id).await,
+            Self::Postgres { pool, pid } => postgres::cancel_backend(&pool, pid).await,
+        }
+    }
+}
+enum Stopped {
+    Cancelled,
+    TimedOut,
+}
+
+/// Stops a cancelled or timed-out statement on the server, then gives it a moment to
+/// return so its connection is left in a clean state.
+async fn stop_on_server<F: std::future::Future + Unpin>(handle: Option<ServerQuery>, fut: &mut F) {
+    let Some(handle) = handle else {
+        return;
+    };
+    match tokio::time::timeout(Duration::from_secs(5), handle.cancel()).await {
+        Ok(Ok(())) => {
+            let _ = tokio::time::timeout(Duration::from_secs(3), fut).await;
+        }
+        Ok(Err(err)) => tracing::warn!("server-side query cancel failed: {err}"),
+        Err(_) => tracing::warn!("server-side query cancel timed out"),
+    }
+}
 struct DbSessionRecord {
     info: DbSessionInfo,
     config: DbConnectionConfig,
@@ -584,76 +617,69 @@ impl DatabaseManager {
             guard.insert(query_id.clone(), cancel.clone());
         }
 
+        // Upper bound matches the 600s maximum of the `dbDefaultQueryTimeoutSec` setting.
         let timeout =
-            Duration::from_millis(options.timeout_ms.unwrap_or(30_000).clamp(1_000, 300_000));
+            Duration::from_millis(options.timeout_ms.unwrap_or(30_000).clamp(1_000, 600_000));
         let active_tx_id = options
             .tx_id
             .as_deref()
             .filter(|s| !s.is_empty())
             .map(str::to_owned);
-        let fut = async {
-            if let Some(ref tx_id) = active_tx_id {
-                let tx_arc = {
-                    let map = self.tx_conns.lock().await;
-                    match map.get(tx_id) {
-                        Some((stored_sid, arc)) if stored_sid == session_id => Arc::clone(arc),
-                        _ => {
-                            return Err(LcError::InvalidInput("事务会话已失效或已结束".to_owned()));
-                        }
-                    }
-                };
-                let mut tx_conn = tx_arc.lock().await;
-                return match &mut *tx_conn {
-                    TxConn::Mysql(conn) => mysql::execute_query_on_conn(conn, sql, options).await,
-                    TxConn::Postgres(conn) => {
-                        postgres::execute_query_on_conn(conn, sql, options).await
-                    }
-                    TxConn::Oracle(conn) => {
-                        oracle::execute_query_on_conn(Arc::clone(conn), sql, options, false).await
-                    }
-                };
-            }
-            match &record.pool {
-                EnginePool::Mysql(pool) => mysql::execute_query(pool, sql, options).await,
-                EnginePool::Postgres { .. } => {
-                    let pool = Self::pg_pool_for_db(&record, options.database.as_deref()).await?;
-                    postgres::execute_query(&pool, sql, options).await
-                }
-                EnginePool::Oracle(pool) => oracle::execute_query(pool, sql, options).await,
-            }
-        };
+        // Set once the query holds a connection, so cancel/timeout can stop it on the server too.
+        let server_query: Mutex<Option<ServerQuery>> = Mutex::new(None);
+        let mut fut = Box::pin(self.execute_on_session(
+            &record,
+            session_id,
+            sql,
+            options,
+            active_tx_id.as_deref(),
+            &server_query,
+        ));
 
+        let finished = tokio::select! {
+            () = cancel.cancelled() => Err(Stopped::Cancelled),
+            () = tokio::time::sleep(timeout) => Err(Stopped::TimedOut),
+            res = &mut fut => Ok(res),
+        };
         let mut drop_tainted_tx = false;
-        let outcome = tokio::select! {
-            () = cancel.cancelled() => {
+        let outcome = match finished {
+            Ok(Ok(result)) => DbQueryReply::Ok { ok: true, result },
+            Ok(Err(err)) => DbQueryReply::Err {
+                ok: false,
+                error: DbErrorPayload::query_error(err.to_string()),
+            },
+            Err(stopped) => {
                 drop_tainted_tx = true;
-                DbQueryReply::Err {
-                    ok: false,
-                    error: DbErrorPayload::cancelled(),
-                }
-            }
-            timed = tokio::time::timeout(timeout, fut) => {
-                match timed {
-                    Ok(Ok(result)) => DbQueryReply::Ok { ok: true, result },
-                    Ok(Err(err)) => DbQueryReply::Err {
+                let handle = server_query.lock().ok().and_then(|mut slot| slot.take());
+                stop_on_server(handle, &mut fut).await;
+
+                match stopped {
+                    Stopped::Cancelled => DbQueryReply::Err {
                         ok: false,
-                        error: DbErrorPayload::query_error(err.to_string()),
+                        error: DbErrorPayload::cancelled(),
                     },
-                    Err(_) => {
-                        drop_tainted_tx = true;
-                        DbQueryReply::Err {
-                            ok: false,
-                            error: DbErrorPayload::query_error(format!(
-                                "Query timed out after {}s",
-                                timeout.as_secs()
-                            )),
-                        }
-                    }
+                    Stopped::TimedOut => DbQueryReply::Err {
+                        ok: false,
+                        error: DbErrorPayload::query_error(format!(
+                            "Query timed out after {}s",
+                            timeout.as_secs()
+                        )),
+                    },
                 }
             }
         };
-        if drop_tainted_tx && let Some(ref tx_id) = active_tx_id {
-            let _ = self.tx_conns.lock().await.remove(tx_id);
+        drop(fut);
+        if drop_tainted_tx
+            && let Some(ref tx_id) = active_tx_id
+            && let Some((_, tx_arc)) = self.tx_conns.lock().await.remove(tx_id)
+            && let Ok(tx_conn) = Arc::try_unwrap(tx_arc)
+        {
+            // Close the connection rather than returning it to the pool inside an open transaction.
+            match tx_conn.into_inner() {
+                TxConn::Mysql(conn) => drop(conn.detach()),
+                TxConn::Postgres(conn) => drop(conn.detach()),
+                TxConn::Oracle(_) => {}
+            }
         }
 
         if let Ok(mut guard) = self.active_queries.lock() {
@@ -662,6 +688,93 @@ impl DatabaseManager {
         outcome
     }
 
+    /// Runs one query on the session (or its open transaction), recording the server
+    /// handle in `server_query` as soon as a connection is held.
+    async fn execute_on_session(
+        &self,
+        record: &DbSessionRecord,
+        session_id: &str,
+        sql: &str,
+        options: &DbQueryOptions,
+        active_tx_id: Option<&str>,
+        server_query: &Mutex<Option<ServerQuery>>,
+    ) -> LcResult<crate::types::DbQueryResult> {
+        let remember = |handle: Option<ServerQuery>| {
+            if let (Some(h), Ok(mut slot)) = (handle, server_query.lock()) {
+                *slot = Some(h);
+            }
+        };
+        if let Some(tx_id) = active_tx_id {
+            let tx_arc = {
+                let map = self.tx_conns.lock().await;
+                match map.get(tx_id) {
+                    Some((stored_sid, arc)) if stored_sid == session_id => Arc::clone(arc),
+                    _ => {
+                        return Err(LcError::InvalidInput("事务会话已失效或已结束".to_owned()));
+                    }
+                }
+            };
+            let mut tx_conn = tx_arc.lock().await;
+            return match &mut *tx_conn {
+                TxConn::Mysql(conn) => {
+                    if let EnginePool::Mysql(pool) = &record.pool {
+                        remember(
+                            mysql::backend_id(conn)
+                                .await
+                                .ok()
+                                .map(|id| ServerQuery::Mysql {
+                                    pool: pool.clone(),
+                                    id,
+                                }),
+                        );
+                    }
+                    mysql::execute_query_on_conn(conn, sql, options).await
+                }
+                TxConn::Postgres(conn) => {
+                    if let EnginePool::Postgres { default_pool, .. } = &record.pool {
+                        remember(postgres::backend_id(conn).await.ok().map(|pid| {
+                            ServerQuery::Postgres {
+                                pool: default_pool.clone(),
+                                pid,
+                            }
+                        }));
+                    }
+                    postgres::execute_query_on_conn(conn, sql, options).await
+                }
+                TxConn::Oracle(conn) => {
+                    oracle::execute_query_on_conn(Arc::clone(conn), sql, options, false).await
+                }
+            };
+        }
+        match &record.pool {
+            EnginePool::Mysql(pool) => {
+                let mut conn = mysql::acquire(pool).await?;
+                remember(
+                    mysql::backend_id(&mut conn)
+                        .await
+                        .ok()
+                        .map(|id| ServerQuery::Mysql {
+                            pool: pool.clone(),
+                            id,
+                        }),
+                );
+                mysql::execute_query_on_conn(&mut conn, sql, options).await
+            }
+            EnginePool::Postgres { .. } => {
+                let pool = Self::pg_pool_for_db(record, options.database.as_deref()).await?;
+                let mut conn = postgres::acquire(&pool).await?;
+                remember(postgres::backend_id(&mut conn).await.ok().map(|pid| {
+                    ServerQuery::Postgres {
+                        pool: pool.clone(),
+                        pid,
+                    }
+                }));
+                postgres::execute_query_on_conn(&mut conn, sql, options).await
+            }
+            // Oracle statements are not cancelled on the server yet; see docs/parity/ipc.md.
+            EnginePool::Oracle(pool) => oracle::execute_query(pool, sql, options).await,
+        }
+    }
     pub fn cancel_query(&self, query_id: &str) -> DbCancelResult {
         if let Ok(guard) = self.active_queries.lock()
             && let Some(token) = guard.get(query_id)

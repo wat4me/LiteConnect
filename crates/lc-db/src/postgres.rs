@@ -313,6 +313,28 @@ pub async fn execute_query_on_conn(
     }
 }
 
+pub async fn acquire(pool: &PgPool) -> LcResult<sqlx::pool::PoolConnection<sqlx::Postgres>> {
+    pool.acquire().await.map_err(map_sqlx_err)
+}
+
+/// Backend process id of `conn`, used to cancel its running statement from another connection.
+pub async fn backend_id(conn: &mut PgConnection) -> LcResult<i32> {
+    sqlx::query_scalar::<_, i32>("SELECT pg_backend_pid()")
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(map_sqlx_err)
+}
+
+/// Asks the server to cancel the statement running in backend `pid` (`pg_cancel_backend`).
+pub async fn cancel_backend(pool: &PgPool, pid: i32) -> LcResult<()> {
+    sqlx::query("SELECT pg_cancel_backend($1)")
+        .bind(pid)
+        .execute(pool)
+        .await
+        .map_err(map_sqlx_err)?;
+    Ok(())
+}
+
 pub async fn execute_query(
     pool: &PgPool,
     sql: &str,

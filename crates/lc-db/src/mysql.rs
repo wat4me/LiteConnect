@@ -307,6 +307,27 @@ pub async fn execute_query_on_conn(
     }
 }
 
+pub async fn acquire(pool: &MySqlPool) -> LcResult<sqlx::pool::PoolConnection<sqlx::MySql>> {
+    pool.acquire().await.map_err(map_sqlx_err)
+}
+
+/// Server thread id of `conn`, used to cancel its running statement from another connection.
+pub async fn backend_id(conn: &mut MySqlConnection) -> LcResult<u64> {
+    sqlx::query_scalar::<_, u64>("SELECT CONNECTION_ID()")
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(map_sqlx_err)
+}
+
+/// Stops the statement running on server thread `id` (`KILL QUERY`); the connection stays open.
+pub async fn cancel_backend(pool: &MySqlPool, id: u64) -> LcResult<()> {
+    sqlx::query(&format!("KILL QUERY {id}"))
+        .execute(pool)
+        .await
+        .map_err(map_sqlx_err)?;
+    Ok(())
+}
+
 pub async fn execute_query(
     pool: &MySqlPool,
     sql: &str,
