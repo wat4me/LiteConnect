@@ -1,18 +1,40 @@
-# Builds the Windows release package in two phases so CI can sign between them.
+# Builds the Windows release in phases so CI can sign between them.
 #
-#   pwsh scripts/package-windows.ps1 -Stage   # release build + staging folder
+#   pwsh scripts/package-windows.ps1 -Stage       # release build + staging folder
 #   (optional: sign dist/stage/LiteConnect.exe)
-#   pwsh scripts/package-windows.ps1 -Pack    # zip + SHA-256 checksum
+#   pwsh scripts/package-windows.ps1 -Pack        # portable zip + SHA-256 checksum
+#   pwsh scripts/package-windows.ps1 -Installer   # NSIS installer (needs makensis)
+#   (optional: sign dist/LiteConnect-Setup-<version>.exe)
+#   pwsh scripts/package-windows.ps1 -UpdateInfo  # latest.yml for electron-updater
 #
-# Without a switch both phases run. Set WINDOWS_SIGNING_MODE=store together with
+# Without a switch every phase runs. Set WINDOWS_SIGNING_MODE=store together with
 # WINDOWS_CERT_THUMBPRINT to sign locally with a certificate from the Windows store.
-param([switch]$Stage, [switch]$Pack)
+# -TestGuid builds a test installer (own GUID, no process handling, own shortcut name)
+# for scripts/test-installer.ps1; it never touches a real install.
+param(
+    [switch]$Stage,
+    [switch]$Pack,
+    [switch]$Installer,
+    [switch]$UpdateInfo,
+    [string]$TestGuid = '',
+    [string]$InstallerName = ''
+)
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
 Set-Location $Root
-if (-not $Stage -and -not $Pack) { $Stage = $true; $Pack = $true }
+if (-not ($Stage -or $Pack -or $Installer -or $UpdateInfo)) {
+    $Stage = $true; $Pack = $true; $Installer = $true; $UpdateInfo = $true
+}
 
-$meta = cargo metadata --format-version 1 --no-deps | ConvertFrom-Json
+# Local signing with a certificate from the Windows certificate store.
+function Sign-WithStoreCert([string]$path) {
+    if (-not $env:WINDOWS_CERT_THUMBPRINT) { throw 'WINDOWS_CERT_THUMBPRINT is required for store signing' }
+    $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
+        Sort-Object FullName -Descending | Select-Object -First 1
+    if (-not $signtool) { throw 'signtool.exe not found (install the Windows SDK)' }
+    & $signtool.FullName sign /sha1 $env:WINDOWS_CERT_THUMBPRINT /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $path
+    if ($LASTEXITCODE -ne 0) { throw "signtool failed for $path" }
+}$meta = cargo metadata --format-version 1 --no-deps | ConvertFrom-Json
 $version = ($meta.packages | Where-Object name -eq 'liteconnect-gpui').version
 $dist = Join-Path $Root 'dist'
 $stageDir = Join-Path $dist 'stage'
@@ -34,14 +56,7 @@ if ($Stage) {
     Copy-Item (Join-Path $Root 'LICENSE') $stageDir
     Copy-Item (Join-Path $Root 'third-party\VcXsrv-NOTICE.txt') $stageDir
 
-    if ($env:WINDOWS_SIGNING_MODE -eq 'store') {
-        if (-not $env:WINDOWS_CERT_THUMBPRINT) { throw 'WINDOWS_CERT_THUMBPRINT is required for store signing' }
-        $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
-            Sort-Object FullName -Descending | Select-Object -First 1
-        if (-not $signtool) { throw 'signtool.exe not found (install the Windows SDK)' }
-        & $signtool.FullName sign /sha1 $env:WINDOWS_CERT_THUMBPRINT /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 (Join-Path $stageDir 'LiteConnect.exe')
-        if ($LASTEXITCODE -ne 0) { throw 'signtool failed' }
-    }
+    if ($env:WINDOWS_SIGNING_MODE -eq 'store') { Sign-WithStoreCert (Join-Path $stageDir 'LiteConnect.exe') }
     Write-Host "staged $name in $stageDir"
 }
 
@@ -66,4 +81,66 @@ if ($Pack) {
     $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
     Set-Content -Path "$zip.sha256" -Value "$hash  $name.zip" -NoNewline -Encoding ascii
     Write-Host "packed $zip ($hash)"
+}
+
+$setupName = if ($InstallerName) { $InstallerName } else { "LiteConnect-Setup-$version.exe" }
+$setup = Join-Path $dist $setupName
+
+function Find-MakeNsis {
+    $candidates = @(
+        $env:MAKENSIS,
+        (Get-Command makensis -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -First 1),
+        "${env:ProgramFiles(x86)}\NSIS\makensis.exe",
+        "$env:ProgramFiles\NSIS\makensis.exe",
+        "$env:LOCALAPPDATA\electron-builder\Cache\nsis\nsis-3.0.4.1\Bin\makensis.exe"
+    )
+    foreach ($c in $candidates) { if ($c -and (Test-Path $c)) { return $c } }
+    throw 'makensis not found: install NSIS 3 or set MAKENSIS'
+}
+
+if ($Installer) {
+    if (-not (Test-Path (Join-Path $stageDir 'LiteConnect.exe'))) { throw 'run -Stage first' }
+    $makensis = Find-MakeNsis
+    $quad = (($version -split '[-+]')[0] + '.0')
+    $nsi = Join-Path $Root 'packaging\windows\LiteConnect.nsi'
+    $defines = @(
+        "/DVERSION=$version",
+        "/DVERSION_QUAD=$quad",
+        "/DSTAGE_DIR=$stageDir",
+        "/DOUTFILE=$setup",
+        "/DICON=$(Join-Path $Root 'apps\gpui-app\assets\LiteConnect.ico')"
+    )
+    if ($TestGuid) { $defines += "/DAPP_GUID=$TestGuid"; $defines += '/DTEST_MODE' }
+    if (Test-Path $setup) { Remove-Item -Force $setup }
+    & $makensis /V2 /INPUTCHARSET UTF8 @defines $nsi
+    if ($LASTEXITCODE -ne 0) { throw "makensis failed ($LASTEXITCODE)" }
+    if ($env:WINDOWS_SIGNING_MODE -eq 'store' -and -not $TestGuid) { Sign-WithStoreCert $setup }
+    Write-Host "built $setup"
+}
+
+if ($UpdateInfo) {
+    if (-not (Test-Path $setup)) { throw 'run -Installer first' }
+    if ($env:WINDOWS_SIGNING_MODE -and $env:WINDOWS_SIGNING_MODE -ne 'off') {
+        $sig = Get-AuthenticodeSignature -LiteralPath $setup
+        if ($sig.Status -ne 'Valid') { throw "$setupName signature is $($sig.Status)" }
+    }
+    # electron-updater (Electron 1.0.x) reads this to offer the installer as an update.
+    $bytes = [IO.File]::ReadAllBytes($setup)
+    $sha512 = [Convert]::ToBase64String([Security.Cryptography.SHA512]::HashData($bytes))
+    $size = $bytes.Length
+    $date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'")
+    $yml = @(
+        "version: $version",
+        'files:',
+        "  - url: $setupName",
+        "    sha512: $sha512",
+        "    size: $size",
+        "path: $setupName",
+        "sha512: $sha512",
+        "releaseDate: '$date'"
+    ) -join "`n"
+    Set-Content -Path (Join-Path $dist 'latest.yml') -Value ($yml + "`n") -NoNewline -Encoding utf8NoBOM
+    $hash = (Get-FileHash -Algorithm SHA256 $setup).Hash.ToLowerInvariant()
+    Set-Content -Path "$setup.sha256" -Value "$hash  $setupName" -NoNewline -Encoding ascii
+    Write-Host "wrote latest.yml for $setupName ($size bytes)"
 }

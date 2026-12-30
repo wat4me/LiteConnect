@@ -73,12 +73,50 @@ jobs:
           WINDOWS_SIGNING_MODE: ${{ vars.WINDOWS_SIGNING_MODE }}
           WINDOWS_PUBLISHER_NAME: ${{ vars.WINDOWS_PUBLISHER_NAME }}
 
+      - name: Install NSIS
+        run: |
+          if (-not (Get-Command makensis -ErrorAction SilentlyContinue) -and
+              -not (Test-Path "${env:ProgramFiles(x86)}\NSIS\makensis.exe")) {
+            choco install nsis -y --no-progress
+          }
+
+      - name: Build installer
+        run: ./scripts/package-windows.ps1 -Installer
+
+      - name: Test installer
+        run: ./scripts/test-installer.ps1
+
+      - name: Sign installer with Azure Artifact Signing
+        if: vars.WINDOWS_SIGNING_MODE == 'azure'
+        uses: azure/artifact-signing-action@v2
+        with:
+          azure-tenant-id: ${{ vars.WINDOWS_AZURE_TENANT_ID }}
+          azure-client-id: ${{ vars.WINDOWS_AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.WINDOWS_AZURE_CLIENT_SECRET }}
+          endpoint: ${{ vars.WINDOWS_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.WINDOWS_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.WINDOWS_SIGNING_PROFILE }}
+          files-folder: ${{ github.workspace }}\dist
+          files-folder-filter: exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      # After signing: electron-updater checks the sha512 of the final file.
+      - name: Update metadata (latest.yml)
+        run: ./scripts/package-windows.ps1 -UpdateInfo
+        env:
+          WINDOWS_SIGNING_MODE: ${{ vars.WINDOWS_SIGNING_MODE }}
+
       - uses: actions/upload-artifact@v4
         with:
           name: LiteConnect-windows
           path: |
             dist/*.zip
             dist/*.zip.sha256
+            dist/LiteConnect-Setup-*.exe
+            dist/LiteConnect-Setup-*.exe.sha256
+            dist/latest.yml
           if-no-files-found: error
 
   release:
@@ -95,11 +133,17 @@ jobs:
           path: dist
       # Published only after the package is built, signed (if configured) and verified,
       # so the in-app update check never sees a half-finished release.
+      # Always a pre-release first: neither the Rust update check nor electron-updater in
+      # Electron 1.0.x sees pre-releases. Promote it after testing (docs/windows-release.md).
       - name: Publish
         uses: softprops/action-gh-release@v2
         with:
           body_path: docs/releases/${{ github.ref_name }}.md
+          prerelease: true
           fail_on_unmatched_files: true
           files: |
             dist/*.zip
             dist/*.zip.sha256
+            dist/LiteConnect-Setup-*.exe
+            dist/LiteConnect-Setup-*.exe.sha256
+            dist/latest.yml
