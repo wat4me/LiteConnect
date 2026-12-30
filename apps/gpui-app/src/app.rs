@@ -339,6 +339,8 @@ pub(crate) struct ConnectionModal {
 }
 
 #[allow(clippy::struct_excessive_bools)]
+const DOCKER_LOG_MAX_LINES: usize = 5000;
+
 fn compile_highlight_rules(prefs: &AppPreferences) -> crate::terminal_highlight::HighlightRules {
     if prefs.terminal_highlight_enabled {
         crate::terminal_highlight::HighlightRules::compile(&prefs.terminal_highlight_rules)
@@ -800,6 +802,10 @@ impl LiteConnectGpuiApp {
                 overview_scroll: gpui::ScrollHandle::new(),
                 inspect_scroll: gpui::ScrollHandle::new(),
                 search_query: String::new(),
+                log_filter: String::new(),
+                log_level: crate::docker_state::DockerLogLevel::All,
+                logs_seen: std::cell::Cell::new(0),
+                logs_pinned: std::cell::Cell::new(true),
             },
             term: crate::term_state::TermUiState {
                 context_menu: None,
@@ -1231,6 +1237,8 @@ impl LiteConnectGpuiApp {
                         stream_id,
                         lines: Vec::new(),
                     });
+                    self.docker.logs_pinned.set(true);
+                    self.docker.logs_seen.set(0);
                 }
             }
             UiEvent::DockerLogEvent { session_id, event } => {
@@ -1247,8 +1255,9 @@ impl LiteConnectGpuiApp {
                     for e in entries {
                         pane.lines.push(e.text);
                     }
-                    if pane.lines.len() > 800 {
-                        let drop_n = pane.lines.len() - 800;
+                    // Keeps the largest tail choice (1000) plus room to follow.
+                    if pane.lines.len() > DOCKER_LOG_MAX_LINES {
+                        let drop_n = pane.lines.len() - DOCKER_LOG_MAX_LINES;
                         pane.lines.drain(..drop_n);
                     }
                 }

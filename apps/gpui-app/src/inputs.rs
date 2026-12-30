@@ -14,6 +14,7 @@ pub(crate) enum InputId {
     JumpSearch,
     TermSearch,
     DockerSearch,
+    DockerLogFilter,
     ModalName,
     ModalHost,
     ModalPort,
@@ -122,6 +123,14 @@ pub(crate) fn init_inputs(
             TextInput::new(cx, "搜索终端输出…")
                 .with_compact(true)
                 .with_monospace(true)
+        }),
+    );
+    reg(
+        InputId::DockerLogFilter,
+        cx.new(|cx| {
+            TextInput::new(cx, "过滤日志…")
+                .with_icon("icons/search.svg")
+                .with_compact(true)
         }),
     );
     reg(
@@ -509,6 +518,10 @@ fn on_input_event(
                 InputId::TermSearch => {
                     app.term.search_query.clone_from(val);
                     app.clear_term_matches();
+                }
+                InputId::DockerLogFilter => {
+                    app.docker.log_filter.clone_from(val);
+                    app.docker.logs_pinned.set(true);
                 }
                 InputId::DockerSearch => {
                     app.docker.search_query.clone_from(val);

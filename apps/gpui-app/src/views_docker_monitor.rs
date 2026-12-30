@@ -1225,138 +1225,249 @@ impl LiteConnectGpuiApp {
         container_id: &str,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
+        use crate::docker_state::{DockerLogLevel, LineLevel, line_level};
         let sess = &self.sessions[idx];
         let sid_logs = sess.session_id.clone();
         let cur_tail = sess.docker_log_tail;
         let follow = sess.docker_log_follow;
-        let line_count = sess
+        let lines: &[String] = sess
             .docker_logs
             .as_ref()
             .filter(|p| p.container_id == container_id)
-            .map_or(0, |p| p.lines.len());
+            .map_or(&[], |p| p.lines.as_slice());
+        let total = lines.len();
+
+        // Lines that pass the text filter and level filter, as indices into `lines`.
+        let needle = self.docker.log_filter.trim().to_ascii_lowercase();
+        let level = self.docker.log_level;
+        let filtering = !needle.is_empty() || level != DockerLogLevel::All;
+        let visible: std::rc::Rc<Vec<usize>> = std::rc::Rc::new(if filtering {
+            lines
+                .iter()
+                .enumerate()
+                .filter(|(_, l)| match level {
+                    DockerLogLevel::All => true,
+                    DockerLogLevel::Warn => line_level(l) >= LineLevel::Warn,
+                    DockerLogLevel::Error => line_level(l) == LineLevel::Error,
+                })
+                .filter(|(_, l)| needle.is_empty() || l.to_ascii_lowercase().contains(&needle))
+                .map(|(i, _)| i)
+                .collect()
+        } else {
+            (0..total).collect()
+        });
+        let line_count = visible.len();
+
+        // Stick to the newest line until the user scrolls away; then count new lines.
+        let handle = &self.docker.logs_scroll;
+        let at_end = handle.is_scrolled_to_end().unwrap_or(true);
+        let seen = self.docker.logs_seen.get();
+        if self.docker.logs_pinned.get() {
+            if line_count != seen {
+                handle.scroll_to_bottom();
+                self.docker.logs_seen.set(line_count);
+            } else if !at_end {
+                self.docker.logs_pinned.set(false);
+            }
+        } else if at_end {
+            self.docker.logs_pinned.set(true);
+            self.docker.logs_seen.set(line_count);
+        }
+        let pinned = self.docker.logs_pinned.get();
+        let unseen = line_count.saturating_sub(self.docker.logs_seen.get());
+
         let cid_copy = container_id.to_owned();
         let cid_list = container_id.to_owned();
         let sid_copy = sid_logs.clone();
+        let visible_copy = visible.clone();
+
+        let chip = |id: SharedString, label: String, active: bool| {
+            div()
+                .id(id)
+                .px(spx(6.0))
+                .py(px(2.0))
+                .rounded(spx(4.0))
+                .cursor_pointer()
+                .text_size(spx(10.5))
+                .when(active, |d| {
+                    d.bg(bg_active_pill()).text_color(text_primary())
+                })
+                .when(!active, |d| {
+                    d.text_color(text_secondary())
+                        .hover(|s| s.bg(bg_hover()).text_color(text_primary()))
+                })
+                .child(label)
+        };
 
         let mut tail_group = div().flex().items_center().gap(spx(3.0));
         for tail_opt in [100u32, 200, 500, 1000] {
-            let active = cur_tail == tail_opt;
             tail_group = tail_group.child(
-                div()
-                    .id(SharedString::from(format!("docker-tail-{tail_opt}")))
-                    .px(spx(6.0))
-                    .py(px(2.0))
-                    .rounded(spx(4.0))
-                    .cursor_pointer()
-                    .text_size(spx(10.5))
-                    .when(active, |d| {
-                        d.bg(bg_active_pill()).text_color(text_primary())
-                    })
-                    .when(!active, |d| {
-                        d.text_color(text_secondary())
-                            .hover(|s| s.bg(bg_hover()).text_color(text_primary()))
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(s) = this.sessions.get_mut(idx) {
-                            s.docker_log_tail = tail_opt;
-                        }
-                        this.restart_docker_logs_for_selected(idx);
-                        cx.notify();
-                    }))
-                    .child(format!("{tail_opt} 行")),
+                chip(
+                    SharedString::from(format!("docker-tail-{tail_opt}")),
+                    format!("{tail_opt} 行"),
+                    cur_tail == tail_opt,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(s) = this.sessions.get_mut(idx) {
+                        s.docker_log_tail = tail_opt;
+                    }
+                    this.docker.logs_pinned.set(true);
+                    this.restart_docker_logs_for_selected(idx);
+                    cx.notify();
+                })),
             );
         }
 
+        let mut level_group = div().flex().items_center().gap(spx(3.0));
+        for (lv, label) in [
+            (DockerLogLevel::All, "全部"),
+            (DockerLogLevel::Warn, "警告及以上"),
+            (DockerLogLevel::Error, "仅错误"),
+        ] {
+            level_group = level_group.child(
+                chip(
+                    SharedString::from(format!("docker-level-{label}")),
+                    label.to_owned(),
+                    level == lv,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.docker.log_level = lv;
+                    this.docker.logs_pinned.set(true);
+                    cx.notify();
+                })),
+            );
+        }
+
+        let small_btn = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .px(spx(7.0))
+                .py(px(2.0))
+                .rounded(spx(4.0))
+                .bg(bg_tertiary())
+                .hover(|s| s.bg(bg_hover()))
+                .cursor_pointer()
+                .text_size(spx(10.5))
+                .text_color(text_secondary())
+                .child(label)
+        };
+
         let toolbar = div()
             .flex()
-            .items_center()
-            .justify_between()
+            .flex_col()
+            .gap(spx(6.0))
             .px(spx(12.0))
             .py(spx(6.0))
             .flex_shrink_0()
             .bg(bg_panel())
             .border_b_1()
             .border_color(border_subtle())
-            .child(tail_group)
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(spx(6.0))
+                    .justify_between()
+                    .child(tail_group)
                     .child(
                         div()
-                            .id("docker-log-follow")
-                            .px(spx(7.0))
-                            .py(px(2.0))
-                            .rounded(spx(4.0))
-                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .gap(spx(6.0))
+                            .child(
+                                div()
+                                    .id("docker-log-follow")
+                                    .px(spx(7.0))
+                                    .py(px(2.0))
+                                    .rounded(spx(4.0))
+                                    .cursor_pointer()
+                                    .text_size(spx(10.5))
+                                    .when(follow, |d| {
+                                        d.bg(Hsla::from(accent()).alpha(0.18)).text_color(accent())
+                                    })
+                                    .when(!follow, |d| {
+                                        d.bg(bg_tertiary()).text_color(text_secondary())
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(s) = this.sessions.get_mut(idx) {
+                                            s.docker_log_follow = !s.docker_log_follow;
+                                        }
+                                        this.restart_docker_logs_for_selected(idx);
+                                        cx.notify();
+                                    }))
+                                    .child(if follow {
+                                        "实时跟随: 开"
+                                    } else {
+                                        "实时跟随: 关"
+                                    }),
+                            )
+                            .child(
+                                small_btn(
+                                    "docker-logs-copy",
+                                    if filtering {
+                                        "复制筛选结果"
+                                    } else {
+                                        "复制"
+                                    },
+                                )
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
+                                        let copy_text = this
+                                            .sessions
+                                            .iter()
+                                            .find(|s| s.session_id == sid_copy)
+                                            .and_then(|s| s.docker_logs.as_ref())
+                                            .filter(|p| p.container_id == cid_copy)
+                                            .map(|p| {
+                                                visible_copy
+                                                    .iter()
+                                                    .filter_map(|i| p.lines.get(*i))
+                                                    .map(String::as_str)
+                                                    .collect::<Vec<_>>()
+                                                    .join("\n")
+                                            })
+                                            .unwrap_or_default();
+                                        cx.write_to_clipboard(ClipboardItem::new_string(copy_text));
+                                        "已复制容器日志".clone_into(&mut this.status_line);
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .child(small_btn("docker-logs-clear", "清空").on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    if let Some(sess) =
+                                        this.sessions.iter_mut().find(|s| s.session_id == sid_logs)
+                                        && let Some(p) = &mut sess.docker_logs
+                                    {
+                                        p.lines.clear();
+                                    }
+                                    this.docker.logs_seen.set(0);
+                                    this.docker.logs_pinned.set(true);
+                                    cx.notify();
+                                },
+                            ))),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(spx(8.0))
+                    .child(
+                        div()
+                            .w(spx(220.0))
+                            .child(self.input_view(InputId::DockerLogFilter)),
+                    )
+                    .child(level_group)
+                    .child(div().flex_1())
+                    .child(
+                        div()
                             .text_size(spx(10.5))
-                            .when(follow, |d| {
-                                d.bg(Hsla::from(accent()).alpha(0.18)).text_color(accent())
-                            })
-                            .when(!follow, |d| {
-                                d.bg(bg_tertiary()).text_color(text_secondary())
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(s) = this.sessions.get_mut(idx) {
-                                    s.docker_log_follow = !s.docker_log_follow;
-                                }
-                                this.restart_docker_logs_for_selected(idx);
-                                cx.notify();
-                            }))
-                            .child(if follow {
-                                "实时跟随: 开"
+                            .text_color(text_secondary())
+                            .child(if filtering {
+                                format!("匹配 {line_count} / {total} 行")
                             } else {
-                                "实时跟随: 关"
+                                format!("{total} 行")
                             }),
-                    )
-                    .child(
-                        div()
-                            .id("docker-logs-copy")
-                            .px(spx(7.0))
-                            .py(px(2.0))
-                            .rounded(spx(4.0))
-                            .bg(bg_tertiary())
-                            .hover(|s| s.bg(bg_hover()))
-                            .cursor_pointer()
-                            .text_size(spx(10.5))
-                            .text_color(text_secondary())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let copy_text = this
-                                    .sessions
-                                    .iter()
-                                    .find(|s| s.session_id == sid_copy)
-                                    .and_then(|s| s.docker_logs.as_ref())
-                                    .filter(|p| p.container_id == cid_copy)
-                                    .map(|p| p.lines.join("\n"))
-                                    .unwrap_or_default();
-                                cx.write_to_clipboard(ClipboardItem::new_string(copy_text));
-                                "已复制容器日志".clone_into(&mut this.status_line);
-                                cx.notify();
-                            }))
-                            .child("复制"),
-                    )
-                    .child(
-                        div()
-                            .id("docker-logs-clear")
-                            .px(spx(7.0))
-                            .py(px(2.0))
-                            .rounded(spx(4.0))
-                            .bg(bg_tertiary())
-                            .hover(|s| s.bg(bg_hover()))
-                            .cursor_pointer()
-                            .text_size(spx(10.5))
-                            .text_color(text_secondary())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(sess) =
-                                    this.sessions.iter_mut().find(|s| s.session_id == sid_logs)
-                                    && let Some(p) = &mut sess.docker_logs
-                                {
-                                    p.lines.clear();
-                                }
-                                cx.notify();
-                            }))
-                            .child("清空"),
                     ),
             );
 
@@ -1371,10 +1482,16 @@ impl LiteConnectGpuiApp {
                 .bg(bg_primary())
                 .text_size(spx(12.0))
                 .text_color(text_secondary())
-                .child("暂无日志输出…")
+                .child(if total > 0 {
+                    "没有匹配的日志行"
+                } else {
+                    "暂无日志输出…"
+                })
                 .into_any_element()
         } else {
             let sid_list = sess.session_id.clone();
+            let visible_list = visible.clone();
+            let needle_list = needle.clone();
             gpui::uniform_list(
                 "docker-logs-scroll",
                 line_count,
@@ -1391,8 +1508,13 @@ impl LiteConnectGpuiApp {
                     };
                     let mut out = Vec::with_capacity(range.len());
                     for i in range {
-                        let Some(line) = lines.get(i) else {
+                        let Some(line) = visible_list.get(i).and_then(|li| lines.get(*li)) else {
                             continue;
+                        };
+                        let color = match line_level(line) {
+                            LineLevel::Error => danger(),
+                            LineLevel::Warn => warning(),
+                            LineLevel::Other => text_primary(),
                         };
                         out.push(
                             div()
@@ -1403,8 +1525,8 @@ impl LiteConnectGpuiApp {
                                 .whitespace_nowrap()
                                 .font_family(metrics::mono_font())
                                 .text_size(spx(11.5))
-                                .text_color(text_primary())
-                                .child(line.clone())
+                                .text_color(color)
+                                .child(highlight_matches(line, &needle_list))
                                 .into_any_element(),
                         );
                     }
@@ -1419,6 +1541,32 @@ impl LiteConnectGpuiApp {
             .bg(bg_primary())
             .into_any_element()
         };
+
+        let jump = (!pinned && line_count > 0).then(|| {
+            div()
+                .id("docker-logs-jump")
+                .absolute()
+                .right(spx(18.0))
+                .bottom(spx(14.0))
+                .px(spx(10.0))
+                .py(spx(4.0))
+                .rounded(spx(99.0))
+                .bg(accent())
+                .text_color(accent_text())
+                .text_size(spx(11.0))
+                .cursor_pointer()
+                .shadow_md()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.docker.logs_pinned.set(true);
+                    this.docker.logs_scroll.scroll_to_bottom();
+                    cx.notify();
+                }))
+                .child(if unseen > 0 {
+                    format!("↓ {unseen} 条新日志")
+                } else {
+                    "↓ 回到最新".to_owned()
+                })
+        });
 
         div()
             .flex()
@@ -1441,7 +1589,8 @@ impl LiteConnectGpuiApp {
                     .child(crate::ui::horizontal_scrollbar(
                         "docker-logs-hsb",
                         base_scroll,
-                    )),
+                    ))
+                    .children(jump),
             )
     }
 
@@ -1896,6 +2045,25 @@ fn render_metric_bar(label: &str, ratio: f32, color: gpui::Rgba) -> impl IntoEle
                         .bg(color),
                 ),
         )
+}
+
+/// Line text with every case-insensitive (ASCII) match of `needle` marked.
+fn highlight_matches(line: &str, needle: &str) -> gpui::AnyElement {
+    if needle.is_empty() {
+        return line.to_owned().into_any_element();
+    }
+    let hay = line.to_ascii_lowercase();
+    let style = gpui::HighlightStyle {
+        background_color: Some(Hsla::from(accent()).alpha(0.35)),
+        ..Default::default()
+    };
+    let ranges: Vec<_> = hay
+        .match_indices(needle)
+        .map(|(i, m)| (i..i + m.len(), style))
+        .collect();
+    gpui::StyledText::new(line.to_owned())
+        .with_highlights(ranges)
+        .into_any_element()
 }
 
 #[cfg(test)]
