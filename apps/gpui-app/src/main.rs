@@ -19,6 +19,7 @@ mod sftp_events;
 mod sftp_state;
 mod shell_suggest_ui;
 mod split_state;
+mod term_output;
 mod term_state;
 mod views_ai;
 mod views_batch_mcp;

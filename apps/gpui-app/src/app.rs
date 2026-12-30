@@ -162,6 +162,8 @@ pub(crate) struct OpenSession {
     pub(crate) sftp_last_clicked: Option<String>,
     pub(crate) sftp_file_limits: HashMap<String, usize>,
     pub(crate) suggest: crate::shell_suggest_ui::SessionSuggest,
+    /// Remote output not yet fed to the terminal (paced by `term_output`).
+    pub(crate) pending_output: bytes::BytesMut,
     docker_open: bool,
     pub(crate) docker_selected: bool,
     pub(crate) docker_avail: Option<DockerAvailability>,
@@ -995,6 +997,8 @@ impl LiteConnectGpuiApp {
                         sess.reconnect_attempt = 0;
                         sess.auto_reconnecting = false;
                         sess.pwd_tracker = TerminalPwdTracker::new();
+                        let pending = std::mem::take(&mut sess.pending_output);
+                        sess.terminal.feed_bytes(&pending);
                         sess.terminal.reconnected();
                         sess.sftp_tree_cache.clear();
                         sess.sftp_entries.clear();
@@ -1054,6 +1058,7 @@ impl LiteConnectGpuiApp {
                     sftp_last_clicked: None,
                     sftp_file_limits: HashMap::new(),
                     suggest: crate::shell_suggest_ui::SessionSuggest::default(),
+                    pending_output: bytes::BytesMut::new(),
                     docker_open: false,
                     docker_selected: false,
                     docker_avail: None,
@@ -1116,9 +1121,6 @@ impl LiteConnectGpuiApp {
                             sess.pwd_tracker.feed_pty_output(&visible_bytes)
                         }
                     });
-                    if !visible_bytes.is_empty() {
-                        sess.terminal.feed_bytes(&visible_bytes);
-                    }
                     if let Some(new_pwd) = detected_pwd
                         && sess.sftp_follow_cwd
                         && sftp_active
@@ -1129,7 +1131,7 @@ impl LiteConnectGpuiApp {
                     if let Some(i) = sess_idx
                         && !visible_bytes.is_empty()
                     {
-                        self.suggest_on_output(i, &visible_bytes);
+                        self.enqueue_terminal_output(i, &visible_bytes);
                     }
                 }
             }
@@ -1144,6 +1146,8 @@ impl LiteConnectGpuiApp {
                     sess.disconnected = true;
                     sess.disconnect_reason = (!reason.trim().is_empty()).then(|| reason.clone());
                     closed_cid = Some(sess.connection_id.clone());
+                    let pending = std::mem::take(&mut sess.pending_output);
+                    sess.terminal.feed_bytes(&pending);
                     sess.terminal.feed_bytes(
                         format!("\r\n\x1b[33m[SSH disconnected: {reason}]\x1b[0m\r\n").as_bytes(),
                     );
@@ -5802,6 +5806,7 @@ impl Render for LiteConnectGpuiApp {
         window.set_rem_size(px(metrics::BASE_REM_SIZE * self.prefs.ui_scale));
         self.schedule_terminal_search(cx);
         self.schedule_history_poll(cx);
+        self.pump_terminal_output(window);
         self.sync_status_toast(cx);
         let workspace_content = if self.show_settings {
             self.render_settings_page(cx).into_any_element()
@@ -7843,6 +7848,8 @@ impl LiteConnectGpuiApp {
                 cx.listener(move |this, _, _, cx| {
                     this.term.context_menu = None;
                     if let Some(s) = this.sessions.get_mut(sess_idx) {
+                        let pending = std::mem::take(&mut s.pending_output);
+                        s.terminal.feed_bytes(&pending);
                         s.terminal.clear_screen();
                     }
                     cx.notify();
