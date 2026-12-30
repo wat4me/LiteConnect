@@ -357,6 +357,9 @@ pub struct LiteConnectGpuiApp {
     pub(crate) backend: Arc<GpuiBackend>,
     pub(crate) focus_handle: FocusHandle,
     pub(crate) edit_zones: crate::edit_dismiss::EditZones,
+    /// Shown once after data was imported from an earlier install.
+    pub(crate) import_report: Option<crate::backend::DataImportReport>,
+    pub(crate) reimport: crate::data_migration::ReimportState,
     /// Compiled keyword highlight rules shared by all terminals (empty when disabled).
     pub(crate) highlight_rules: Arc<crate::terminal_highlight::HighlightRules>,
     /// Wake-up that commits sniffed shell commands to history.
@@ -748,6 +751,8 @@ impl LiteConnectGpuiApp {
             backend,
             focus_handle,
             edit_zones: crate::edit_dismiss::EditZones::default(),
+            import_report: None,
+            reimport: crate::data_migration::ReimportState::Idle,
             highlight_rules: Arc::new(compile_highlight_rules(&prefs)),
             history_poll_task: None,
             history_poll_at: None,
@@ -1577,6 +1582,9 @@ impl LiteConnectGpuiApp {
             UiEvent::StatusNotice(msg) => {
                 self.status_line = msg;
             }
+            UiEvent::DataImported(report) => {
+                self.import_report = Some(report);
+            }
         }
     }
 
@@ -1776,6 +1784,16 @@ impl LiteConnectGpuiApp {
             }
             if self.sftp.more_menu_open {
                 self.sftp.more_menu_open = false;
+                cx.notify();
+                return;
+            }
+            if self.import_report.is_some()
+                || self.reimport == crate::data_migration::ReimportState::Confirming
+            {
+                self.import_report = None;
+                if self.reimport == crate::data_migration::ReimportState::Confirming {
+                    self.reimport = crate::data_migration::ReimportState::Idle;
+                }
                 cx.notify();
                 return;
             }
@@ -5987,6 +6005,12 @@ impl Render for LiteConnectGpuiApp {
         }
         if self.ai.show_config {
             root = root.child(self.render_ai_settings_modal(cx));
+        }
+        if let Some(report) = &self.import_report {
+            root = root.child(Self::render_import_report_modal(report, cx));
+        }
+        if self.reimport == crate::data_migration::ReimportState::Confirming {
+            root = root.child(Self::render_reimport_confirm_modal(cx));
         }
         if let Some(run) = self.pending_ai_approval_modal() {
             root = root.child(Self::render_ai_approval_modal(run, cx));

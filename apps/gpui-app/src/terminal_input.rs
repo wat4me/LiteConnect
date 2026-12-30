@@ -24,6 +24,8 @@ impl LiteConnectGpuiApp {
             && self.paste_confirm.is_none()
             && !self.ai.show_config
             && self.pending_ai_approval_modal().is_none()
+            && self.import_report.is_none()
+            && self.reimport != crate::data_migration::ReimportState::Confirming
             && self.tab_context_menu.is_none()
             && self.tool_context_menu.is_none()
             && self.term.context_menu.is_none()

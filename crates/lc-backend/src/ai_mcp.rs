@@ -1640,6 +1640,17 @@ impl GpuiBackend {
         });
     }
 
+    /// Asks the next start to replace all data with a fresh copy of the Electron data
+    /// (the current database is backed up first). Returns the Electron directory.
+    pub fn request_electron_reimport(&self) -> LcResult<std::path::PathBuf> {
+        let base = dirs::data_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
+        crate::data_dir::request_reimport(&base)
+    }
+    /// Whether Electron data exists that could be imported.
+    pub fn electron_data_dir(&self) -> Option<std::path::PathBuf> {
+        let base = dirs::data_dir().unwrap_or_else(|| std::path::PathBuf::from("."));
+        crate::data_dir::electron_source(&base)
+    }
     /// Records the permission picked in the UI for requests that are already running.
     pub fn set_ai_live_permission(&self, permission: AiToolPermission) {
         if let Ok(mut p) = self.ai_live_permission.lock() {

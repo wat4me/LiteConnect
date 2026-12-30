@@ -203,7 +203,7 @@ const DOCKER: &[ShellFlag] = &[
     f("ps -a", "列出全部容器"),
     f("images", "列出镜像"),
     f("logs", "查看容器日志"),
-    // Not in Electron: full docker logs can print the container's whole history.
+    // Not in Electron: a bare `docker logs` can print the container's whole history.
     f("logs --tail 200", "只看最近 200 行"),
     f("logs -f --tail 100", "最近 100 行并持续跟踪"),
     f("logs --since 10m", "最近 10 分钟的日志"),

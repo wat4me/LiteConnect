@@ -651,6 +651,7 @@ impl LiteConnectGpuiApp {
                     .child("管理常规偏好设置、工具栏布局与默认配置。"),
             )
             .child(self.render_update_card(cx))
+            .child(self.render_data_migration_card(cx))
             .child(
                 div()
                     .flex()

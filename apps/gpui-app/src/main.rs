@@ -9,6 +9,7 @@ pub(crate) use lc_ui::{
 mod ai_settings;
 mod ai_state;
 mod conn_state;
+mod data_migration;
 mod docker_state;
 mod edit_dismiss;
 mod group_state;

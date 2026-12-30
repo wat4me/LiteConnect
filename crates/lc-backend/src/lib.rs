@@ -55,6 +55,57 @@ use tokio::runtime::Runtime;
 
 pub use settings::{AppPreferences, CommandSnippet, ConflictStrategy};
 
+/// What a first-start (or requested) import brought over, for the welcome dialog.
+#[derive(Debug, Clone)]
+pub struct DataImportReport {
+    pub source: data_dir::ImportSource,
+    pub from: PathBuf,
+    /// Copy of the replaced database, for a requested re-import.
+    pub backup: Option<PathBuf>,
+    pub connections: usize,
+    pub groups: usize,
+    pub db_connections: usize,
+    pub snippets: usize,
+    /// Saved passwords or keys that could not be decrypted (must be entered again).
+    pub unreadable_secrets: usize,
+}
+
+impl DataImportReport {
+    fn collect(
+        db: &AppDatabase,
+        secrets: &dyn lc_store::SecretProtector,
+        source: data_dir::ImportSource,
+        from: PathBuf,
+        backup: Option<PathBuf>,
+    ) -> Self {
+        let conns = db.list_connections_redacted().unwrap_or_default();
+        let db_conns = db.list_db_connections_redacted().unwrap_or_default();
+        let ssh_bad = conns
+            .iter()
+            .filter(|c| db.get_connection_unsealed(&c.profile.id, secrets).is_err())
+            .count();
+        let db_bad = db_conns
+            .iter()
+            .filter_map(|c| c.get("id").and_then(serde_json::Value::as_str))
+            .filter(|id| db.get_db_connection_unsealed(id, secrets).is_err())
+            .count();
+        let snippets = settings::read_doc(db)
+            .get("commandSnippets")
+            .and_then(serde_json::Value::as_array)
+            .map_or(0, Vec::len);
+        Self {
+            source,
+            from,
+            backup,
+            connections: conns.len(),
+            groups: db.list_groups().map_or(0, |g| g.len()),
+            db_connections: db_conns.len(),
+            snippets,
+            unreadable_secrets: ssh_bad + db_bad,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AiToolPermission {
     /// Commands that may change the system and file writes wait for user approval
@@ -277,7 +328,9 @@ pub enum UiEvent {
     SftpError {
         message: String,
     },
-    /// Result of sftp_stat for the properties dialog.
+    /// Result of `sftp_stat` for the properties dialog.
+    /// Data was imported from an earlier install at this start.
+    DataImported(DataImportReport),
     SftpStatLoaded {
         session_id: SessionId,
         path: String,
@@ -593,12 +646,17 @@ impl GpuiBackend {
         let ai_client = HttpAiClient::new()?;
         let ai_streams = AiStreamTracker::new();
         let (ui_tx, ui_rx) = async_channel::unbounded();
-        if let Some((source, from)) = &data.imported {
-            let _ = ui_tx.try_send(UiEvent::StatusNotice(format!(
-                "已从{}导入数据：{}（原数据未改动）",
-                source.label(),
-                from.display()
-            )));
+        if let Some((source, from)) = &data.imported
+            && let Ok(guard) = db.lock()
+        {
+            let report = DataImportReport::collect(
+                &guard,
+                secrets.as_ref(),
+                *source,
+                from.clone(),
+                data.backup.clone(),
+            );
+            let _ = ui_tx.try_send(UiEvent::DataImported(report));
         }
         let mcp_jobs = McpJobStore::new();
         {

@@ -4,8 +4,11 @@
 //! It is separate from the Electron directory, so the two apps never share a live
 //! database. On first start, when that directory has no database yet, the Electron
 //! data is copied in; the experimental Rust directory is used only when no Electron
-//! data exists. Sources are opened read-only and never
-//! modified, so the import can be repeated by deleting the new directory.
+//! data exists. Sources are opened read-only and never modified.
+//!
+//! Settings can ask for a fresh Electron import ([`request_reimport`]). It runs at
+//! the next start, before the database is opened: the current database is first
+//! copied to a timestamped backup, then replaced.
 use lc_protocol::LcResult;
 use lc_store::{DB_FILE_NAME, snapshot_database};
 use std::path::{Path, PathBuf};
@@ -17,6 +20,8 @@ const LEGACY_RUST_DIR_NAME: &str = "com.liteconnect.rust-exp";
 const ELECTRON_DIR_NAMES: [&str; 2] = ["lite-connect", "LiteConnect"];
 /// Chromium file holding the DPAPI-wrapped key for Electron `safeStorage` secrets.
 pub const LOCAL_STATE_FILE: &str = "Local State";
+/// Marker file in the data directory: the next start re-imports Electron data.
+const REIMPORT_MARKER: &str = "reimport-electron";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImportSource {
@@ -41,6 +46,58 @@ pub struct PreparedDataDir {
     pub local_state: Option<PathBuf>,
     /// Set when this start imported data from an earlier install.
     pub imported: Option<(ImportSource, PathBuf)>,
+    /// Copy of the database that a requested re-import replaced.
+    pub backup: Option<PathBuf>,
+}
+
+/// The Electron data directory an import would read, if one exists.
+pub fn electron_source(base: &Path) -> Option<PathBuf> {
+    electron_dirs(base).find(|d| d.join(DB_FILE_NAME).is_file())
+}
+
+/// Asks the next start to replace the database with a fresh copy of the Electron
+/// data. Returns the directory that will be imported.
+pub fn request_reimport(base: &Path) -> LcResult<PathBuf> {
+    let src = electron_source(base)
+        .ok_or_else(|| lc_protocol::LcError::NotFound("没有找到 Electron 版的数据".to_owned()))?;
+    let dir = base.join(DATA_DIR_NAME);
+    std::fs::create_dir_all(&dir)
+        .and_then(|()| std::fs::write(dir.join(REIMPORT_MARKER), src.display().to_string()))
+        .map_err(|e| lc_protocol::LcError::Storage(format!("write re-import marker: {e}")))?;
+    Ok(src)
+}
+
+/// Replaces `db_path` with a snapshot of the Electron database. The new snapshot is
+/// staged first and the current database backed up, so a failure changes nothing.
+fn reimport_electron(base: &Path, dir: &Path, db_path: &Path) -> LcResult<(PathBuf, PathBuf)> {
+    let src_dir = electron_source(base)
+        .ok_or_else(|| lc_protocol::LcError::NotFound("Electron data disappeared".to_owned()))?;
+    let staged = dir.join("reimport-staged.sqlite");
+    let _ = std::fs::remove_file(&staged);
+    snapshot_database(&src_dir.join(DB_FILE_NAME), &staged)?;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let backup = dir.join(format!("before-reimport-{stamp}.sqlite"));
+    if db_path.exists()
+        && let Err(err) = snapshot_database(db_path, &backup)
+    {
+        let _ = std::fs::remove_file(&staged);
+        return Err(err);
+    }
+    for suffix in ["", "-wal", "-shm"] {
+        let mut p = db_path.as_os_str().to_owned();
+        p.push(suffix);
+        let _ = std::fs::remove_file(PathBuf::from(p));
+    }
+    std::fs::rename(&staged, db_path)
+        .map_err(|e| lc_protocol::LcError::Storage(format!("move re-import into place: {e}")))?;
+    // The Electron key may have changed since the first import (reinstall).
+    let src_state = src_dir.join(LOCAL_STATE_FILE);
+    if src_state.is_file() {
+        let _ = std::fs::copy(&src_state, dir.join(LOCAL_STATE_FILE));
+    }
+    Ok((src_dir, backup))
 }
 
 fn electron_dirs(base: &Path) -> impl Iterator<Item = PathBuf> + '_ {
@@ -54,6 +111,20 @@ pub fn prepare(base: &Path) -> PreparedDataDir {
     let db_path = dir.join(DB_FILE_NAME);
 
     let mut imported = None;
+    let mut backup = None;
+    let marker = dir.join(REIMPORT_MARKER);
+    if marker.exists() {
+        // Remove first so a failing import cannot repeat on every start.
+        let _ = std::fs::remove_file(&marker);
+        match reimport_electron(base, &dir, &db_path) {
+            Ok((from, saved)) => {
+                tracing::info!(from = %from.display(), backup = %saved.display(), "re-imported Electron data");
+                imported = Some((ImportSource::Electron, from));
+                backup = Some(saved).filter(|p| p.exists());
+            }
+            Err(err) => tracing::error!("re-import failed, keeping current data: {err}"),
+        }
+    }
     if !db_path.exists() {
         // Electron is the released product, so its data wins. The experimental Rust
         // directory only exists on developer and tester machines and is a fallback.
@@ -101,6 +172,7 @@ pub fn prepare(base: &Path) -> PreparedDataDir {
         db_path,
         local_state,
         imported,
+        backup,
     }
 }
 
@@ -190,6 +262,47 @@ mod tests {
             Some(ImportSource::LegacyRustBuild)
         );
         assert_eq!(marker(&p.db_path), "rust-exp");
+    }
+
+    #[test]
+    fn requested_reimport_backs_up_and_replaces_once() {
+        let base = tempfile::tempdir().expect("tempdir");
+        seed_db(&base.path().join(DATA_DIR_NAME), "current");
+        let electron = base.path().join("lite-connect");
+        seed_db(&electron, "electron");
+        std::fs::write(electron.join(LOCAL_STATE_FILE), b"new-key").expect("local state");
+        std::fs::write(
+            base.path().join(DATA_DIR_NAME).join(LOCAL_STATE_FILE),
+            b"old-key",
+        )
+        .expect("own local state");
+
+        assert_eq!(request_reimport(base.path()).expect("request"), electron);
+        let p = prepare(base.path());
+        assert_eq!(marker(&p.db_path), "electron");
+        let saved = p.backup.expect("backup");
+        assert_eq!(marker(&saved), "current");
+        assert_eq!(
+            std::fs::read(p.dir.join(LOCAL_STATE_FILE)).expect("read"),
+            b"new-key"
+        );
+        assert!(p.imported.is_some());
+        // The marker is gone: the next start keeps the data.
+        let again = prepare(base.path());
+        assert!(again.imported.is_none() && again.backup.is_none());
+    }
+
+    #[test]
+    fn reimport_without_electron_data_is_refused_and_keeps_data() {
+        let base = tempfile::tempdir().expect("tempdir");
+        seed_db(&base.path().join(DATA_DIR_NAME), "current");
+        assert!(request_reimport(base.path()).is_err());
+        // A stale marker without a source leaves the database alone.
+        std::fs::write(base.path().join(DATA_DIR_NAME).join(REIMPORT_MARKER), b"x")
+            .expect("marker");
+        let p = prepare(base.path());
+        assert_eq!(marker(&p.db_path), "current");
+        assert!(p.backup.is_none());
     }
 
     #[test]
