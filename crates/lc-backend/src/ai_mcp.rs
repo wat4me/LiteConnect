@@ -1415,6 +1415,10 @@ impl GpuiBackend {
         let ai_ssh_sessions = Arc::clone(&self.ai_ssh_sessions);
         let mcp_jobs = self.mcp_jobs.clone();
         let approvals = Arc::clone(&self.ai_approvals);
+        let live_permission = Arc::clone(&self.ai_live_permission);
+        if let Ok(mut p) = live_permission.lock() {
+            *p = permission;
+        }
 
         self.rt.spawn(async move {
             let (cancel, _guard) = tracker.register(request_id.clone());
@@ -1549,10 +1553,22 @@ impl GpuiBackend {
                         status: AiToolRunStatus::Running,
                         is_error: false,
                     };
-                    if permission == AiToolPermission::Ask
-                        && !approve_all
-                        && tool_needs_approval(call)
-                    {
+                    let live = live_permission.lock().map_or(permission, |p| *p);
+                    if live == AiToolPermission::ReadOnly && tool_needs_approval(call) {
+                        run.status = AiToolRunStatus::Error;
+                        run.is_error = true;
+                        "已切换为只读，未执行".clone_into(&mut run.output);
+                        let _ = tx.try_send(UiEvent::AiToolRunUpdate {
+                            request_id: request_id.clone(),
+                            run,
+                        });
+                        working_messages.push(AiMessage::tool(
+                            call.id.clone(),
+                            "READ_ONLY: the user switched to read-only mode; this call was not run. Only inspect from now on.".to_owned(),
+                        ));
+                        continue;
+                    }
+                    if live == AiToolPermission::Ask && !approve_all && tool_needs_approval(call) {
                         run.status = AiToolRunStatus::AwaitingApproval;
                         let _ = tx.try_send(UiEvent::AiToolRunUpdate {
                             request_id: request_id.clone(),
@@ -1624,6 +1640,12 @@ impl GpuiBackend {
         });
     }
 
+    /// Records the permission picked in the UI for requests that are already running.
+    pub fn set_ai_live_permission(&self, permission: AiToolPermission) {
+        if let Ok(mut p) = self.ai_live_permission.lock() {
+            *p = permission;
+        }
+    }
     /// Answers a tool call waiting for approval. Returns `false` if it is no longer waiting.
     pub fn resolve_ai_tool_approval(&self, call_id: &str, decision: AiToolApproval) -> bool {
         let sender = self

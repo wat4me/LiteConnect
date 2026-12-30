@@ -565,6 +565,9 @@ pub struct GpuiBackend {
     /// Tool calls waiting for approval, keyed by tool call id.
     pub ai_approvals:
         Arc<Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<AiToolApproval>>>>,
+    /// Permission chosen in the UI right now. Running requests read it before each
+    /// tool call, so switching modes mid-run takes effect on the next call.
+    pub ai_live_permission: Arc<Mutex<AiToolPermission>>,
     pub mcp_server: Arc<Mutex<Option<McpServerHandle>>>,
     pub ui_tx: async_channel::Sender<UiEvent>,
     sys: Mutex<System>,
@@ -626,6 +629,7 @@ impl GpuiBackend {
                 ai_ssh_sessions: Arc::new(Mutex::new(std::collections::HashMap::new())),
                 mcp_jobs,
                 ai_approvals: Arc::new(Mutex::new(std::collections::HashMap::new())),
+                ai_live_permission: Arc::new(Mutex::new(AiToolPermission::default())),
                 mcp_server: Arc::new(Mutex::new(None)),
                 ui_tx,
                 sys: Mutex::new(System::new()),

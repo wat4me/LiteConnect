@@ -1763,7 +1763,7 @@ impl LiteConnectGpuiApp {
                 cx.notify();
                 return;
             }
-            if let Some(run_id) = self.pending_ai_approval().map(|r| r.id.clone()) {
+            if let Some(run_id) = self.pending_ai_approval_modal().map(|r| r.id.clone()) {
                 self.answer_ai_approval(&run_id, crate::backend::AiToolApproval::Reject);
                 cx.notify();
                 return;
@@ -2341,6 +2341,12 @@ impl LiteConnectGpuiApp {
         }
     }
 
+    /// The AI drawer is open next to a terminal and therefore on screen.
+    pub(crate) fn ai_drawer_active(&self) -> bool {
+        self.is_panel_active(DockPanel::Ai)
+            && !self.home_active
+            && self.active_session_idx.is_some()
+    }
     pub(crate) fn apply_terminal_appearance(&mut self) {
         metrics::set_mono_font(&self.prefs.terminal_font_family);
         metrics::set_ui_font(&self.prefs.ui_font_family);
@@ -5953,7 +5959,7 @@ impl Render for LiteConnectGpuiApp {
         if self.ai.show_config {
             root = root.child(self.render_ai_settings_modal(cx));
         }
-        if let Some(run) = self.pending_ai_approval() {
+        if let Some(run) = self.pending_ai_approval_modal() {
             root = root.child(Self::render_ai_approval_modal(run, cx));
         }
         if let Some(ctx_target) = &self.sftp.context_menu {

@@ -737,6 +737,23 @@ impl LiteConnectGpuiApp {
             .find(|r| r.status == AiToolRunStatus::AwaitingApproval)
     }
 
+    /// Changes the tool permission, including for a request that is already running:
+    /// the next tool call uses the new mode, and a call waiting for approval is
+    /// answered right away when the new mode makes the question moot.
+    pub(crate) fn set_ai_tool_permission(&mut self, permission: AiToolPermission) {
+        self.ai.tool_permission = permission;
+        self.backend.set_ai_live_permission(permission);
+        let decision = match permission {
+            AiToolPermission::AutoExec => Some(crate::backend::AiToolApproval::Allow),
+            AiToolPermission::ReadOnly => Some(crate::backend::AiToolApproval::Reject),
+            AiToolPermission::Ask => None,
+        };
+        if let Some(decision) = decision
+            && let Some(id) = self.pending_ai_approval().map(|r| r.id.clone())
+        {
+            self.answer_ai_approval(&id, decision);
+        }
+    }
     pub(crate) fn answer_ai_approval(
         &mut self,
         run_id: &str,
@@ -765,11 +782,136 @@ impl LiteConnectGpuiApp {
         }
     }
 
+    /// The AI panel is on screen, so approvals show as a card above its composer
+    /// (Electron `AiToolApprovals`). Otherwise they fall back to a modal.
+    pub(crate) fn ai_approval_inline(&self) -> bool {
+        !self.show_settings
+            && self.app_mode == crate::app::AppMode::Ssh
+            && (self.ai.workspace_active || self.ai_drawer_active())
+    }
+
+    /// Approval waiting in a modal (AI panel hidden); blocks terminal input and Esc rejects it.
+    pub(crate) fn pending_ai_approval_modal(&self) -> Option<&AiToolRunItem> {
+        self.pending_ai_approval()
+            .filter(|_| !self.ai_approval_inline())
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn render_ai_approval_card(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let run = self.pending_ai_approval()?;
+        let (action_label, _) = format_tool_run_display(run);
+        let detail = approval_detail(run);
+        let id_allow = run.id.clone();
+        let id_all = run.id.clone();
+        let id_reject = run.id.clone();
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(spx(6.0))
+                .w_full()
+                .px(spx(10.0))
+                .py(spx(8.0))
+                .rounded(spx(10.0))
+                .bg(bg_secondary())
+                .border_1()
+                .border_color(gpui::Hsla::from(accent()).alpha(0.55))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(spx(6.0))
+                        .min_w_0()
+                        .when(!run.host_label.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .px(spx(5.0))
+                                    .rounded(spx(4.0))
+                                    .bg(bg_tertiary())
+                                    .text_size(spx(10.5))
+                                    .text_color(text_secondary())
+                                    .child(run.host_label.clone()),
+                            )
+                        })
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_size(spx(12.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(text_primary())
+                                .child(action_label),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(spx(11.0))
+                                .text_color(text_secondary())
+                                .child("可能修改服务器，确认后才会执行"),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("ai-approval-inline-detail")
+                        .max_h(spx(150.0))
+                        .overflow_y_scroll()
+                        .px(spx(8.0))
+                        .py(spx(6.0))
+                        .rounded(spx(6.0))
+                        .bg(bg_primary())
+                        .font_family(metrics::mono_font())
+                        .text_size(spx(11.5))
+                        .text_color(text_primary())
+                        .child(detail),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .gap(spx(6.0))
+                        .child(
+                            crate::ui::Button::new("ai-approval-inline-reject", "拒绝")
+                                .variant(crate::ui::ButtonVariant::Ghost)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.answer_ai_approval(
+                                        &id_reject,
+                                        crate::backend::AiToolApproval::Reject,
+                                    );
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            crate::ui::Button::new("ai-approval-inline-all", "本轮全部允许")
+                                .variant(crate::ui::ButtonVariant::Secondary)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.answer_ai_approval(
+                                        &id_all,
+                                        crate::backend::AiToolApproval::AllowForRequest,
+                                    );
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            crate::ui::Button::new("ai-approval-inline-allow", "允许执行")
+                                .variant(crate::ui::ButtonVariant::Primary)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.answer_ai_approval(
+                                        &id_allow,
+                                        crate::backend::AiToolApproval::Allow,
+                                    );
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
     pub(crate) fn render_ai_approval_modal(
         run: &AiToolRunItem,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let (action_label, hint) = format_tool_run_display(run);
+        let (action_label, _) = format_tool_run_display(run);
         let id_allow = run.id.clone();
         let id_all = run.id.clone();
         let id_reject = run.id.clone();
@@ -818,7 +960,7 @@ impl LiteConnectGpuiApp {
                             .bg(crate::theme::bg_primary())
                             .font_family(metrics::mono_font())
                             .text_size(spx(11.5))
-                            .child(truncate_chars_simple(&hint, 2000)),
+                            .child(approval_detail(run)),
                     ),
             )
             .child(
@@ -967,6 +1109,20 @@ fn format_tool_run_display(run: &AiToolRunItem) -> (String, String) {
     (label, hint)
 }
 
+/// Full command or arguments for an approval, so the user sees exactly what will run.
+fn approval_detail(run: &AiToolRunItem) -> String {
+    let parsed = serde_json::from_str::<serde_json::Value>(run.args.trim()).ok();
+    let full = parsed
+        .as_ref()
+        .and_then(|v| {
+            ["command", "path", "remotePath", "localPath"]
+                .iter()
+                .find_map(|k| v.get(*k).and_then(serde_json::Value::as_str))
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| run.args.trim().to_owned());
+    truncate_chars_simple(&full, 8000)
+}
 fn truncate_chars_simple(s: &str, max: usize) -> String {
     let mut chars = s.chars();
     let head: String = chars.by_ref().take(max).collect();
@@ -1234,7 +1390,15 @@ impl LiteConnectGpuiApp {
                 .px(spx(24.0))
                 .pt(spx(6.0))
                 .pb(spx(14.0))
-                .child(self.render_ai_ws_composer(false, cx)),
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(spx(6.0))
+                        .w_full()
+                        .children(self.render_ai_approval_card(cx))
+                        .child(self.render_ai_ws_composer(false, cx)),
+                ),
         );
 
         let mut chat_col = div()
@@ -3696,7 +3860,7 @@ impl LiteConnectGpuiApp {
                 .description("查询类操作直接执行；会修改系统的命令和文件写入、上传需要你确认")
                 .selected(current == AiToolPermission::Ask)
                 .on_select(cx.listener(|this, _, _, cx| {
-                    this.ai.tool_permission = AiToolPermission::Ask;
+                    this.set_ai_tool_permission(AiToolPermission::Ask);
                     cx.notify();
                 })),
         )
@@ -3705,7 +3869,7 @@ impl LiteConnectGpuiApp {
                 .description("允许 AI 自动执行运维与查询工具，明确高危操作仍会拦截或确认")
                 .selected(current == AiToolPermission::AutoExec)
                 .on_select(cx.listener(|this, _, _, cx| {
-                    this.ai.tool_permission = AiToolPermission::AutoExec;
+                    this.set_ai_tool_permission(AiToolPermission::AutoExec);
                     cx.notify();
                 })),
         )
@@ -3715,7 +3879,7 @@ impl LiteConnectGpuiApp {
                 .accent_color(accent())
                 .selected(current == AiToolPermission::ReadOnly)
                 .on_select(cx.listener(|this, _, _, cx| {
-                    this.ai.tool_permission = AiToolPermission::ReadOnly;
+                    this.set_ai_tool_permission(AiToolPermission::ReadOnly);
                     cx.notify();
                 })),
         )
@@ -5307,7 +5471,15 @@ impl LiteConnectGpuiApp {
             .px(spx(12.0))
             .pt(spx(6.0))
             .pb(spx(12.0))
-            .child(self.render_ai_ws_composer(true, cx));
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(spx(6.0))
+                    .w_full()
+                    .children(self.render_ai_approval_card(cx))
+                    .child(self.render_ai_ws_composer(true, cx)),
+            );
 
         let mut drawer = div()
             .relative()
