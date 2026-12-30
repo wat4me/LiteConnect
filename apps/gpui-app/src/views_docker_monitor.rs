@@ -1511,11 +1511,6 @@ impl LiteConnectGpuiApp {
                         let Some(line) = visible_list.get(i).and_then(|li| lines.get(*li)) else {
                             continue;
                         };
-                        let color = match line_level(line) {
-                            LineLevel::Error => danger(),
-                            LineLevel::Warn => warning(),
-                            LineLevel::Other => text_primary(),
-                        };
                         out.push(
                             div()
                                 .h(spx(18.0))
@@ -1525,8 +1520,8 @@ impl LiteConnectGpuiApp {
                                 .whitespace_nowrap()
                                 .font_family(metrics::mono_font())
                                 .text_size(spx(11.5))
-                                .text_color(color)
-                                .child(highlight_matches(line, &needle_list))
+                                .text_color(text_primary())
+                                .child(styled_log_line(line, &needle_list, &this.highlight_rules))
                                 .into_any_element(),
                         );
                     }
@@ -2047,25 +2042,69 @@ fn render_metric_bar(label: &str, ratio: f32, color: gpui::Rgba) -> impl IntoEle
         )
 }
 
-/// Line text with every case-insensitive (ASCII) match of `needle` marked.
-fn highlight_matches(line: &str, needle: &str) -> gpui::AnyElement {
-    if needle.is_empty() {
+/// A log line styled with the terminal keyword-highlight rules (Settings > Terminal)
+/// and the search matches of the logs filter on top.
+fn styled_log_line(
+    line: &str,
+    needle: &str,
+    rules: &crate::terminal_highlight::HighlightRules,
+) -> gpui::AnyElement {
+    let keyword = rules.spans(line);
+    let hits: Vec<std::ops::Range<usize>> = if needle.is_empty() {
+        Vec::new()
+    } else {
+        line.to_ascii_lowercase()
+            .match_indices(needle)
+            .map(|(i, m)| i..i + m.len())
+            .collect()
+    };
+    if keyword.is_empty() && hits.is_empty() {
         return line.to_owned().into_any_element();
     }
-    let hay = line.to_ascii_lowercase();
-    let style = gpui::HighlightStyle {
-        background_color: Some(Hsla::from(accent()).alpha(0.35)),
-        ..Default::default()
-    };
-    let ranges: Vec<_> = hay
-        .match_indices(needle)
-        .map(|(i, m)| (i..i + m.len(), style))
+    // Split at every span edge so keyword colors and search backgrounds can combine.
+    let mut edges: Vec<usize> = keyword
+        .iter()
+        .flat_map(|s| [s.range.start, s.range.end])
+        .chain(hits.iter().flat_map(|r| [r.start, r.end]))
         .collect();
+    edges.sort_unstable();
+    edges.dedup();
+    let hit_bg = Hsla::from(accent()).alpha(0.35);
+    let mut runs = Vec::new();
+    for pair in edges.windows(2) {
+        let (start, end) = (pair[0], pair[1]);
+        if start >= end || !line.is_char_boundary(start) || !line.is_char_boundary(end) {
+            continue;
+        }
+        let kw = keyword
+            .iter()
+            .find(|s| s.range.start <= start && end <= s.range.end);
+        let hit = hits.iter().any(|r| r.start <= start && end <= r.end);
+        if kw.is_none() && !hit {
+            continue;
+        }
+        let mut style = gpui::HighlightStyle::default();
+        if let Some(s) = kw {
+            let c = crate::terminal_highlight::color_hsla(s.color);
+            if s.background {
+                style.background_color = Some(c);
+                style.color = Some(crate::theme::bg_primary().into());
+            } else {
+                style.color = Some(c);
+            }
+            if s.bold {
+                style.font_weight = Some(FontWeight::BOLD);
+            }
+        }
+        if hit {
+            style.background_color = Some(hit_bg);
+        }
+        runs.push((start..end, style));
+    }
     gpui::StyledText::new(line.to_owned())
-        .with_highlights(ranges)
+        .with_highlights(runs)
         .into_any_element()
 }
-
 #[cfg(test)]
 mod tests {
     use super::{DockerStateFilter, format_docker_ports, matches_docker_filter};

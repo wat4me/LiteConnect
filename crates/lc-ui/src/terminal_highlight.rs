@@ -4,7 +4,7 @@
 //! - Never rewrites inside escape sequences.
 //! - Leaves text that already has an explicit color alone unless a rule asks to override.
 //! - Callers pass `skip` for full-screen apps (alternate screen) so TUIs are untouched.
-use lc_protocol::terminal_highlight::TerminalHighlightRule;
+use lc_protocol::terminal_highlight::{HighlightColor, TerminalHighlightRule};
 use regex::{Regex, RegexBuilder};
 use std::sync::{Arc, LazyLock};
 
@@ -22,6 +22,18 @@ struct CompiledRule {
     regex: Regex,
     open_seq: String,
     override_color: bool,
+    color: HighlightColor,
+    bold: bool,
+    background: bool,
+}
+
+/// A highlighted range of plain text, for views that style text directly.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HighlightSpan {
+    pub range: std::ops::Range<usize>,
+    pub color: HighlightColor,
+    pub bold: bool,
+    pub background: bool,
 }
 
 /// Enabled rules compiled once and shared by every terminal.
@@ -64,6 +76,9 @@ impl HighlightRules {
                     regex,
                     open_seq: format!("\x1b[{}m", parts.join(";")),
                     override_color: r.override_color,
+                    color: r.color,
+                    bold: r.bold,
+                    background: r.background,
                 })
             })
             .collect();
@@ -73,6 +88,48 @@ impl HighlightRules {
     pub fn is_empty(&self) -> bool {
         self.rules.is_empty()
     }
+
+    /// Non-overlapping matches in plain text (no ANSI), earlier rules first on ties.
+    pub fn spans(&self, text: &str) -> Vec<HighlightSpan> {
+        let mut spans: Vec<(usize, usize, usize)> = Vec::new();
+        for (priority, rule) in self.rules.iter().enumerate() {
+            for m in rule.regex.find_iter(text) {
+                if m.start() < m.end() {
+                    spans.push((m.start(), m.end(), priority));
+                }
+            }
+        }
+        spans.sort_by(|a, b| a.0.cmp(&b.0).then(a.2.cmp(&b.2)).then(b.1.cmp(&a.1)));
+        let mut out = Vec::new();
+        let mut cursor = 0;
+        for (start, end, priority) in spans {
+            if start < cursor {
+                continue;
+            }
+            let r = &self.rules[priority];
+            out.push(HighlightSpan {
+                range: start..end,
+                color: r.color,
+                bold: r.bold,
+                background: r.background,
+            });
+            cursor = end;
+        }
+        out
+    }
+}
+
+/// Theme color of a rule color (the terminal's ANSI palette entry).
+pub fn color_hsla(color: HighlightColor) -> gpui::Hsla {
+    let idx = match color {
+        HighlightColor::Red => 1,
+        HighlightColor::Green => 2,
+        HighlightColor::Yellow => 3,
+        HighlightColor::Blue => 4,
+        HighlightColor::Magenta => 5,
+        HighlightColor::Cyan => 6,
+    };
+    crate::theme::vt_color_to_hsla(vt100::Color::Idx(idx), crate::theme::text_primary().into())
 }
 
 /// Checks a user pattern the way the settings UI needs: `None` when usable.
@@ -310,7 +367,7 @@ impl Highlighter {
 #[allow(clippy::expect_used)]
 mod tests {
     use super::*;
-    use lc_protocol::terminal_highlight::{HighlightColor, default_rules};
+    use lc_protocol::terminal_highlight::default_rules;
 
     fn hl(rules: &[TerminalHighlightRule]) -> Highlighter {
         let mut h = Highlighter::default();
@@ -388,6 +445,21 @@ mod tests {
         assert_eq!(first.len(), 0);
         let second = String::from_utf8(h.transform(&bytes[2..], false)).expect("utf8");
         assert_eq!(second, "错误 \x1b[1;31mERROR\x1b[39;49;22m");
+    }
+
+    #[test]
+    fn spans_follow_rule_priority_without_overlap() {
+        let rules = HighlightRules::compile(&default_rules());
+        let spans = rules.spans("ERROR at 10.0.0.1:80 ok");
+        let got: Vec<_> = spans.iter().map(|s| (s.range.clone(), s.color)).collect();
+        assert_eq!(
+            got,
+            vec![
+                (0..5, HighlightColor::Red),
+                (9..20, HighlightColor::Cyan),
+                (21..23, HighlightColor::Green),
+            ]
+        );
     }
 
     #[test]

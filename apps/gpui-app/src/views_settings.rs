@@ -1129,15 +1129,7 @@ impl LiteConnectGpuiApp {
     fn render_highlight_settings_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
         use lc_protocol::terminal_highlight::HighlightColor;
         fn chip_color(c: HighlightColor) -> gpui::Hsla {
-            let idx = match c {
-                HighlightColor::Red => 1,
-                HighlightColor::Green => 2,
-                HighlightColor::Yellow => 3,
-                HighlightColor::Blue => 4,
-                HighlightColor::Magenta => 5,
-                HighlightColor::Cyan => 6,
-            };
-            crate::theme::vt_color_to_hsla(vt100::Color::Idx(idx), text_primary().into())
+            crate::terminal_highlight::color_hsla(c)
         }
         fn next_color(c: HighlightColor) -> HighlightColor {
             let all = HighlightColor::ALL;
