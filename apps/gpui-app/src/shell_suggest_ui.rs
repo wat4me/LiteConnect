@@ -336,30 +336,47 @@ impl LiteConnectGpuiApp {
             return None;
         }
         let cursor = sess.terminal.cursor_bounds();
-        let anchor = gpui::point(
-            cursor.origin.x,
-            cursor.origin.y + cursor.size.height + gpui::px(6.0),
-        );
+        let items = &sess.suggest.items;
+        // Electron: below the cursor line, flipped above when it does not fit below.
+        let row_h = 22.0 * self.prefs.ui_scale;
+        #[allow(clippy::cast_precision_loss)]
+        let est_h = items.len() as f32 * row_h + 10.0;
+        let line_h = f32::from(cursor.size.height);
+        let below = f32::from(sess.terminal.rows_below_cursor()) * line_h;
+        let above = f32::from(sess.terminal.cursor_row()) * line_h;
+        let place_above = below < est_h + 8.0 && above > below;
+        let gap = gpui::px(4.0);
+        let (anchor, corner) = if place_above {
+            (
+                gpui::point(cursor.origin.x, cursor.origin.y - gap),
+                gpui::Anchor::BottomLeft,
+            )
+        } else {
+            (
+                gpui::point(cursor.origin.x, cursor.origin.y + cursor.size.height + gap),
+                gpui::Anchor::TopLeft,
+            )
+        };
         let active = sess.suggest.active;
         let mut list = div()
             .id(("cmd-suggest", idx))
             .flex()
             .flex_col()
-            .min_w(spx(220.0))
-            .max_w(spx(460.0))
-            .p(spx(4.0))
-            .rounded(spx(8.0))
+            .min_w(spx(160.0))
+            .max_w(spx(420.0))
+            .p(spx(3.0))
+            .rounded(spx(6.0))
             .bg(bg_panel())
             .border_1()
             .border_color(border_color())
             .shadow_md()
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation());
-        for (i, item) in sess.suggest.items.iter().enumerate() {
+        for (i, item) in items.iter().enumerate() {
             let selected = active == Some(i);
-            let (badge, badge_text) = match item.source {
-                ShellSuggestSource::History => ("icons/history.svg", "历史"),
-                ShellSuggestSource::Flag => ("icons/terminal.svg", "参数"),
-                ShellSuggestSource::Bookmark => ("icons/star.svg", "书签"),
+            let (badge, tip) = match item.source {
+                ShellSuggestSource::History => ("icons/history.svg", "历史命令 · Shift+Del 删除"),
+                ShellSuggestSource::Flag => ("icons/terminal.svg", "常用参数"),
+                ShellSuggestSource::Bookmark => ("icons/star.svg", "目录书签"),
             };
             let item_click = item.clone();
             list = list.child(
@@ -367,13 +384,16 @@ impl LiteConnectGpuiApp {
                     .id(("cmd-suggest-item", i))
                     .flex()
                     .items_center()
-                    .gap(spx(8.0))
-                    .px(spx(8.0))
-                    .py(spx(4.0))
-                    .rounded(spx(5.0))
+                    .gap(spx(6.0))
+                    .px(spx(6.0))
+                    .py(spx(2.0))
+                    .rounded(spx(4.0))
                     .cursor_pointer()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
                     .when(selected, |d| d.bg(Hsla::from(accent()).alpha(0.18)))
                     .when(!selected, |d| d.hover(|s| s.bg(bg_hover())))
+                    .tooltip(crate::ui::make_tooltip(tip))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.apply_suggest_item(idx, &item_click);
                         cx.notify();
@@ -381,55 +401,38 @@ impl LiteConnectGpuiApp {
                     .child(
                         gpui::svg()
                             .path(badge)
-                            .size(spx(11.0))
+                            .size(spx(10.5))
                             .flex_shrink_0()
                             .text_color(text_secondary()),
                     )
                     .child(
                         div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .truncate()
-                                    .font_family(metrics::mono_font())
-                                    .text_size(spx(12.0))
-                                    .text_color(text_primary())
-                                    .when(selected, |d| d.font_weight(FontWeight::MEDIUM))
-                                    .child(item.title.clone()),
-                            )
-                            .when_some(item.subtitle.clone(), |d, sub| {
-                                d.child(
-                                    div()
-                                        .truncate()
-                                        .text_size(spx(10.5))
-                                        .text_color(text_secondary())
-                                        .child(sub),
-                                )
-                            }),
-                    )
-                    .child(
-                        div()
                             .flex_shrink_0()
-                            .text_size(spx(10.0))
-                            .text_color(text_secondary())
-                            .child(badge_text),
-                    ),
+                            .max_w(spx(300.0))
+                            .truncate()
+                            .font_family(metrics::mono_font())
+                            .text_size(spx(12.0))
+                            .text_color(text_primary())
+                            .when(selected, |d| d.font_weight(FontWeight::MEDIUM))
+                            .child(item.title.clone()),
+                    )
+                    .when_some(item.subtitle.clone(), |d, sub| {
+                        d.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(spx(10.5))
+                                .text_color(text_secondary())
+                                .child(sub),
+                        )
+                    }),
             );
         }
-        list = list.child(
-            div()
-                .px(spx(8.0))
-                .pt(spx(3.0))
-                .text_size(spx(10.0))
-                .text_color(text_secondary())
-                .child("↑↓ 选择 · Enter 填入 · Esc 关闭 · Shift+Del 删除历史"),
-        );
         Some(
             gpui::deferred(
                 gpui::anchored()
+                    .anchor(corner)
                     .position(anchor)
                     .snap_to_window_with_margin(gpui::px(8.0))
                     .child(list),

@@ -285,6 +285,16 @@ impl GpuiTerminal {
         self.parser.screen().application_cursor()
     }
 
+    /// Screen row of the cursor (0 = top).
+    pub fn cursor_row(&self) -> u16 {
+        self.parser.screen().cursor_position().0
+    }
+
+    /// Full rows between the cursor row and the bottom of the screen.
+    pub fn rows_below_cursor(&self) -> u16 {
+        self.rows.saturating_sub(self.cursor_row() + 1)
+    }
+
     pub fn alternate_screen(&self) -> bool {
         self.parser.screen().alternate_screen()
     }
