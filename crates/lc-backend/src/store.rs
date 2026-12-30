@@ -1023,6 +1023,75 @@ impl GpuiBackend {
             tracing::error!("rename SFTP bookmark failed: {err}");
         }
     }
+    // --- Shell command history (Electron `shell-command-history` collection) ---
+    pub fn list_shell_history(
+        &self,
+        connection_id: &str,
+    ) -> Vec<crate::shell_history::ShellHistoryItem> {
+        self.db
+            .lock()
+            .map(|db| crate::shell_history::list(&db, connection_id))
+            .unwrap_or_default()
+    }
+    /// Learns a command; returns the updated list (unchanged when it was filtered out).
+    pub fn push_shell_history(
+        &self,
+        connection_id: &str,
+        command: &str,
+        exclude_patterns: &[String],
+    ) -> Vec<crate::shell_history::ShellHistoryItem> {
+        let result = self
+            .db
+            .lock()
+            .map_err(|_| LcError::Internal("db lock poisoned".to_owned()))
+            .and_then(|db| {
+                crate::shell_history::push(&db, connection_id, command, exclude_patterns)
+            });
+        result.unwrap_or_else(|err| {
+            tracing::error!("save shell history failed: {err}");
+            self.list_shell_history(connection_id)
+        })
+    }
+    pub fn remove_shell_history(
+        &self,
+        connection_id: &str,
+        command: &str,
+    ) -> Vec<crate::shell_history::ShellHistoryItem> {
+        let result = self
+            .db
+            .lock()
+            .map_err(|_| LcError::Internal("db lock poisoned".to_owned()))
+            .and_then(|db| crate::shell_history::remove(&db, connection_id, command));
+        result.unwrap_or_else(|err| {
+            tracing::error!("remove shell history failed: {err}");
+            self.list_shell_history(connection_id)
+        })
+    }
+    /// Drops stored commands that match the exclude globs (Electron `setExcludePatterns`).
+    pub fn prune_shell_history(&self, exclude_patterns: &[String]) {
+        if exclude_patterns.is_empty() {
+            return;
+        }
+        let result = self
+            .db
+            .lock()
+            .map_err(|_| LcError::Internal("db lock poisoned".to_owned()))
+            .and_then(|db| crate::shell_history::prune_excluded(&db, exclude_patterns));
+        if let Err(err) = result {
+            tracing::error!("prune shell history failed: {err}");
+        }
+    }
+    /// Clears one connection's history, or all of it with `None`.
+    pub fn clear_shell_history(&self, connection_id: Option<&str>) {
+        let result = self
+            .db
+            .lock()
+            .map_err(|_| LcError::Internal("db lock poisoned".to_owned()))
+            .and_then(|db| crate::shell_history::clear(&db, connection_id));
+        if let Err(err) = result {
+            tracing::error!("clear shell history failed: {err}");
+        }
+    }
     // --- Preferences, Known Hosts & Snippets persistence ---
 
     pub fn load_preferences(&self) -> AppPreferences {

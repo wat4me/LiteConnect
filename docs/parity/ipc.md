@@ -71,10 +71,10 @@ Rust 路径相对于 `D:\project\liteSSH-rust`。
 | sftp:upload | electron/ipc/registerSftp*Handlers.ts | 上传单文件，支持冲突策略（含 ask）、续传、remoteFullPath | crates/lc-backend/src/ssh_sftp.rs:718 | 部分 | 有 pipelined 上传和进度。缺少冲突策略（直接覆盖）、resume、并发目标路径占用（claim/release）、队列 |
 | sftp:uploadDirectory | electron/ipc/registerSftp*Handlers.ts | 上传整个目录，支持冲突策略（含逐文件询问）、并发数、失败策略 | crates/lc-backend/src/ssh_sftp.rs:1017 | 部分 | 有并发数（读 dirTransferConcurrency）。缺少冲突处理（直接覆盖）和 failPolicy；mkdir 失败被忽略；没有目录级 transfer |
 | sftp:writeFile | electron/ipc/registerSftpHandlers.ts:110 | 写文本文件（大小上限，原子替换） | crates/lc-ssh/src/sftp.rs:1129 | 部分 | `write_text_file` 是 TRUNCATE 直写，非原子，没有大小上限；没有调用方 |
-| shellHistory:clear | electron/ipc/registerShellCommandHistoryHandlers.ts:34 | 清空某连接或全部的终端命令历史 | — | 未实现 | 搜索 `shell_history/command_history/history` 只命中 AI 和 DB 历史；没有终端命令历史存储，也没有基于历史的补全 |
-| shellHistory:list | electron/ipc/registerShellCommandHistoryHandlers.ts:15 | 列出某连接的命令历史 | — | 未实现 | 同上 |
-| shellHistory:push | electron/ipc/registerShellCommandHistoryHandlers.ts:21 | 记录命令（受排除规则过滤） | — | 未实现 | 同上，排除规则设置也不存在 |
-| shellHistory:remove | electron/ipc/registerShellCommandHistoryHandlers.ts:28 | 删除单条命令历史 | — | 未实现 | 同上 |
+| shellHistory:clear | electron/ipc/registerShellCommandHistoryHandlers.ts:34 | 清空某连接或全部的终端命令历史 | crates/lc-backend/src/store.rs (`clear_shell_history`) | 一致 | 设置 > 终端 > 命令推荐“清空全部历史”；按连接清空暂无 UI 入口 |
+| shellHistory:list | electron/ipc/registerShellCommandHistoryHandlers.ts:15 | 列出某连接的命令历史 | crates/lc-backend/src/shell_history.rs (`list`) | 一致 | 同一 `shell-command-history` 集合和记录格式，加载时同样过滤敏感和不完整命令 |
+| shellHistory:push | electron/ipc/registerShellCommandHistoryHandlers.ts:21 | 记录命令（受排除规则过滤） | crates/lc-backend/src/shell_history.rs (`push`) | 部分 | 过滤、上限和输出判错与 Electron 相同；排除规则从 `terminalCommandHistoryExcludePatterns` 读取，但还没有编辑界面 |
+| shellHistory:remove | electron/ipc/registerShellCommandHistoryHandlers.ts:28 | 删除单条命令历史 | crates/lc-backend/src/shell_history.rs (`remove`) | 一致 | 推荐弹窗中 Shift+Del |
 | ssh:cancelConnect | electron/ipc/registerSshConnectHandlers.ts:195 | 中止进行中的连接尝试 | — | 未实现 | `connect_for_pane` spawn 后不保留句柄，没有 abort 和“取消连接”入口，只能等超时（15s） |
 | ssh:confirmHostKey | electron/ipc/registerSshConnectHandlers.ts:518 | 确认待定主机指纹，恢复挂起的连接（含跳板机链、原地恢复 session） | apps/gpui-app/src/views_modals.rs:436 | 有差异 | Rust 先写入指纹（store.rs:883），再从头发起新连接（保留 pane 和 Reconnect 目标）。没有挂起连接可恢复，也没有 jump 角色；效果等价 |
 | ssh:connect | electron/ipc/registerSshConnectHandlers.ts:504 | 用已保存连接建立 SSH 和 shell | crates/lc-backend/src/ssh_sftp.rs:186 | 部分 | 支持密码、私钥、X11、keepalive、主机指纹校验。缺少：跳板机（profile 有 jump_* 字段，但 SshConnectRequest 和 lc-ssh 不支持）、SSH agent（use_agent 未用）、keyboard-interactive 认证（client.rs:508 只做 publickey/password）、连接进度阶段事件、会话日志、解密失败专门事件、AI 工作区连接复用 |
@@ -100,7 +100,7 @@ Rust 路径相对于 `D:\project\liteSSH-rust`。
 ## 要点
 
 - **SSH 连接能力缺口最大**：跳板机（数据模型有 jump_* 字段，但 `SshConnectRequest` 和 lc-ssh 不支持）、SSH agent、keyboard-interactive（2FA/OTP）都没有实现。依赖这些功能的已保存连接在 Rust 版连不上（crates/lc-ssh/src/client.rs:508，crates/lc-backend/src/ssh_sftp.rs:240）。
-- **终端命令历史整块缺失**：4 个 `shellHistory:*` 通道没有对应实现，也没有存储表，基于历史的命令补全随之缺失。
+- **（已解决）终端命令历史**：`crates/lc-backend/src/shell_history.rs` 按 Electron 格式存储，`apps/gpui-app/src/shell_suggest_ui.rs` 提供输入时的命令推荐弹窗。排除规则编辑界面仍缺。
 - **监控告警和后台监控缺失**：告警规则、后台监控和重试都没有；面板监控采样间隔硬编码 3000ms（ssh_sftp.rs:325），忽略 monitorIntervalMs 设置。
 - **SFTP 上传没有冲突处理**：单文件和目录上传都直接覆盖远端，没有 skip/rename/ask（`sftp:resolveUploadConflict` 未实现）。传输不支持断点续传，没有 failPolicy。文件夹传输被拆成逐文件任务，无法整体取消，也没有目录级进度。
 - **编辑器保存安全性下降**：`editor_save` 用 TRUNCATE 直接覆盖（crates/lc-ssh/src/sftp.rs:1092），没有 Electron 的临时文件替换、写前二次校验、备份和 in-place 模式，也没有同一文件的串行保存锁。写入中途断线可能留下截断的文件。
@@ -211,7 +211,7 @@ Rust 侧设置统一存于 SQLite 单例 `settings`（与 Electron `SINGLETONS.s
 | settings:getRecentConnections | electron/ipc/settings/network.ts:14 | 由 `recentConnectionIds`（最多 12）得到最近连接列表 | apps/gpui-app/src/quick_connect.rs:43、views_connections.rs:303/372 按 `last_connected_at` 排序/过滤 | 有差异? | 不读 `recentConnectionIds`，改用连接对象的 lastConnectedAt；Rust 仅在内存更新（app.rs:1043），未见持久化 |
 | settings:getRecentDownloadPaths | electron/ipc/registerDownloadPathHandlers.ts:77 | `recentDownloadPaths`（≤5） | 无 | 未实现 |  |
 | settings:getSkippedUpdateVersion | electron/ipc/settings/workspace.ts:106 | `skippedUpdateVersion`，默认 '' | 无 | 未实现 | 无更新机制 |
-| settings:getTerminalCommandSuggestEnabled | electron/ipc/settings/terminal.ts:75 | `terminalCommandSuggestEnabled`，默认 false | 无 | 未实现 | 无本地命令建议弹窗 |
+| settings:getTerminalCommandSuggestEnabled | electron/ipc/settings/terminal.ts:75 | `terminalCommandSuggestEnabled`，默认 false | crates/lc-backend/src/settings.rs | 一致 | 设置 > 终端 > 命令推荐 |
 | settings:getTerminalFontFamily | electron/ipc/settings/terminal.ts:13 | `terminalFontFamily`，默认 'Cascadia Code, Fira Code, Consolas, Courier New, monospace' | store.rs:945（`normalize_font_family`）；lib.rs:80 默认 `MONO_FONT`；UI views_settings.rs:809/835；消费 app.rs:753、2475 | 已实现 | 默认取 lc_ui MONO_FONT，CSS 字体栈需经 normalize 才能用于原生字体 |
 | settings:getTerminalFontSize | electron/ipc/settings/terminal.ts:8 | `terminalFontSize`，默认 14，10–24 | store.rs:939 clamp 10–24；lib.rs:79 默认 13.5；UI views_settings.rs:953/981（±1）；消费 app.rs:1035、1480、2480 | 有差异 | 默认 13.5 vs 14（已有键时一致）；Rust 支持小数 |
 | settings:getTerminalPalette | electron/ipc/settings/terminal.ts:24 | `terminalPalette`，默认 auto（auto/主题预设/dracula/solarized-dark/monokai） | 无（crates/lc-ui/src/theme.rs:336 按主题明暗选 ANSI 色） | 未实现 | 终端配色跟随 UI 主题，不可单独选择 |
@@ -255,7 +255,7 @@ Rust 侧设置统一存于 SQLite 单例 `settings`（与 Electron `SINGLETONS.s
 | settings:setMonitorEnabled | electron/ipc/settings/network.ts:103 | bool，通知运行时 | views_settings.rs:1467 → store.rs:1111 | 已实现 | 关闭后是否立即 stop 正在运行的监控未核实 |
 | settings:setMonitorIntervalMs | electron/ipc/settings/network.ts:118 | 2000–30000，越界抛错，重设定时器 | crates/lc-backend/src/settings.rs `write_json`；views_settings.rs 网络页（2/5/10/30s） | 已实现 | 同上 |
 | settings:setSkippedUpdateVersion | electron/ipc/settings/workspace.ts:111 | 非空 string | 无 | 未实现 |  |
-| settings:setTerminalCommandSuggestEnabled | electron/ipc/settings/terminal.ts:80 | bool | 无 | 未实现 |  |
+| settings:setTerminalCommandSuggestEnabled | electron/ipc/settings/terminal.ts:80 | bool | crates/lc-backend/src/settings.rs | 一致 |  |
 | settings:setTerminalFontFamily | electron/ipc/settings/terminal.ts:18 | string，空→默认栈 | views_settings.rs:835 → store.rs:1053 | 已实现 |  |
 | settings:setTerminalFontSize | electron/ipc/settings/terminal.ts:86 | 10–24，越界抛错 | views_settings.rs:953/981 clamp 10–24 → app.rs:2490 → store.rs:1049 | 已实现 | 范围一致，默认值差异见 get |
 | settings:setTerminalPalette | electron/ipc/settings/terminal.ts:29 | string | 无 | 未实现 |  |

@@ -161,6 +161,7 @@ pub(crate) struct OpenSession {
     pub(crate) sftp_selected_files: Vec<SftpEntry>,
     pub(crate) sftp_last_clicked: Option<String>,
     pub(crate) sftp_file_limits: HashMap<String, usize>,
+    pub(crate) suggest: crate::shell_suggest_ui::SessionSuggest,
     docker_open: bool,
     pub(crate) docker_selected: bool,
     pub(crate) docker_avail: Option<DockerAvailability>,
@@ -352,6 +353,9 @@ pub struct LiteConnectGpuiApp {
     pub(crate) edit_zones: crate::edit_dismiss::EditZones,
     /// Compiled keyword highlight rules shared by all terminals (empty when disabled).
     pub(crate) highlight_rules: Arc<crate::terminal_highlight::HighlightRules>,
+    /// Wake-up that commits sniffed shell commands to history.
+    pub(crate) history_poll_task: Option<gpui::Task<()>>,
+    pub(crate) history_poll_at: Option<std::time::Instant>,
     pub(crate) app_mode: AppMode,
     pub(crate) home_active: bool,
     pub(crate) show_settings: bool,
@@ -733,11 +737,14 @@ impl LiteConnectGpuiApp {
         crate::ui::metrics::set_ui_font(&prefs.ui_font_family);
         window.set_rem_size(px(crate::ui::metrics::BASE_REM_SIZE * prefs.ui_scale));
         let workspace_layout = prefs.workspace_layout.clone();
+        backend.prune_shell_history(&prefs.history_exclude_patterns);
         let mut app = Self {
             backend,
             focus_handle,
             edit_zones: crate::edit_dismiss::EditZones::default(),
             highlight_rules: Arc::new(compile_highlight_rules(&prefs)),
+            history_poll_task: None,
+            history_poll_at: None,
             app_mode: AppMode::Ssh,
             home_active: true,
             show_settings: false,
@@ -1040,6 +1047,7 @@ impl LiteConnectGpuiApp {
                     sftp_selected_files: Vec::new(),
                     sftp_last_clicked: None,
                     sftp_file_limits: HashMap::new(),
+                    suggest: crate::shell_suggest_ui::SessionSuggest::default(),
                     docker_open: false,
                     docker_selected: false,
                     docker_avail: None,
@@ -1089,11 +1097,11 @@ impl LiteConnectGpuiApp {
             }
             UiEvent::TerminalBytes { session_id, bytes } => {
                 let sftp_active = self.is_panel_active(DockPanel::Sftp);
-                if let Some(sess) = self
+                let sess_idx = self
                     .sessions
-                    .iter_mut()
-                    .find(|s| s.session_id == session_id)
-                {
+                    .iter()
+                    .position(|s| s.session_id == session_id);
+                if let Some(sess) = sess_idx.and_then(|i| self.sessions.get_mut(i)) {
                     let (visible_bytes, probe_pwd) = sess.pwd_tracker.filter_pty_output(&bytes);
                     let detected_pwd = probe_pwd.or_else(|| {
                         if visible_bytes.is_empty() {
@@ -1111,6 +1119,11 @@ impl LiteConnectGpuiApp {
                         && sess.sftp_dir != new_pwd
                     {
                         self.backend.sftp_follow_to_path(session_id, &new_pwd);
+                    }
+                    if let Some(i) = sess_idx
+                        && !visible_bytes.is_empty()
+                    {
+                        self.suggest_on_output(i, &visible_bytes);
                     }
                 }
             }
@@ -1864,6 +1877,13 @@ impl LiteConnectGpuiApp {
             let ctrl_only = ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform;
             let is_c = ks.key.eq_ignore_ascii_case("c");
             let is_v = ks.key.eq_ignore_ascii_case("v");
+            if let Some(idx) = self.focused_idx()
+                && !self.sessions[idx].docker_selected
+                && self.suggest_handle_key(idx, ks)
+            {
+                cx.notify();
+                return;
+            }
             // Ctrl+C copies when text is selected (like Windows Terminal); without a
             // selection it falls through and sends ^C. Ctrl+Shift+C always copies.
             if ctrl_only && is_c {
@@ -1944,6 +1964,7 @@ impl LiteConnectGpuiApp {
             return false;
         }
         if self.sync_input_enabled && self.sync_target_ids.len() >= 2 {
+            self.suggest_on_input(primary_idx, &bytes);
             let sftp_active = self.is_panel_active(DockPanel::Sftp);
             let targets = self.sync_target_ids.clone();
             let mut sent = false;
@@ -1976,6 +1997,7 @@ impl LiteConnectGpuiApp {
         if self.sessions[target_idx].disconnected {
             return false;
         }
+        self.suggest_on_input(target_idx, &bytes);
         let sid = self.sessions[target_idx].session_id.clone();
         let cd_candidate = self.sessions[target_idx]
             .pwd_tracker
@@ -5392,6 +5414,9 @@ impl LiteConnectGpuiApp {
                 }
             }))
             .child(sess.terminal.render_lines())
+            .when(focused, |d| {
+                d.children(self.render_suggest_popup(sess_idx, cx))
+            })
             .child(crate::ui::terminal_scrollbar(
                 format!("term-scroll-{sess_idx}"),
                 scroll_offset,
@@ -5761,6 +5786,7 @@ impl Render for LiteConnectGpuiApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         window.set_rem_size(px(metrics::BASE_REM_SIZE * self.prefs.ui_scale));
         self.schedule_terminal_search(cx);
+        self.schedule_history_poll(cx);
         self.sync_status_toast(cx);
         let workspace_content = if self.show_settings {
             self.render_settings_page(cx).into_any_element()

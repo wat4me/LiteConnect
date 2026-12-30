@@ -99,6 +99,8 @@ mod keys {
     pub const PASTE_CONFIRM_MAX_CHARS: &str = "terminalPasteConfirmMaxChars";
     pub const HIGHLIGHT_ENABLED: &str = "terminalHighlightEnabled";
     pub const HIGHLIGHT_RULES: &str = "terminalHighlightRules";
+    pub const COMMAND_SUGGEST: &str = "terminalCommandSuggestEnabled";
+    pub const HISTORY_EXCLUDE: &str = "terminalCommandHistoryExcludePatterns";
 }
 
 /// Standalone snippet singleton written by earlier Rust builds; read as a fallback.
@@ -143,6 +145,10 @@ pub struct AppPreferences {
     /// Keyword highlighting of terminal output (Electron default on).
     pub terminal_highlight_enabled: bool,
     pub terminal_highlight_rules: Vec<TerminalHighlightRule>,
+    /// Suggest commands from shell history and flags while typing (Electron default off).
+    pub terminal_command_suggest: bool,
+    /// Globs of commands never stored in shell history.
+    pub history_exclude_patterns: Vec<String>,
 }
 
 impl Default for AppPreferences {
@@ -178,6 +184,8 @@ impl Default for AppPreferences {
             skipped_update_version: String::new(),
             terminal_highlight_enabled: true,
             terminal_highlight_rules: terminal_highlight::default_rules(),
+            terminal_command_suggest: false,
+            history_exclude_patterns: Vec::new(),
         }
     }
 }
@@ -344,6 +352,12 @@ impl AppPreferences {
         if let Some(raw) = v.get(keys::HIGHLIGHT_RULES) {
             p.terminal_highlight_rules = terminal_highlight::sanitize_rules(raw);
         }
+        if let Some(b) = v.get(keys::COMMAND_SUGGEST).and_then(Value::as_bool) {
+            p.terminal_command_suggest = b;
+        }
+        if let Some(raw) = v.get(keys::HISTORY_EXCLUDE) {
+            p.history_exclude_patterns = crate::shell_history::normalize_exclude_patterns(raw);
+        }
         p
     }
 
@@ -462,6 +476,16 @@ impl AppPreferences {
             keys::HIGHLIGHT_RULES,
             &[],
             serde_json::to_value(&self.terminal_highlight_rules).unwrap_or_else(|_| json!([])),
+        );
+        put(
+            keys::COMMAND_SUGGEST,
+            &[],
+            json!(self.terminal_command_suggest),
+        );
+        put(
+            keys::HISTORY_EXCLUDE,
+            &[],
+            json!(self.history_exclude_patterns),
         );
     }
 }

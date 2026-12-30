@@ -5,6 +5,7 @@ pub mod ai_providers;
 pub mod data_dir;
 mod docker_db;
 pub mod settings;
+pub mod shell_history;
 mod ssh_sftp;
 mod store;
 pub mod update;

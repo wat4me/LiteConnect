@@ -285,6 +285,32 @@ impl GpuiTerminal {
         self.parser.screen().application_cursor()
     }
 
+    pub fn alternate_screen(&self) -> bool {
+        self.parser.screen().alternate_screen()
+    }
+
+    /// Whether the live cursor row is on screen (not scrolled into history).
+    pub fn cursor_in_view(&self) -> bool {
+        self.scroll_offset == 0 && !self.parser.screen().hide_cursor()
+    }
+
+    /// Text of the cursor's logical line (wrapped rows joined): the part before the
+    /// cursor and the whole line. Used to capture prompts and submitted commands.
+    pub fn cursor_line_texts(&self) -> (String, String) {
+        let screen = self.parser.screen();
+        let (row, col) = screen.cursor_position();
+        let mut start = row;
+        while start > 0 && screen.row_wrapped(start - 1) {
+            start -= 1;
+        }
+        let mut end = row;
+        while end + 1 < self.rows && screen.row_wrapped(end) {
+            end += 1;
+        }
+        let before = screen.contents_between(start, 0, row, col);
+        let full = screen.contents_between(start, 0, end, self.cols);
+        (before, full.trim_end().to_owned())
+    }
     pub fn cursor_bounds(&self) -> gpui::Bounds<gpui::Pixels> {
         let (row, col) = self.parser.screen().cursor_position();
         let (cw, ch) = self.cell_metrics();

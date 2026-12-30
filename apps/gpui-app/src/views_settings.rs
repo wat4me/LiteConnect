@@ -1039,6 +1039,7 @@ impl LiteConnectGpuiApp {
                     ),
             )
             .child(self.render_paste_settings_card(cx))
+            .child(self.render_suggest_settings_card(cx))
             .child(self.render_highlight_settings_card(cx))
     }
 
@@ -1449,6 +1450,49 @@ impl LiteConnectGpuiApp {
         cx.notify();
     }
 
+    fn render_suggest_settings_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let enabled = self.prefs.terminal_command_suggest;
+        div()
+            .flex()
+            .flex_col()
+            .gap(spx(12.0))
+            .p(spx(16.0))
+            .rounded(spx(10.0))
+            .bg(bg_panel())
+            .border_1()
+            .border_color(border_subtle())
+            .child(
+                div()
+                    .text_size(spx(13.0))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(text_primary())
+                    .child("命令推荐"),
+            )
+            .child(setting_row(
+                "输入时推荐命令",
+                "根据本连接执行成功过的命令、常用参数和目录书签给出候选。↑↓ 选择，Enter 填入，Esc 关闭，Shift+Del 删除一条历史。",
+                setting_toggle_pill(
+                    "settings-cmd-suggest",
+                    enabled,
+                    cx.listener(|this, _, _, cx| {
+                        let next = !this.prefs.terminal_command_suggest;
+                        this.set_command_suggest(next);
+                        cx.notify();
+                    }),
+                ),
+            ))
+            .child(setting_row(
+                "命令历史",
+                "只记录在提示符下输入、输出没有报错的命令；以空格开头或含密码、令牌的命令不会记录。",
+                crate::ui::Button::new("settings-clear-shell-history", "清空全部历史").on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.clear_all_shell_history();
+                        "已清空命令历史".clone_into(&mut this.status_line);
+                        cx.notify();
+                    }),
+                ),
+            ))
+    }
     fn render_paste_settings_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let enabled = self.prefs.terminal_paste_confirm;
         let max_entity = cx.entity().downgrade();
