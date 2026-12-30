@@ -164,6 +164,8 @@ pub(crate) struct OpenSession {
     pub(crate) suggest: crate::shell_suggest_ui::SessionSuggest,
     /// Remote output not yet fed to the terminal (paced by `term_output`).
     pub(crate) pending_output: bytes::BytesMut,
+    /// Feed output unpaced until then (set by Ctrl+C).
+    pub(crate) output_fast_until: Option<std::time::Instant>,
     docker_open: bool,
     pub(crate) docker_selected: bool,
     pub(crate) docker_avail: Option<DockerAvailability>,
@@ -1059,6 +1061,7 @@ impl LiteConnectGpuiApp {
                     sftp_file_limits: HashMap::new(),
                     suggest: crate::shell_suggest_ui::SessionSuggest::default(),
                     pending_output: bytes::BytesMut::new(),
+                    output_fast_until: None,
                     docker_open: false,
                     docker_selected: false,
                     docker_avail: None,
@@ -1976,8 +1979,17 @@ impl LiteConnectGpuiApp {
             }
             return false;
         }
+        let interrupt = bytes.as_ref() == b"\x03";
         if self.sync_input_enabled && self.sync_target_ids.len() >= 2 {
             self.suggest_on_input(primary_idx, &bytes);
+            if interrupt {
+                let targets: Vec<usize> = (0..self.sessions.len())
+                    .filter(|i| self.sync_target_ids.contains(&self.sessions[*i].session_id))
+                    .collect();
+                for i in targets {
+                    self.on_terminal_interrupt(i);
+                }
+            }
             let sftp_active = self.is_panel_active(DockPanel::Sftp);
             let targets = self.sync_target_ids.clone();
             let mut sent = false;
@@ -2011,6 +2023,9 @@ impl LiteConnectGpuiApp {
             return false;
         }
         self.suggest_on_input(target_idx, &bytes);
+        if interrupt {
+            self.on_terminal_interrupt(target_idx);
+        }
         let sid = self.sessions[target_idx].session_id.clone();
         let cd_candidate = self.sessions[target_idx]
             .pwd_tracker

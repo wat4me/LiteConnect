@@ -18,6 +18,9 @@ const MAX_FRAME_BYTES: usize = 512 * 1024;
 /// When frames stop (window hidden), the queue is fed directly past this size so
 /// memory stays bounded.
 const MAX_QUEUED_BYTES: usize = 2 * 1024 * 1024;
+/// After Ctrl+C, output still in flight (SSH window, PTY buffer) is fed without
+/// pacing for this long, so the screen stops scrolling right away.
+const INTERRUPT_FAST_FEED: std::time::Duration = std::time::Duration::from_millis(1500);
 
 /// Bytes of the next frame's slice: a share of the backlog, cut after a newline
 /// when one falls in the second half so keywords and lines are not split.
@@ -46,8 +49,12 @@ impl LiteConnectGpuiApp {
         let Some(sess) = self.sessions.get_mut(idx) else {
             return;
         };
-        let direct =
-            !on_screen || (sess.pending_output.is_empty() && bytes.len() <= INTERACTIVE_BYTES);
+        let fast = sess
+            .output_fast_until
+            .is_some_and(|t| std::time::Instant::now() < t);
+        let direct = !on_screen
+            || fast
+            || (sess.pending_output.is_empty() && bytes.len() <= INTERACTIVE_BYTES);
         if direct {
             sess.terminal.feed_bytes(bytes);
             self.suggest_on_output(idx, bytes);
@@ -70,6 +77,15 @@ impl LiteConnectGpuiApp {
         let chunk = std::mem::replace(&mut sess.pending_output, BytesMut::new());
         sess.terminal.feed_bytes(&chunk);
         self.suggest_on_output(idx, &chunk);
+    }
+
+    /// Ctrl+C was sent: show everything already received now and stop pacing for a
+    /// moment, so output ends at once instead of draining over the next second.
+    pub(crate) fn on_terminal_interrupt(&mut self, idx: usize) {
+        if let Some(sess) = self.sessions.get_mut(idx) {
+            sess.output_fast_until = Some(std::time::Instant::now() + INTERRUPT_FAST_FEED);
+        }
+        self.flush_terminal_output(idx);
     }
 
     /// Called once per frame from `render`; asks for another frame while output waits.
